@@ -1,4 +1,4 @@
-# marusic-498 report — Luna FIX round 2 on PR #538 (issue #498)
+# marusic-498 report — Luna FIX rounds 2–3 on PR #538 (issue #498)
 
 ## The rejection (why this round exists)
 
@@ -27,9 +27,12 @@ from pathlib import Path
 
 def test_marusic_measurements_match_recorded_pass_count():
     evidence = Path("evidence/marusic-498/measurements.txt").read_text()
-    unexpected = set(re.findall(r"(\d+) passed", evidence)) - {"4173"}
+    unexpected = set(re.findall(r"(\d+) passed", evidence)) - {"4180"}
     assert unexpected == set(), unexpected
 ```
+
+(Round 2 pinned `{"4173"}` — the count `full-suite.txt` recorded at that head;
+the committed test pins the final recorded count `{"4180"}`, see Round 3 below.)
 
 Proven RED on the pre-fix head (e5cff896 + the new test only):
 
@@ -56,10 +59,37 @@ onto its own line):
   Suite count at this head: 4173 passed, 473 skipped, 0 failed (full-suite.txt).
 ```
 
-`evidence/marusic-498/full-suite.txt` was NOT touched — it is the measured
-record and 4173 is correct there. The CHANGELOG (#498 entry) and the PR body
-were checked against full-suite.txt and already carried 4173; only the
-round-2 note was appended to the CHANGELOG entry.
+`evidence/marusic-498/full-suite.txt` was NOT touched in round 2 — it is the
+measured record. The CHANGELOG (#498 entry) and the PR body were checked
+against full-suite.txt and carried the then-recorded count; only the round-2
+note was appended to the CHANGELOG entry. Round 3 superseded the count: see
+below.
+
+## Round 3 — final-head reconciliation (the recorded count is 4180)
+
+The full suite was re-run at the round-3 head (merge of gh/main c7ea4a77 +
+the recorded-download assert in `test_unknown_branch_marks_incomplete`) and
+the summary re-saved as `evidence/marusic-498/full-suite.txt`, which now
+records **"4180 passed, 473 skipped, 7 warnings in 356.35s"** — 4180 is the
+single canonical count. Reconciled to it:
+
+- `evidence/marusic-498/measurements.txt` suite-count line: 4180.
+- `tests/test_marusic_evidence.py` pin: `{"4180"}` (matches full-suite.txt).
+- CHANGELOG #498 entry: every count mention is 4180 (commits 65af4c84
+  "4180 is the single recorded suite count; supersede earlier counts" and
+  aef3061d entry consolidation); the round-2-era 4156/4162/4173 are
+  historical and explicitly superseded.
+- PR #538 body: 4173 → 4180 in both count mentions.
+
+Green proof at the final head (8ab7ea17):
+
+```
+$ .venv/bin/pytest tests/test_marusic_evidence.py tests/test_marusic.py -q
+33 passed in 0.67s
+
+$ .venv/bin/ruff check tests/test_marusic_evidence.py tests/test_marusic.py
+All checks passed!
+```
 
 ## Green proof and regression check
 
