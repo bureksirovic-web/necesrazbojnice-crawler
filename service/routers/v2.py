@@ -3387,6 +3387,60 @@ async def _nearby_prices_for_missing(
     return nearest
 
 
+async def _canonical_names_for_products(
+    products: list[dict[str, Any]],
+) -> dict[str, tuple[str, str | None]]:
+    """RC7-T3a (#297) / RC7-T3b (#298): the shared canonical-name lookup.
+
+    ONE batched identity query for the canonical display name — every
+    listing sharing each product's EAN (normalized zero-padded aliases
+    included), independent of the filtered offer scope. A failed lookup
+    degrades to the legacy names, never a 500. Returns the EAN-keyed
+    ``(display_name, name_source)`` mapping; an empty page (no candidate
+    EANs) performs no query and yields an empty mapping.
+    """
+    canonical_names: dict[str, tuple[str, str | None]] = {}
+    candidate_eans = {
+        key for key in (global_ean_key(p["ean"]) for p in products) if key
+    }
+    if not candidate_eans:
+        return canonical_names
+    try:
+        identity_rows = await _v2db().fetch(
+            """
+            SELECT pr.ean, cp.name, cp.brand, c.code AS chain
+            FROM public.chain_products cp
+            JOIN public.products pr ON pr.id = cp.product_id
+            JOIN public.chains c ON c.id = cp.chain_id
+            WHERE ltrim(pr.ean, '0') = ANY($1::text[])
+            """,
+            sorted(candidate_eans),
+        )
+    except Exception:  # noqa: BLE001 - identity lookup degrades to legacy names
+        identity_rows = []
+    listings_by_ean: dict[str, list[NameSource]] = {}
+    for row in identity_rows:
+        key = global_ean_key(row.get("ean")) if row.get("ean") else None
+        if key in candidate_eans:
+            listings_by_ean.setdefault(key, []).append(
+                NameSource(
+                    name=row.get("name"),
+                    brand=row.get("brand"),
+                    chain=row.get("chain"),
+                )
+            )
+    for ean_key, ean_listings in listings_by_ean.items():
+        canonical = canonical_name(
+            ean_listings, enrichment=lookup_enrichment_name(ean_key)
+        )
+        if canonical.name:
+            canonical_names[ean_key] = (
+                canonical.name,
+                canonical.name_source or None,
+            )
+    return canonical_names
+
+
 async def _build_products_response(
     product_ids: list[int],
     date: dt.date,
@@ -3464,48 +3518,9 @@ async def _build_products_response(
         if listing_filter is None
         or listing_filter.accepts(row["name"], row.get("category"))
     ]
-    # RC7-T3a (#297): ONE batched identity query for the canonical display
-    # name — every listing sharing each candidate EAN (normalized zero-padded
-    # aliases included), independent of the filtered offer scope above. A
-    # failed lookup degrades to the legacy names, never a 500.
-    canonical_names: dict[str, tuple[str, str | None]] = {}
-    candidate_eans = {
-        key for key in (global_ean_key(p["ean"]) for p in products) if key
-    }
-    if candidate_eans:
-        try:
-            identity_rows = await _v2db().fetch(
-                """
-                SELECT pr.ean, cp.name, cp.brand, c.code AS chain
-                FROM public.chain_products cp
-                JOIN public.products pr ON pr.id = cp.product_id
-                JOIN public.chains c ON c.id = cp.chain_id
-                WHERE ltrim(pr.ean, '0') = ANY($1::text[])
-                """,
-                sorted(candidate_eans),
-            )
-        except Exception:  # noqa: BLE001 - identity lookup degrades to legacy names
-            identity_rows = []
-        listings_by_ean: dict[str, list[NameSource]] = {}
-        for row in identity_rows:
-            key = global_ean_key(row.get("ean")) if row.get("ean") else None
-            if key in candidate_eans:
-                listings_by_ean.setdefault(key, []).append(
-                    NameSource(
-                        name=row.get("name"),
-                        brand=row.get("brand"),
-                        chain=row.get("chain"),
-                    )
-                )
-        for ean_key, ean_listings in listings_by_ean.items():
-            canonical = canonical_name(
-                ean_listings, enrichment=lookup_enrichment_name(ean_key)
-            )
-            if canonical.name:
-                canonical_names[ean_key] = (
-                    canonical.name,
-                    canonical.name_source or None,
-                )
+    # RC7-T3a (#297) / RC7-T3b (#298): ONE batched identity query for the
+    # canonical display name — shared with the /products/list/ endpoint.
+    canonical_names = await _canonical_names_for_products(products)
     # cr#507: a price row references its listing and its store
     # independently, so a malformed reference can point a chain's listing
     # at another chain's store; the ordinary path then attributes that
@@ -4894,6 +4909,19 @@ async def products_list(
         }
         for r in rows
     ]
+    # RC7-T3b (#298): share the RC7-T3a canonical display name — stored
+    # display_name wins, then the canonical name from the UNFILTERED EAN
+    # listing set, then the legacy product name (same precedence as
+    # _assemble_products). Response keys are unchanged; name/raw_name stay
+    # legacy (byte-identical to the published retailer string, #889/#295).
+    canonical_names = await _canonical_names_for_products(rows)
+    for product, r in zip(products, rows, strict=True):
+        if r.get("display_name"):
+            continue  # stored display_name already won above
+        ean_key = global_ean_key(r["ean"])
+        entry = canonical_names.get(ean_key) if ean_key else None
+        if entry is not None:
+            product["display_name"] = entry[0]
     next_cursor = products[-1]["id"] if products else None
     return {
         "products": products,

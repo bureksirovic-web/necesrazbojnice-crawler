@@ -1,0 +1,40 @@
+F..                                                                      [100%]
+=================================== FAILURES ===================================
+_________ test_list_and_filtered_search_share_unfiltered_display_name __________
+
+fixture_client = <starlette.testclient.TestClient object at 0x7faeb9756900>
+catalog = <test_api_names_rc7._CatalogFixture object at 0x7faeb9756510>
+
+    def test_list_and_filtered_search_share_unfiltered_display_name(
+        fixture_client, catalog
+    ):
+        client = fixture_client
+        search = client.get("/v2/search/", params={"q": "apple", "chains": "spar"})
+        assert search.status_code == 200, search.text
+        search_products = search.json()["products"]
+        assert len(search_products) == 1
+        assert search_products[0]["ean"] == "8710671203939"
+        assert search_products[0]["display_name"] == "Golden apple classic"
+    
+        listing = client.get("/v2/products/list/", params={"cursor": 0, "limit": 1})
+        assert listing.status_code == 200, listing.text
+        body = listing.json()
+        products = body["products"]
+        assert len(products) == 1
+        # Same EAN, same display_name as the filtered search (T3a semantics).
+        assert products[0]["ean"] == "8710671203939"
+>       assert products[0]["display_name"] == "Golden apple classic"
+E       AssertionError: assert None == 'Golden apple classic'
+
+tests/test_display_name_t3b.py:32: AssertionError
+------------------------------ Captured log call -------------------------------
+WARNING  service.product_names_tables:product_names_tables.py:146 name table /home/tomi/worktrees/necesrazbojnice-crawler/rc7-t3b-298/service/data/hr/chain_tags.tsv missing; using an empty table
+=============================== warnings summary ===============================
+.venv/lib/python3.13/site-packages/fastapi/testclient.py:1
+  /home/tomi/worktrees/necesrazbojnice-crawler/rc7-t3b-298/.venv/lib/python3.13/site-packages/fastapi/testclient.py:1: StarletteDeprecationWarning: Using `httpx` with `starlette.testclient` is deprecated; install `httpx2` instead.
+    from starlette.testclient import TestClient as TestClient  # noqa
+
+-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html
+=========================== short test summary info ============================
+FAILED tests/test_display_name_t3b.py::test_list_and_filtered_search_share_unfiltered_display_name
+1 failed, 2 passed, 1 warning in 0.51s
