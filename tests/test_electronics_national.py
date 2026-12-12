@@ -99,6 +99,33 @@ def test_local_eligible_offer_suppresses_national_fallback(search):
     assert first["store_id"] == 17
     assert first["offer_scope"] == "town"
     assert device["has_town_offer"] is True
+    # #544 S2 convention (mirrors has_town_offer): present on town-scoped
+    # rows; false for locally supplied rows, true for national-pass rows.
+    assert device["national_fallback"] is False
+    case = products[1]
+    assert case["national_fallback"] is True
+
+
+def test_national_fallback_field_convention(search):
+    client, db = search
+    _electronics(
+        db,
+        [
+            (101, 16, ELE_DATE, "699.00", True),
+            (102, 16, ELE_DATE, "9.99", True),
+        ],
+    )
+    # Town scope, national-only supply: the flag is present and true.
+    scoped = _search(client, q="iphone", category="elektronika")
+    assert scoped.status_code == 200, scoped.text
+    products = scoped.json()["products"]
+    assert products
+    assert all(p["national_fallback"] is True for p in products)
+    # No town: the national pass never runs and the field is absent
+    # (same gating as has_town_offer).
+    unscoped = _search(client, q="iphone", category="elektronika", town=None)
+    assert unscoped.status_code == 200, unscoped.text
+    assert all("national_fallback" not in p for p in unscoped.json()["products"])
 
 
 def test_explicit_accessory_query_keeps_accessories(search):

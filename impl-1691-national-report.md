@@ -108,3 +108,21 @@ and 2026-12-11 prices).
 - `category` maps both `elektronika` and `namjestaj` to
   electronics_home (the registry has no separate furniture category;
   bauhaus/jysk/ikea are electronics_home).
+
+## Reviewer fix round (PR #548, head 6fca64a1 → next)
+
+1. **S2 — `national_fallback` field:** town-scoped product rows now carry
+   `national_fallback` (bool), mirroring `has_town_offer`'s exact
+   convention: present on every town-scoped row, `true` when any product in
+   the EAN group came from the national candidate pass, `false` otherwise;
+   absent when no town is selected (national pass never runs). Pinned by
+   `test_national_fallback_field_convention` and assertions in the
+   local-suppression and 425 device-before-case tests. hr#1696's
+   `SearchHit.nationalFallback` mirror now has a producer.
+2. **S3a — cancelled national details:** `_search_store_details` on the
+   national path is now wrapped in its own `QueryCanceledError` handler:
+   the national matches are dropped (local results kept), `degraded=True`,
+   and `national_store_ids` cleared — no more mislabelled
+   `has_town_offer=True` on a degraded 200.
+3. **S3b — CHANGELOG count:** the electronics file now genuinely has 7
+   tests (the fix round added the convention test); the entry lists them.

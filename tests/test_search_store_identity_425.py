@@ -536,6 +536,10 @@ def test_electronics_national_device_before_case(search):
         assert first["offer_scope"] == "nearby"
         assert first["town_name"] == "Zagreb"
         assert products[0]["has_town_offer"] is False
+        # #544 S2: the national-fallback flag mirrors has_town_offer —
+        # present on town-scoped rows, true for national-pass rows.
+        assert products[0]["national_fallback"] is True
+        assert all(p["national_fallback"] is True for p in products)
     limited = _search(
         client,
         q="iphone 15",

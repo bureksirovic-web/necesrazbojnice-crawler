@@ -2889,6 +2889,14 @@ _PRODUCT_OFFER_PROPERTIES = {
         "type": "boolean",
         "description": "At least one priced store in the selected settlement itself.",
     },
+    "national_fallback": {
+        "type": "boolean",
+        "description": (
+            "Town-scoped searches: true when the row's offers come from the "
+            "national fallback candidate pass (non-grocery chains outside "
+            "the town scope, #544); false for locally/nearby supplied rows."
+        ),
+    },
 }
 
 _BASKET_STORES = {
@@ -3378,6 +3386,7 @@ async def _build_products_response(
     search_chain_id: int | None = None,
     national_store_ids: list[int] | None = None,
     national_locations: dict[int, dict[str, Any]] | None = None,
+    national_product_ids: frozenset[int] = frozenset(),
 ) -> list[dict[str, Any]]:
     """Assemble product payloads with per-chain town-scoped prices.
 
@@ -3554,6 +3563,7 @@ async def _build_products_response(
         search_offer_identity=search_offer_identity,
         search_store_id=search_store_id,
         canonical_names=canonical_names,
+        national_product_ids=national_product_ids,
     )
 
 
@@ -3572,6 +3582,7 @@ def _assemble_products(
     search_offer_identity: bool = False,
     search_store_id: int | None = None,
     canonical_names: dict[str, tuple[str, str | None]] | None = None,
+    national_product_ids: frozenset[int] = frozenset(),
 ) -> list[dict[str, Any]]:
     listings_by_product: dict[int, list[dict[str, Any]]] = {}
     for cp in cp_rows:
@@ -3616,6 +3627,12 @@ def _assemble_products(
                 row["eff_price"] is not None
                 and not locations.get(row["store_id"], {}).get("nearby")
                 for row in prices
+            )
+            # #544: mirrors has_town_offer's convention (present on every
+            # town-scoped row) — true when any product in the EAN group came
+            # from the national fallback candidate pass.
+            payload["national_fallback"] = any(
+                pid in national_product_ids for pid in pids
             )
 
         if relevance is not None:
@@ -4320,6 +4337,7 @@ async def search_products(
     # cancelled national probe degrades honestly, never a 500.
     national_store_ids: list[int] = []
     national_locations: dict[int, dict[str, Any]] = {}
+    national_product_ids: frozenset[int] = frozenset()
     if town is not None and store_id is None and scope is not None:
         try:
             chain_rows = await _v2db().fetch("SELECT id, code FROM public.chains")
@@ -4357,19 +4375,34 @@ async def search_products(
                     listing_lemmas=listing_lemmas,
                     **intent_options,
                 )
-                matched += [m for m in national if m[0] not in local_ids]
-                if national:
-                    details = await _search_store_details(national_store_ids)
-                    national_locations = {
-                        sid: {
-                            "store_id": sid,
-                            "nearby": True,
-                            "outside_town_scope": True,
-                            "town_name": d.get("town_name"),
-                            "store_code": d.get("store_code"),
+                national_matches = [m for m in national if m[0] not in local_ids]
+                matched += national_matches
+                if national_matches:
+                    try:
+                        details = await _search_store_details(national_store_ids)
+                    except QueryCanceledError:
+                        # #544 S3a: without the source branches' metadata the
+                        # national rows cannot be labelled honestly (an empty
+                        # locations map would read as a town offer). Drop the
+                        # national matches — local results stay, degraded=True
+                        # (#1210 convention).
+                        degraded = True
+                        matched = [m for m in matched if m[0] in local_ids]
+                        national_store_ids = []
+                    else:
+                        national_locations = {
+                            sid: {
+                                "store_id": sid,
+                                "nearby": True,
+                                "outside_town_scope": True,
+                                "town_name": d.get("town_name"),
+                                "store_code": d.get("store_code"),
+                            }
+                            for sid, d in details.items()
                         }
-                        for sid, d in details.items()
-                    }
+                        national_product_ids = frozenset(
+                            pid for pid, _ in national_matches
+                        )
         except QueryCanceledError:
             degraded = True
 
@@ -4393,6 +4426,7 @@ async def search_products(
             else None,
             national_store_ids=national_store_ids,
             national_locations=national_locations,
+            national_product_ids=national_product_ids,
         )
     except QueryCanceledError:
         # cjena-hr#1210 (S2): statement_timeout can cancel the
