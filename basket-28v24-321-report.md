@@ -74,5 +74,6 @@ DB or deploy surface touched.
 
 ## Blockers
 
-None. PR opened by lane-done: Fixes bureksirovic-web/necesrazbojnice-crawler#321
-(see final lane-done output; not merged).
+None. lane-done output: local check `4148 passed, 473 skipped`; PR
+https://github.com/bureksirovic-web/necesrazbojnice-crawler/pull/552
+(Fixes #321), CI GREEN (build, gitleaks, pip-audit), not merged.
