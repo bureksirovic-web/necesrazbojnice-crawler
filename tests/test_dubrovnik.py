@@ -14,10 +14,12 @@ itself is never modified; the copies live under tests/fixtures/dubrovnik/):
   complete rows. sha256 ee6b808949e1e34053270a22aba2f04848690c8a8356e992a34f9e564a890a60.
 
 Fixture rows are never invented: every price, EAN, barcode and date
-asserted below is copied from those captures. The synthetic rows in the
-barcode-preference and price-guard cases below use one valid EAN-13
-("9900000000523", verified against common.barcodes) and mark it as a
-test value, never published data.
+asserted against a FIXTURE is copied from those captures. The inline test
+rows in the barcode-preference, price-guard, case-insensitivity and
+date-filter cases are marked-synthetic test values, never published data:
+they use one valid EAN-13 ("9900000000523", verified against
+common.barcodes) plus synthetic sifra/prices and a future-dated file name,
+each confined to an inline row (never the fixture files).
 
 The live site was reachable from the rig on 2026-12-12 (DNS resolves):
 the /cjenici/ index page and the current store files were live-probed,
