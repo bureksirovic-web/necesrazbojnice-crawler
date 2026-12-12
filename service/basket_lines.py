@@ -486,6 +486,14 @@ class _Candidate:
     unit_price: Decimal
     family: QuantityFamily
     pack_base: Decimal  # pack size in the family's base unit (implied)
+    # crawler#311 (A1-BUCKETS#4): the observation date and strict-discount
+    # flag of the winning price row. Carried per store from the winning row
+    # (not read inside _evaluate_candidate: the group key omits price_date
+    # while occurrences span stores, and the keyed-quote tests pin the
+    # evaluator's field set). Missing metadata -> None / False (parent
+    # DECISION on #311).
+    price_date: dt.date | None = None
+    is_special: bool = False
 
 
 def _requested_family(line: QueryLine) -> QuantityFamily | None:
@@ -782,11 +790,24 @@ async def _query_line_candidates(
                 # even when rows for different quote groups were interleaved.
                 if incumbent is None or (rank, ordinal) < incumbent[:2]:
                     winners[store_id] = (rank, ordinal, cand)
-        for store_id, (_, _, cand) in sorted(
+        for store_id, (_, ordinal, cand) in sorted(
             winners.items(), key=lambda item: item[1][:2]
         ):
-            best[store_id] = (
-                cand if cand.store_id == store_id else replace(cand, store_id=store_id)
+            # crawler#311: carry the winning row's observation date and
+            # strict-discount flag per store. The group key omits
+            # price_date while occurrences span stores, so the meta must
+            # come from the winning row (ordinal), not the shared
+            # candidate. Missing metadata -> null / false (DECISION #311).
+            row = price_rows[ordinal]
+            special = row.get("special_price")
+            regular = row.get("regular_price")
+            best[store_id] = replace(
+                cand,
+                store_id=store_id,
+                price_date=row.get("price_date"),
+                is_special=(
+                    special is not None and regular is not None and special < regular
+                ),
             )
     suggestions: dict[str, dict[str, Any]] = {}
     for cand, _, count in sorted(
@@ -1190,6 +1211,16 @@ async def basket_lines_response(
                                 "unit_price": _fmt_unit_price(
                                     best.unit_price, best.family
                                 ),
+                                # crawler#311 (A1-BUCKETS#4): the winning
+                                # row's observation date (ISO) and strict
+                                # discount flag; missing metadata -> null /
+                                # false (DECISION #311).
+                                "price_date": (
+                                    best.price_date.isoformat()
+                                    if best.price_date is not None
+                                    else None
+                                ),
+                                "is_special": best.is_special,
                             },
                             "price": float(price),
                             "missing": False,
@@ -1324,6 +1355,7 @@ async def basket_lines_response(
             "price × that line's qty — nearest offer within 20 km); the same "
             "object is mirrored on the line's first unresolved store cell "
             "for inline rendering. The store set, totals and ranking are "
-            "unchanged by it (#275)."
+            "unchanged by it (#275). Query-line prices include the "
+            "observation date."
         ),
     }

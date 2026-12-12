@@ -1,3 +1,9 @@
+# live-run provenance
+# command: scripts/konzum_photos.py --shortfall-limit 0
+# generated: 2026-12-12T14:08:43Z
+# dsn source: CJENA_RO_DSN (value never logged)
+# role: rolname=cjena_rw rolsuper=false rolcreatedb=false rolcreaterole=false
+# write attempt -> ReadOnlySQLTransactionError
 cached pages: 924; with image_url: 922; candidates: 905
 {
   "pages": 924,
@@ -17,3 +23,4 @@ cached pages: 924; with image_url: 922; candidates: 905
   "shortfall": {},
   "warnings": []
 }
+# denominator linkage: coverage_denominator=153718 is the result of the read-only eligible-EAN query on the same DSN source as the provenance header above
