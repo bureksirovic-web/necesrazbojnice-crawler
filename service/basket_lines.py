@@ -320,7 +320,7 @@ _STEM_EXCLUSIONS = {
 _RICE_CHOCOLATE_NAME = re.compile(r"\b(?:cok|coko|cokolad\w*)\b")
 _RICE_DERIVED_NAME = re.compile(
     r"\b(?:na\s+mli(?:j\w*)?|"
-    r"(?:riba|losos|tuna|govedina|janjetina|svinjetina|patka)\s*/\s*riz(?:a|e|i|u|om))\b"
+    r"(?:riba|losos|tuna|goved(?:ina)?|janjetina|svinjetina|patka)\s*/\s*riz(?:a|e|i|u|om))\b"
 )
 _TEA_ACCOMPANIMENT_NAME = re.compile(r"\buz\s+caj\b")
 _CATEGORY_EXCLUSIONS = {

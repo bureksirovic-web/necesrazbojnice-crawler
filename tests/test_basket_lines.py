@@ -184,6 +184,7 @@ def test_accessory_guard():
         ("riža", "Riža parboiled Ribe", True),
         ("riža", "Riža Risotto", True),
         ("riža", "ONE SUHI PAS 800G GOVED/RIŽA MINI ADULT", False),
+        ("riža", "ONE SUHI GOVED/RIŽA 800G", False),
         ("riža", "REMI Piletina/riža 3kg -40%", False),
         ("riža", "BEAUTY BABY BIO OD 5.MJ. RIŽA&POVRĆ.&PIL. 190 g", False),
         ("riža", "KREKE HURA N. 100 g RIŽA KUKURUZ", False),
@@ -601,14 +602,17 @@ def test_endpoint_plain_rice_and_tea(
         body = response.json()
         return body, {store["store_id"]: store for store in body["stores"]}
 
-    if category == "Bezalkoholna pića":
+    if category == "Bezalkoholna pića" or explicit == "ledeni čaj":
         body, by_id = basket_line({"query": plain, "amount": 500, "unit": "ml"})
+        pack_count = 2 if explicit == "ledeni čaj" else 1
+        total = 0.5 * pack_count
         assert body["ranking"] == [
-            {"store_id": 1, "total": 0.5},
-            {"store_id": 2, "total": 0.5},
+            {"store_id": 1, "total": total},
+            {"store_id": 2, "total": total},
         ]
-        assert by_id[1]["lines"][0]["chosen"]["name"] == decoy
-        assert by_id[1]["lines"][0]["pack_count"] == 1
+        for store in by_id.values():
+            assert store["lines"][0]["chosen"]["name"] == decoy
+            assert store["lines"][0]["pack_count"] == pack_count
 
     for query in (plain, folded):
         body, by_id = basket_line({"query": query})
@@ -645,6 +649,59 @@ def test_endpoint_plain_rice_and_tea(
         assert all(
             store["lines"][0]["chosen"]["name"] == decoy for store in by_id.values()
         )
+
+
+@pytest.mark.usefixtures("fresh_basket_limiter")
+def test_plain_tea_ranks_mass_and_count_packs_in_the_same_response(monkeypatch):
+    town = {"id": 1, "slug": "fakestown", "name": "Fakestown", "lat": 45.0, "lon": 18.0}
+    stores = [
+        {
+            "store_id": sid,
+            "chain_code": chain,
+            "store_code": f"S{sid}",
+            "address": f"Ulica {sid}",
+            "lat": 45.0,
+            "lon": 18.0,
+        }
+        for sid, chain in enumerate(("spar", "lidl"), start=1)
+    ]
+    products = [{"id": 10, "ean": "111"}, {"id": 20, "ean": "222"}]
+    listings = [
+        {
+            "id": pid * 10,
+            "product_id": pid,
+            "code": str(pid),
+            "name": name,
+            "unit": unit,
+            "quantity": quantity,
+        }
+        for pid, name, unit, quantity in (
+            (10, "ČAJ KAMILICA 40 g", "kg", "0,04"),
+            (20, "ČAJ MENTA 20 vrećica", "kom", "20"),
+        )
+    ]
+    prices = {100: {1: Decimal("2.00")}, 200: {2: Decimal("1.50")}}
+    matches = {"čaj": [(10, 0.9), (20, 0.8)]}
+    client = _make_client(
+        monkeypatch, town, stores, products, listings, prices, matches
+    )
+
+    response = client.post(
+        "/v2/basket-lines/?town=fakestown&radius_km=10",
+        json={"town": "fakestown", "lines": [{"query": "čaj"}]},
+    )
+    assert response.status_code == 200, response.text
+    body = response.json()
+    assert body["ranking"] == [
+        {"store_id": 2, "total": 1.5},
+        {"store_id": 1, "total": 2.0},
+    ]
+    lines = {store["store_id"]: store["lines"][0] for store in body["stores"]}
+    assert lines[1]["chosen"]["ean"] == "111"
+    assert lines[2]["chosen"]["ean"] == "222"
+    assert all(
+        not line["missing"] and line["pack_count"] == 1 for line in lines.values()
+    )
 
 
 @pytest.mark.usefixtures("fresh_basket_limiter")
