@@ -261,6 +261,25 @@ def test_zero_unit_price_falls_back_to_retail_price():
     assert [p.unit_price for p in products] == [Decimal("5.00")]
 
 
+@pytest.mark.parametrize(
+    "unit_price",
+    ["nan", "inf", "-inf", "-1.00"],
+    ids=["nan", "inf", "-inf", "negative"],
+)
+def test_nonfinite_or_negative_unit_price_falls_back_to_retail(unit_price):
+    """Refuter follow-up (cr#525): the docstring claims nonfinite values
+    are cleared too; NaN and +/-Inf must each fall back to the retail
+    price like zero does (Decimal("NaN") <= 0 raises InvalidOperation, so
+    the is_finite() check must come first)."""
+    crawler = KremicCrawler()
+    csv = (
+        "sifra;naziv;vrsta;maloprodajna_cijena;cijena_za_jedinicu_mjere\r\n"
+        f"X;Item;proizvod;5.00;{unit_price}\r\n"
+    ).encode()
+    products = crawler.parse_price_list(csv)
+    assert [p.unit_price for p in products] == [Decimal("5.00")]
+
+
 def test_malformed_header_rejected():
     """A header missing a required column is a breaking format change:
     the file is abandoned (ValueError from the parser, CrawlerBlocked at
