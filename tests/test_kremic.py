@@ -246,6 +246,21 @@ def test_missing_or_invalid_retail_price_rejected():
     assert products == []
 
 
+def test_zero_unit_price_falls_back_to_retail_price():
+    """SOL DIAGNOSIS (cr#525): a zero unit price is not a published unit
+    price — the row falls back to its retail price (the base unit_price =
+    price fallback). The base parser preserves numeric zero and falls back
+    only for None (base.py:747,872-873), so fix_product_data must clear a
+    nonpositive or nonfinite unit_price first."""
+    crawler = KremicCrawler()
+    csv = (
+        b"sifra;naziv;vrsta;maloprodajna_cijena;cijena_za_jedinicu_mjere\r\n"
+        b"X;Item;proizvod;5.00;0.00\r\n"
+    )
+    products = crawler.parse_price_list(csv)
+    assert [p.unit_price for p in products] == [Decimal("5.00")]
+
+
 def test_malformed_header_rejected():
     """A header missing a required column is a breaking format change:
     the file is abandoned (ValueError from the parser, CrawlerBlocked at
