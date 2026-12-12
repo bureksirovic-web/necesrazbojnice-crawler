@@ -133,6 +133,7 @@ from service.spelling_suggestions import suggestions as _spelling_suggestions
 from service.pack_size import (
     CanonicalPack,
     QuantityFamily,
+    _NAME_OUTER_PACK_RE,
     _PLAUSIBLE_QUANTITY_RANGE,
     _UNIT_ALIASES as _PACK_SIZE_UNITS,
     canonicalise_pack,
@@ -1203,6 +1204,24 @@ def _scale_unproven(
     # A unit price that agrees with NOTHING contradicts a NAME-derived pack
     # (#801's claim); it does not silence a quantity/case-marker/agreed pack.
     if contradicted and canonical.source in ("name", "name-slash"):
+        return True
+    # crawler #508 (RC3): an uncorroborated retail name-slash MASS multipack.
+    # The base_quantity here is title mass × the N/1 count (e.g. "KAVA DG AU
+    # LAIT 16/1 3PACK 480g" -> 0.48 kg × 16 = 7.68 kg): the multiplier is a
+    # convention, not a measurement, and no supplier row's independent unit
+    # price proved the scale above (no rate at all, or the #45 fallback
+    # signature). Per the parent WITHHOLD ruling, publish the headline price
+    # with unit_price_min = null instead of a per-kg figure that could be
+    # wrong by the multiplier factor. Scoped to an explicit outer PACK marker
+    # in the title; wholesale cases (case-marker source) and the #506
+    # quote-confirmed quantity packs are untouched.
+    if (
+        canonical.source == "name-slash"
+        and canonical.family is QuantityFamily.MASS
+        and canonical.pack_count > 1
+        and not canonical.wholesale_case
+        and _NAME_OUTER_PACK_RE.search(head_name or "")
+    ):
         return True
     # A plain name-vs-quantity size disagreement is not a trigger: the #482
     # name-first doctrine trusts the name (the #266 multipack goldens publish
