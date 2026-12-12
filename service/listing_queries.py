@@ -47,7 +47,9 @@ _PRODUCE_PROCESSED_STEMS = (
     "konzerv",
     "smrznut",
 )
-_PRODUCE_EXCLUDED_NAME = r"\b(?:" + "|".join(f"{s}\\w*" for s in _PRODUCE_PROCESSED_STEMS) + r")\b"
+_PRODUCE_EXCLUDED_NAME = (
+    r"\b(?:" + "|".join(f"{s}\\w*" for s in _PRODUCE_PROCESSED_STEMS) + r")\b"
+)
 # Folded (diacritic-free) query term -> word-boundaried name stem. Inflected
 # Croatian forms of the listing name are covered by the \w* tail: "TIKVICE"
 # must match a "Tikvica" listing and vice versa.

@@ -683,7 +683,12 @@ async def _query_line_candidates(
             )
             if not matched:
                 matched = await v2mod._search_matched_product_ids(
-                    line.query, 12, chain_ids, True, store_ids=store_ids, price_date=today
+                    line.query,
+                    12,
+                    chain_ids,
+                    True,
+                    store_ids=store_ids,
+                    price_date=today,
                 )
         else:
             # Relaxed text and fuzzy matches are suggestions only.
@@ -692,7 +697,12 @@ async def _query_line_candidates(
             )
             if not matched:
                 matched = await v2mod._search_matched_product_ids(
-                    line.query, 12, chain_ids, True, store_ids=store_ids, price_date=today
+                    line.query,
+                    12,
+                    chain_ids,
+                    True,
+                    store_ids=store_ids,
+                    price_date=today,
                 )
         if not matched:
             return {}, []
@@ -836,11 +846,7 @@ async def _query_line_candidates(
         ] = {}
         for cand, occurrences, count in priced:
             rank = (
-                (
-                    0
-                    if cand.pack_base in modal_sizes.get(store_id, ())
-                    else 1
-                )
+                (0 if cand.pack_base in modal_sizes.get(store_id, ()) else 1)
                 if brand_only
                 else 0,
                 head_ranks[cand.cp_id],

@@ -126,9 +126,7 @@ def test_owner_eight_line_basket_kaufland_djakovo(client, dbq, monkeypatch):
             idx,
             chosen["price"],
         )
-        recomputed += (Decimal(str(chosen["price"])) * count).quantize(
-            Decimal("0.01")
-        )
+        recomputed += (Decimal(str(chosen["price"])) * count).quantize(Decimal("0.01"))
 
     # -- unitless produce carries the inferred unit, not "pak" --------------
     by_line = {lp["line"]: lp for lp in store["lines"]}
