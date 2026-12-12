@@ -11,6 +11,7 @@ is attached.
 
 from __future__ import annotations
 
+import asyncio
 import importlib.util
 import json
 import re
@@ -167,3 +168,65 @@ def test_denominator_linkage_footer(
     out = capsys.readouterr().out
     assert "# denominator linkage" in out, out
     assert "coverage_denominator=42" in out, out
+
+
+def test_accepted_write_attempt_rolls_back_probe_table(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Luna FIX (PR #534, round-3 finding f): if PostgreSQL ACCEPTS the probe's
+    CREATE TABLE (the session is not read-only), the statement must not
+    persist in the live DB. prove_live_readonly must raise RuntimeError AND
+    roll the surrounding transaction back so the accepted table is undone
+    before main() exits 2."""
+
+    class _StubConn:
+        def __init__(self) -> None:
+            self.executed: list[str] = []
+            self.rollbacks = 0
+            self.closed = False
+
+        async def fetchrow(self, sql, *args, **kwargs):  # noqa: ANN001, ARG002
+            return {
+                "rolname": "cjena_rw",
+                "rolsuper": False,
+                "rolcreatedb": False,
+                "rolcreaterole": False,
+            }
+
+        async def execute(self, sql, *args, **kwargs):  # noqa: ANN001, ARG002
+            self.executed.append(sql)
+            return "CREATE TABLE"  # the write is ACCEPTED
+
+        def transaction(self):
+            outer = self
+
+            class _Tx:
+                async def __aenter__(self):
+                    return self
+
+                async def __aexit__(self, exc_type, exc, tb):
+                    if exc_type is not None:
+                        outer.rollbacks += 1
+                    return False
+
+            return _Tx()
+
+        async def close(self) -> None:
+            self.closed = True
+
+    stub = _StubConn()
+
+    async def fake_connect(dsn, **kwargs):  # noqa: ANN001, ARG002
+        return stub
+
+    monkeypatch.setattr(kp.asyncpg, "connect", fake_connect)
+
+    with pytest.raises(RuntimeError):
+        asyncio.run(kp.prove_live_readonly("postgresql://u@h/db"))
+
+    assert any("CREATE TABLE" in sql for sql in stub.executed), stub.executed
+    assert stub.rollbacks == 1, (
+        "the accepted probe write must be rolled back so _readonly_probe "
+        f"does not persist (rollbacks={stub.rollbacks})"
+    )
+    assert stub.closed
