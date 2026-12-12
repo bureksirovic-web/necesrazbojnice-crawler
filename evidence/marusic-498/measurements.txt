@@ -27,4 +27,5 @@ Nit 5 — empty-SifraArtikla rows (measured):
   The daily.py EXPECTED comment claimed "yesterday's capture shows the same
   row" for both drops: stale for the second row. The drop-empty-Sifra
   behavior is correct (the base rejects rows without product_id, logged);
-  comment-only fix in crawler/cli/daily.py.4156 passed, 473 skipped, 0 failed at this head (full-suite.txt).
+  comment-only fix in crawler/cli/daily.py.
+  Suite count at this head: 4173 passed, 473 skipped, 0 failed (full-suite.txt).
