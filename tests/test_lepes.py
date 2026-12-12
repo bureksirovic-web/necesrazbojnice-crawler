@@ -89,6 +89,7 @@ INDEX_HTML = (
     + TRG_URL
     + """">Trg S. Tuđmana 4</a></li>
 <li><a href="/UserDocsImages/Webcjenici/70300524887_LJEKARNE-LEPES_VELIKO-TRGOVISCE-LJEK-JED-TUH-TOPLICE_101_USLUGE_001_20261209_0822.CSV">Usluge</a></li>
+<li><a href="/UserDocsImages/Webcjenici/70300524887_LJEKARNE-LEPES_VELIKO-TRGOVISCE-LJEK-JED-TUH-TOPLICE_101_USLUGA_001_20261209_0822.CSV">Usluga</a></li>
 <li><a href="/UserDocsImages/Webcjenici/88888_LJEKARNE-LEPES_DRUGA_JEDINICA_101_ROBA_001_20261209_0900.csv">Druga jedinica</a></li>
 <li><a href="http://ljekarne-lepes.hr/UserDocsImages/Webcjenici/99999_LJEKARNE-LEPES_Bez_Veze_101_ROBA_001_20261209_0900.CSV">Bez veze</a></li>
 <li><a href="https://other.example.org/UserDocsImages/Webcjenici/70300524887_LJEKARNE-LEPES_VELIKO-TRGOVISCE-LJEK-JED-TUH-TOPLICE_101_ROBA_001_20261209_0822.CSV">Tuđi host</a></li>
@@ -376,6 +377,25 @@ def test_get_index_page_skips_links_with_invalid_dates():
             "</ul></body></html>",
             datetime.date(2026, 12, 10),
         )
+
+
+def test_usluga_singular_type_token_is_recognized():
+    # Nit #480-1: the live Cjenik index publishes the SINGULAR "USLUGA"
+    # service token; PRICE_FILE_PATTERN must recognize it as a type token.
+    # A USLUGA file is a services list, so get_index_page skips it from the
+    # goods price lists — but it must be RECOGNIZED (matched with
+    # type="USLUGA"), not mistaken for an unrecognized document. Mutation:
+    # removing the |USLUGA alternative from the pattern makes the match
+    # return None and fails this test. (The guard is otherwise behavior-
+    # neutral at the selection level — a USLUGA file is skipped whether it
+    # matches the pattern or not — so this direct pin is the bite.)
+    name = (
+        "70300524887_LJEKARNE-LEPES_VELIKO-TRGOVISCE-LJEK-JED-TUH-TOPLICE"
+        "_101_USLUGA_001_20261209_0822.CSV"
+    )
+    m = LepesCrawler.PRICE_FILE_PATTERN.match(name)
+    assert m is not None, "singular USLUGA token not recognized by the pattern"
+    assert m.group("type") == "USLUGA"
 
 
 def test_invalid_date_link_is_skipped_not_fatal():

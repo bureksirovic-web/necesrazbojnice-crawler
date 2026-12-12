@@ -130,6 +130,24 @@ def test_valid_gtin_preserved_and_invalid_one_synthesized(crawler):
     assert products[1].barcode == "talan:99002"
 
 
+def test_special_price_equals_price_on_sale_rows(crawler):
+    """poseban_oblik_prodaje = da arms the sale branch (issue #479): on
+    sale rows the published price is the sale price, so special_price
+    must equal price (the Čakovec semantics, #973). The "ne" row is the
+    control: no special price, as on every captured row."""
+    text = (
+        HEADER
+        + "\n"
+        + f'"Sintetika Sale";"99004";;" ";;"5.00";"da";;"{VALID_EAN}";;"5.00"\n'
+        + '"Sintetika Regular";"99005";;" ";;"6.00";"ne";;"6.00";;"6.00"\n'
+    )
+    products = crawler.parse_csv(text, delimiter=";")
+    assert len(products) == 2
+    sale, regular = products
+    assert sale.special_price == sale.price == Decimal("5.00")
+    assert regular.special_price is None
+
+
 def test_keep_row_rejects_zero_and_unparsable_prices(crawler):
     """Rows without a valid price are skipped before parsing (base
     contract, same rule as Čakovec): 0.00, empty, and malformed prices."""
@@ -251,6 +269,94 @@ def test_same_address_stores_are_deduplicated(crawler):
     assert len(entries) == 2
     by_id = {store.store_id for _url, store in entries}
     assert by_id == {"P-10", "P-6"}
+
+
+def test_same_minute_lists_tie_break_on_seq(crawler):
+    """Two revisions of one branch published in the same minute must
+    tie-break on the file's seq, not HTML order: the highest seq wins
+    (issue #479). The lower-seq file is listed first, so HTML order alone
+    would pick the wrong revision."""
+    low = file_name("P-1", "20261210", seq=1, time="0745")
+    high = file_name("P-1", "20261210", seq=2, time="0745")
+    entries = crawler.get_index_page(
+        _page([f"/cjenici/{low}", f"/cjenici/{high}"]), datetime.date(2026, 12, 10)
+    )
+    assert len(entries) == 1
+    url, store = entries[0]
+    assert store.store_id == "P-1"
+    assert url.endswith(f"/cjenici/{high}")
+
+
+def test_same_address_dedup_tie_breaks_on_seq(crawler):
+    """The address-dedup comparison must tie-break on seq as well: two
+    branches at one address published in the same minute keep the
+    highest-seq file (issue #479)."""
+    first = file_name(
+        "P-20",
+        "20261210",
+        seq=1,
+        street="Trg_slobode_1",
+        city="Varaždin",
+        zipcode="42000",
+        time="0745",
+    )
+    second = file_name(
+        "P-21",
+        "20261210",
+        seq=5,
+        street="Trg_slobode_1",
+        city="Varaždin",
+        zipcode="42000",
+        time="0745",
+    )
+    entries = crawler.get_index_page(
+        _page([f"/cjenici/{first}", f"/cjenici/{second}"]),
+        datetime.date(2026, 12, 10),
+    )
+    assert len(entries) == 1
+    url, store = entries[0]
+    assert store.store_id == "P-21"
+    assert url.endswith(f"/cjenici/{second}")
+
+
+def test_address_dedup_key_is_case_and_whitespace_insensitive(crawler):
+    """Case and whitespace variants of one address are the same address
+    (issue #479): "Trg slobode 1", "Trg Slobode 1" and a padded copy
+    collapse to one store, not three."""
+    plain = file_name(
+        "P-30",
+        "20261210",
+        seq=1,
+        street="Trg_slobode_1",
+        city="Varaždin",
+        zipcode="42000",
+        time="0700",
+    )
+    upper = file_name(
+        "P-31",
+        "20261210",
+        seq=2,
+        street="Trg_Slobode_1",
+        city="Varaždin",
+        zipcode="42000",
+        time="0700",
+    )
+    padded = file_name(
+        "P-32",
+        "20261210",
+        seq=3,
+        street="Trg_slobode_1 ",
+        city="Varaždin",
+        zipcode="42000",
+        time="0700",
+    )
+    entries = crawler.get_index_page(
+        _page([f"/cjenici/{plain}", f"/cjenici/{upper}", f"/cjenici/{padded}"]),
+        datetime.date(2026, 12, 10),
+    )
+    assert len(entries) == 1
+    _url, store = entries[0]
+    assert store.store_id == "P-32"
 
 
 def test_service_lists_are_not_products(crawler):
@@ -423,6 +529,50 @@ def test_robots_allow_allows_the_fetch(monkeypatch):
     )
 
     assert crawler.fetch_text(TalanCrawler.INDEX_URL) == "<html>ok</html>"
+
+
+def test_robots_cache_keys_on_the_same_host_identity(monkeypatch):
+    """The robots cache must key hosts the same way _is_chain_url does:
+    the lowercased hostname (issue #479). A URL whose netloc differs in
+    case or carries the explicit default port (:443) must still find the
+    cached parser instead of missing it and silently allowing everything."""
+    crawler = TalanCrawler()
+    crawler.REQUEST_DELAY = 0.0
+    robots = resp(200, "User-agent: *\nDisallow: /Cjenik\n")
+    monkeypatch.setattr(crawler.client, "get", lambda url, **kw: robots)
+
+    crawler._ensure_robots("https://LjekarnaTalan.hr:443/Cjenik")
+    # The cache entry is keyed on the normalized host identity: the
+    # lowercased hostname with the default HTTPS port normalized away
+    # (`:443` and no port are the same origin).
+    assert list(crawler._robots) == [("ljekarnatalan.hr", None)]
+    # A differently spelled URL on the same host finds the cached parser.
+    assert crawler._robots_allow("https://ljekarnatalan.hr/Cjenik") is False
+
+
+def test_robots_cache_keys_separate_origins_on_different_ports(monkeypatch):
+    """The robots cache must not let two origins on different ports share
+    one entry (Luna FIX, PR #535): the key is the lowercased hostname plus
+    the effective port. `:443` and no port are the SAME origin (one entry);
+    a different port is a DIFFERENT origin (its own entry), so the first
+    port's rules are never silently reused for the other."""
+    crawler = TalanCrawler()
+    crawler.REQUEST_DELAY = 0.0
+    robots = resp(200, "User-agent: *\nDisallow: /Cjenik\n")
+    monkeypatch.setattr(crawler.client, "get", lambda url, **kw: robots)
+
+    # `:443` and no port collapse to one entry.
+    crawler._ensure_robots("https://LjekarnaTalan.hr:443/Cjenik")
+    crawler._ensure_robots("https://ljekarnatalan.hr/Cjenik")
+    assert list(crawler._robots) == [("ljekarnatalan.hr", None)]
+    # A different port is its own origin, so it gets its own entry rather
+    # than reusing the default-port parser.
+    crawler._ensure_robots("https://ljekarnatalan.hr:8443/Cjenik")
+    assert ("ljekarnatalan.hr", 8443) in crawler._robots
+    assert len(crawler._robots) == 2
+    # Each origin still resolves its own cached parser.
+    assert crawler._robots_allow("https://ljekarnatalan.hr/Cjenik") is False
+    assert crawler._robots_allow("https://ljekarnatalan.hr:8443/Cjenik") is False
 
 
 def test_robots_5xx_fails_closed(monkeypatch):

@@ -7,7 +7,8 @@ https://www.ljekarne-pharmad.hr/cjenik/aktualni.xml, captured
 byte-for-byte on 2026-12-12 (the DECISION's live-verified schema; the
 full capture is retained under evidence/pharmad-442/aktualni.xml). The
 fixture keeps the file to one row so the assertions stay readable; the
-sale-row test embeds the verbatim second capture (the Omron row,
+sale-row test embeds the verbatim eleventh captured row (the Omron row —
+also the first "da" row — product #11 of the 699-product capture,
 posebni_oblik_prodaje "da") as a constant.
 
 Per the DECISION ruling on #442 the chain has four distinct
@@ -37,8 +38,9 @@ ROBOTS_PERMISSIVE = (
     "User-agent: *\nSitemap: https://www.ljekarne-pharmad.hr/sitemap.xml\n"
 )
 
-# The verbatim second captured row of the live file (2026-12-12), a sale
-# row ("da") with the special-form name the chain publishes.
+# The verbatim eleventh captured row of the live file (2026-12-12) — the
+# first "da" row (product #11 of 699), a sale row with the special-form
+# name the chain publishes.
 SALE_ROW = (
     "  <proizvod>\n"
     "   <naziv>Omron m3 tlakomjer za nadlakticu</naziv>\n"
