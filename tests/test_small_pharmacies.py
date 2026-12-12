@@ -213,6 +213,68 @@ def test_dajkovic_renames_dated_headers_and_zero_price_row():
     )
 
 
+def test_dajkovic_changed_header_date_never_reports_a_stale_publication_date(
+    monkeypatch,
+):
+    """Luna review 5 on PR #519: the Dajković price-header date is taken
+    during read_csv and stored on the instance (_published); the instance
+    is reused on later crawls, so if the header date changes the reported
+    publication date can stay stale (the old value persists). Measured red
+    on the pre-fix head: after a crawl whose header no longer carries a
+    date, the previous crawl's date was still reported. The reported
+    publication date always follows the header parsed now: a changed header
+    date reports the new date, and a header without a date reports None
+    (#581, taken, never guessed). The same staleness applies to the anchor
+    header date (ANCHOR_PRICE_DATE), pinned below as well."""
+    crawler = load_crawler(DajkovicCrawler)
+
+    # The published shape: quoted headers carrying the changing date,
+    # quoted prices with a comma decimal and the € symbol, ";" delimiter
+    # (the capture's header and row shape).
+    def dated_file(day: str) -> str:
+        return (
+            '"Naziv robe";"Šifra robe";"Jedinica mjere";'
+            f'"Cijena za jedinicu mjere na dan {day}";'
+            '"Bazna cijena na dan 10. 9. 2026."\n'
+            '"Proizvod A";400;kom.;"1,00 €";"1,00 €"\n'
+        )
+
+    # A file whose columns still satisfy the contract but whose headers no
+    # longer carry a date (the chain dropped the date from the headers).
+    undated_file = (
+        '"Naziv robe";"Šifra robe";"Jedinica mjere";'
+        '"cijena_za_jedinicu_mjere";"bazna_cijena"\n'
+        '"Proizvod A";400;kom.;"1,00 €";"1,00 €"\n'
+    )
+
+    files = iter(
+        [dated_file("11. 12. 2026."), dated_file("12. 12. 2026."), undated_file]
+    )
+    monkeypatch.setattr(crawler, "fetch_text", lambda url, **kw: next(files))
+    monkeypatch.setattr(crawler, "_robots_allows", lambda url: True)
+
+    # Crawl 1: the header carries the date 2026-12-11; that is the
+    # reported publication date.
+    stores = list(crawler.iter_stores(datetime.date(2026, 12, 11)))
+    assert len(stores) == 1
+    assert stores[0].items[0].published_date == datetime.date(2026, 12, 11)
+
+    # Crawl 2: the chain republishes with a changed header date; the
+    # reported publication date follows it, never the old one.
+    stores = list(crawler.iter_stores(datetime.date(2026, 12, 12)))
+    assert len(stores) == 1
+    assert stores[0].items[0].published_date == datetime.date(2026, 12, 12)
+
+    # Crawl 3: the chain republishes without a date in the headers; the
+    # reported publication date is None — the file parsed now publishes no
+    # date — never the stale 2026-12-12 of the previous crawl. The anchor
+    # date follows the same rule.
+    stores = list(crawler.iter_stores(datetime.date(2026, 12, 13)))
+    assert len(stores) == 1
+    assert stores[0].items[0].published_date is None
+    assert stores[0].items[0].anchor_price_date is None
+
+
 def test_plantak_empty_sifra_falls_back_and_empty_prices_dropped():
     """Plantak's capture has 2920 rows without a sifra: those with a valid
     EAN fall back to it, the rest to the content hash. The 10 rows without

@@ -179,7 +179,7 @@ census .txt files kept for provenance).
 
 ## Tests
 
-`tests/test_small_pharmacies.py` — 44 tests, all offline (no network), run
+`tests/test_small_pharmacies.py` — 47 tests, all offline (no network), run
 against the real captures and mocked HTTP (httpx.Response + monkeypatch, the
 salus pattern). Coverage: per-chain parse counts and field contracts (Dajković
 dated headers + anchor date; Galešić sale rows; Kemig4U availability
@@ -192,3 +192,59 @@ stability across price changes, barcode-length limit); robots (allow/disallow/
 metadata, lat/lon None; download failure / empty parse / robots disallow all
 mark the chain incomplete); provenance (#581: source_url, source_file,
 published_date); BOM stripping.
+
+## Luna review 5 fix round (PR #519, 2026-12-12)
+
+Luna's verdict on head df505c17 (rebased onto gh/main, CI green): FIX —
+`crawler/store/small_pharmacies.py:507` — "Dajković's dated price header sets
+`_published`, which is stored on the instance and reused on later crawls. If
+the header date changes, the reported publication date can stay stale. Reset
+`_published` before each header parse, or derive it from the current parsed
+headers."
+
+**Measured before the fix** (probe on head df505c17): the same instance
+parsing a dated header (2026-12-11) then a file whose headers carry no
+recognized date still reported 2026-12-11 — the stale date persisted. The
+staleness path: `rewrite_header_field` overwrites `_published`/
+`ANCHOR_PRICE_DATE` only when a header matches the date regex; a later file
+whose headers carry no recognized date (the columns can still satisfy
+REQUIRED_COLUMNS when published under the stable NN names) left the previous
+file's dates in place, and `_attach_provenance` stamped them onto the
+products. The anchor date (`ANCHOR_PRICE_DATE`) had the same pattern and is
+fixed with it.
+
+**Fix** (`crawler/store/small_pharmacies.py`): `DajkovicCrawler.read_csv`
+resets `self._published = None` and `self.ANCHOR_PRICE_DATE = None` before
+parsing the header fields — Luna's first suggested option. The reported
+dates now always follow the header parsed now: a changed header date reports
+the new date (the regex match overwrites the reset), and a header without a
+recognized date reports None (#581, taken, never guessed). The class
+docstring's stale sentence ("The chain publishes no publication date in the
+file; published_date stays None") is corrected to the shipped behavior, and
+the `_published` attribute comment states the reset.
+
+**Red-first**: `tests/test_small_pharmacies.py::test_dajkovic_changed_header_date_never_reports_a_stale_publication_date`
+— three sequential `iter_stores` crawls on ONE instance (dated 2026-12-11 →
+dated 2026-12-12 → undated headers), asserting the products' `published_date`
+follows the current header (new date, then None). Proven red on the pre-fix
+head (`assert datetime.date(2026, 12, 12) is None` — the stale date;
+evidence `evidence/small-pharmacies/fix-519-published-red-first.txt`); green
+after the fix (`evidence/small-pharmacies/fix-519-published-green.txt`). The
+test's fixtures match the published shape (quoted dated headers, quoted
+comma-decimal € prices, ";" delimiter); the undated case keeps the columns
+under the stable NN names so the parse still succeeds — the only shape in
+which a successful parse can carry no header date.
+
+**Rule 3 (denied/offline)**: the regression test needs no denied/offline
+case — the bug is in parse state, not the fetch path, and the test mocks
+every request. The standing coverage stays in the suite: the denied source
+(`test_iter_stores_robots_disallow_marks_chain_incomplete` — robots
+Disallow → `CrawlerBlocked`, asserting the download URL is never requested,
+i.e. no outbound request) and the offline entry-point run
+(`tests/crawler/test_daily.py` calls `daily.main()` offline). The reset runs
+inside `read_csv`, reached only after a successful fetch, so the denied and
+offline paths are untouched (the full suite below confirms).
+
+**Checks**: `tests/test_small_pharmacies.py` 47 passed; full suite green;
+`ruff check`, `ruff format --check` and `ty check` clean on the touched
+files. Committed on `lane/small-pharmacies`, pushed to update PR #519's head.

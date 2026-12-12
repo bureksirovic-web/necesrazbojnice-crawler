@@ -656,8 +656,9 @@ class DajkovicCrawler(SmallPharmacyCrawler):
     the dated headers are matched by pattern and renamed to the stable
     NN names; the anchor date is taken from the header the chain
     publishes. No barcode columns: every product gets the synthesized
-    dajkovic:<sifra> code. The chain publishes no publication date in
-    the file; published_date stays None (#581, never guessed).
+    dajkovic:<sifra> code. The price-header date is the publication date
+    the chain states; a header carrying no recognized date leaves
+    published_date None (#581, taken, never guessed).
 
     The census name carries a typo ("Lljekarna Nikola Dajković"); the
     owner form from the census is used instead.
@@ -689,8 +690,10 @@ class DajkovicCrawler(SmallPharmacyCrawler):
         r"Bazna cijena na dan (\d{1,2})\. ?(\d{1,2})\. ?(\d{4})\.?"
     )
 
-    # The price header date, taken during read_csv; None when the header
-    # carries no recognized date.
+    # The price header date, taken during read_csv and reset before each
+    # parse, so a later header without a recognized date never reports the
+    # previous file's date; None when the header carries no recognized
+    # date.
     _published: datetime.date | None = None
 
     PRICE_MAP = {
@@ -722,6 +725,13 @@ class DajkovicCrawler(SmallPharmacyCrawler):
     OPTIONAL_COLUMNS: list[str] = []
 
     def read_csv(self, text: str, delimiter: str = ","):
+        # The header dates are taken during this parse and stored on the
+        # instance; reset them first, so a later file whose header carries
+        # no (recognized) date never reports the previous file's dates —
+        # the reported dates always follow the header parsed now (Luna
+        # review 5 on PR #519; #581, taken, never guessed).
+        self._published = None
+        self.ANCHOR_PRICE_DATE = None
         # The header fields are quoted in the published file and carry a
         # changing date. csv.reader unquotes one header line, the dated
         # headers are renamed, and the DictReader runs over the data rows
