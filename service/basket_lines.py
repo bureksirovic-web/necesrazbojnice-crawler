@@ -841,9 +841,7 @@ async def _query_line_candidates(
     best: dict[int, _Candidate] = {}
     winners_allowed = not fuzzy_only or (produce_line and rules.required_name)
     if winners_allowed:
-        winners: dict[
-            int, tuple[tuple[int | Decimal, ...], int, _Candidate]
-        ] = {}
+        winners: dict[int, tuple[tuple[int | Decimal, ...], int, _Candidate]] = {}
         for cand, occurrences, count in priced:
             rank: tuple[int | Decimal, ...] = (
                 (0 if cand.pack_base in modal_sizes.get(store_id, ()) else 1)
