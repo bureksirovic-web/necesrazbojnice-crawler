@@ -26,3 +26,11 @@ Parent decision (comment 7657640392) step 1 → **REACHABLE** → step 2: apply 
 
 - None material. CHANGELOG entry added under Unreleased. The #425 CHANGELOG line "Default search responses stay unchanged" is now historical for mismatched rows only; the new entry documents the supersession.
 - Blockers: none.
+
+## Reconcile with main 546a1f37 (cr#548 merged)
+
+Rebased onto gh/main (546a1f37). CHANGELOG resolved as union; v2.py conflict resolved keeping main's RC7-T3a canonical-name block + the unconditional `validate_store_chain=True`.
+
+**Codex-flagged TypeError root cause:** the unconditional store-chain predicate puts `FROM public.chain_products listing` (the EXISTS) into the ordinary path's latest-price SQL. Four test fakes dispatch on the substring `"FROM public.chain_products"` BEFORE their price branch, so the price SQL (args `(ids, date, stores, …)`) landed in the chain-products branch — `test_storeless607` did `set(args[1])` on a `datetime.date` → `TypeError: 'datetime.date' object is not iterable` (6 tests); `test_basket_pack_parity` returned cp_rows for the price fetch → `KeyError: 'chain_product_id'` (7 tests); `test_pack_size_222` / `test_product_names_889` likewise (4 tests). Fix: dispatch the price SQL before the chain-products branch in all four fakes (+ the parity recorder accepts `**kwargs` for the new predicate kwarg). Production SQL and shop-specific pricing untouched.
+
+Gates (`evidence/search-store-507/gates-reconcile.txt`): identity-425 **14 passed** (main added one test), storeless607 **15 passed**, reconcile-touched + search subset **111 passed, 4 skipped**, ruff check / format / ty clean.

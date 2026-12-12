@@ -111,8 +111,9 @@ class BasketDB(FakeDB):
             ]
         if "FROM public.products" in sql:
             return [dict(self.product)]
-        if "FROM public.chain_products" in sql:
-            return self.cp_rows
+        # Latest prices BEFORE chain_products: since cr#507 the ordinary
+        # path's price SQL carries the store-chain EXISTS and so mentions
+        # public.chain_products too.
         if "FROM public.prices" in sql:
             # Store-filter-aware price rows: a scoped fetch (store_ids given)
             # only sees its own stores; an unscoped fetch sees everything.
@@ -123,6 +124,8 @@ class BasketDB(FakeDB):
                 wanted = set(args[2] or ())
                 return [r for r in self.latest_rows if r["store_id"] in wanted]
             return self.latest_rows
+        if "FROM public.chain_products" in sql:
+            return self.cp_rows
         return await super().fetch(sql, *args)
 
     async def fetchrow(self, sql, *args):
@@ -551,9 +554,9 @@ def test_basket_and_search_price_fetch_share_selection(monkeypatch):
     calls: list[tuple] = []
     real = v2._latest_prices
 
-    async def recorder(ids, date, store_ids, include_unavailable=False):
+    async def recorder(ids, date, store_ids, include_unavailable=False, **kwargs):
         calls.append((tuple(sorted(ids)), date, store_ids, include_unavailable))
-        return await real(ids, date, store_ids, include_unavailable)
+        return await real(ids, date, store_ids, include_unavailable, **kwargs)
 
     monkeypatch.setattr(v2, "_latest_prices", recorder)
 
