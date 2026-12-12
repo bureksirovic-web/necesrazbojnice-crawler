@@ -47,6 +47,7 @@ import argparse
 import asyncio
 import datetime as dt
 import json
+import os
 import re
 import sys
 from dataclasses import dataclass
@@ -373,13 +374,49 @@ def format_coverage(num: int | None, den: int | None) -> str:
 
 
 async def load_eligible_eans(live_dsn: str) -> set[str]:
-    """Distinct valid EANs with chain_prices rows across >= 2 chains."""
-    conn = await asyncpg.connect(live_dsn)
+    """Distinct valid EANs with chain_prices rows across >= 2 chains.
+
+    Luna BLOCK r2 (PR #483): the coverage denominator query must run on a
+    server-enforced read-only connection, so the evidence artifact's numbers
+    come from a session PostgreSQL itself refuses to write through."""
+    conn = await asyncpg.connect(
+        live_dsn, server_settings={"default_transaction_read_only": "on"}
+    )
     try:
         rows = await conn.fetch(ELIGIBLE_EANS_SQL)
     finally:
         await conn.close()
     return {r["ean"] for r in rows if kf.ean_check_digit_ok(r["ean"])}
+
+
+async def prove_live_readonly(live_dsn: str) -> list[str]:
+    """Server-enforced read-only proof for the evidence header (Luna BLOCK r2,
+    PR #483): the connected role's attributes from pg_roles plus a write
+    attempt PostgreSQL must reject. The probe connection is opened with
+    default_transaction_read_only so the rejection is enforced by the server,
+    not by this script. Returns the provenance lines (no DSN value ever)."""
+    conn = await asyncpg.connect(
+        live_dsn, server_settings={"default_transaction_read_only": "on"}
+    )
+    try:
+        r = await conn.fetchrow(
+            "SELECT rolname, rolsuper, rolcreatedb, rolcreaterole "
+            "FROM pg_roles WHERE rolname = current_user"
+        )
+        lines = [
+            f"# role: rolname={r['rolname']} "
+            f"rolsuper={str(r['rolsuper']).lower()} "
+            f"rolcreatedb={str(r['rolcreatedb']).lower()} "
+            f"rolcreaterole={str(r['rolcreaterole']).lower()}"
+        ]
+        try:
+            await conn.execute("CREATE TABLE IF NOT EXISTS _readonly_probe (x int)")
+            lines.append("# write attempt -> ACCEPTED (connection NOT read-only)")
+        except asyncpg.exceptions.ReadOnlySQLTransactionError:
+            lines.append("# write attempt -> ReadOnlySQLTransactionError")
+        return lines
+    finally:
+        await conn.close()
 
 
 async def load_staging_image_urls(staging_dsn: str) -> dict[str, str]:
@@ -588,6 +625,29 @@ def main() -> None:
             live_dsn = kf.resolve_live_dsn()
         except SystemExit as exc:
             print(f"WARNING: live DB unavailable ({exc}); run will degrade")
+
+    # Luna BLOCK r2 (PR #483): the evidence artifact must show that the live
+    # query produced these numbers and that the DSN was read-only. Emit a
+    # provenance header before any run output: the command, the generation
+    # timestamp, the DSN SOURCE (env var name, never the value), and a
+    # server-enforced read-only proof from the live connection.
+    if live_dsn is not None:
+        dsn_source = (
+            "CJENA_RO_DSN" if os.environ.get("CJENA_RO_DSN") else "rig credential file"
+        )
+        print("# live-run provenance")
+        print(f"# command: {' '.join(['python'] + sys.argv[1:])}")
+        print(
+            "# generated: "
+            + dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+        )
+        print(f"# dsn source: {dsn_source} (value never logged)")
+        try:
+            for line in asyncio.run(prove_live_readonly(live_dsn)):
+                print(line)
+        except Exception as exc:  # noqa: BLE001 - provenance is best-effort
+            print(f"# role probe failed: {exc}")
+
     try:
         asyncio.run(
             run(

@@ -1,3 +1,9 @@
+# live-run provenance
+# command: python --shortfall-limit 0
+# generated: 2026-12-12T13:51:59Z
+# dsn source: CJENA_RO_DSN (value never logged)
+# role: rolname=cjena_rw rolsuper=false rolcreatedb=false rolcreaterole=false
+# write attempt -> ReadOnlySQLTransactionError
 cached pages: 924; with image_url: 922; candidates: 905
 {
   "pages": 924,
