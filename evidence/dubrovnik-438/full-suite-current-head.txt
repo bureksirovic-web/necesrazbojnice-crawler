@@ -10,5 +10,5 @@
 # (test docstring wording, evidence notes) add no tests, so the count is
 # unchanged by them.
 
-  4168 passed, 473 skipped, 7 warnings in 348.35s (0:05:48)
+  4174 passed, 473 skipped, 7 warnings in 330.73s (0:05:30)  # re-run on the Luna-FIX-round-2 merged head (gh/main c7ea4a77)
 EXIT=0
