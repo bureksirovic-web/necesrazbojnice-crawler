@@ -542,11 +542,37 @@ def test_robots_cache_keys_on_the_same_host_identity(monkeypatch):
     monkeypatch.setattr(crawler.client, "get", lambda url, **kw: robots)
 
     crawler._ensure_robots("https://LjekarnaTalan.hr:443/Cjenik")
-    # The cache entry is keyed on the lowercased hostname, the same host
-    # identity _is_chain_url accepts.
-    assert list(crawler._robots) == ["ljekarnatalan.hr"]
+    # The cache entry is keyed on the normalized host identity: the
+    # lowercased hostname with the default HTTPS port normalized away
+    # (`:443` and no port are the same origin).
+    assert list(crawler._robots) == [("ljekarnatalan.hr", None)]
     # A differently spelled URL on the same host finds the cached parser.
     assert crawler._robots_allow("https://ljekarnatalan.hr/Cjenik") is False
+
+
+def test_robots_cache_keys_separate_origins_on_different_ports(monkeypatch):
+    """The robots cache must not let two origins on different ports share
+    one entry (Luna FIX, PR #535): the key is the lowercased hostname plus
+    the effective port. `:443` and no port are the SAME origin (one entry);
+    a different port is a DIFFERENT origin (its own entry), so the first
+    port's rules are never silently reused for the other."""
+    crawler = TalanCrawler()
+    crawler.REQUEST_DELAY = 0.0
+    robots = resp(200, "User-agent: *\nDisallow: /Cjenik\n")
+    monkeypatch.setattr(crawler.client, "get", lambda url, **kw: robots)
+
+    # `:443` and no port collapse to one entry.
+    crawler._ensure_robots("https://LjekarnaTalan.hr:443/Cjenik")
+    crawler._ensure_robots("https://ljekarnatalan.hr/Cjenik")
+    assert list(crawler._robots) == [("ljekarnatalan.hr", None)]
+    # A different port is its own origin, so it gets its own entry rather
+    # than reusing the default-port parser.
+    crawler._ensure_robots("https://ljekarnatalan.hr:8443/Cjenik")
+    assert ("ljekarnatalan.hr", 8443) in crawler._robots
+    assert len(crawler._robots) == 2
+    # Each origin still resolves its own cached parser.
+    assert crawler._robots_allow("https://ljekarnatalan.hr/Cjenik") is False
+    assert crawler._robots_allow("https://ljekarnatalan.hr:8443/Cjenik") is False
 
 
 def test_robots_5xx_fails_closed(monkeypatch):

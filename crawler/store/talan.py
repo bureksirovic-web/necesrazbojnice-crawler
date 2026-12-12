@@ -139,9 +139,10 @@ class TalanCrawler(BaseCrawler):
 
     def __init__(self):
         super().__init__()
-        # lowercased hostname -> robots parser; None means "no rules,
-        # allow all". Keyed the same way as _is_chain_url (issue #479).
-        self._robots: dict[str, RobotFileParser | None] = {}
+        # (lowercased hostname, effective port) -> robots parser; None
+        # means "no rules, allow all". Keyed by _robots_host_key (issue
+        # #479, Luna FIX PR #535).
+        self._robots: dict[tuple[str, int | None], RobotFileParser | None] = {}
 
     # -- robots.txt ---------------------------------------------------------
 
@@ -169,6 +170,29 @@ class TalanCrawler(BaseCrawler):
             url, encodings=encodings, prefix=prefix, attempts=attempts
         )
 
+    @staticmethod
+    def _robots_host_key(url: str) -> tuple[str, int | None]:
+        """The robots-cache key: the lowercased hostname plus the effective
+        port, with the default HTTPS port normalized away.
+
+        `:443` and no port are the same origin, so both map to
+        `(host, None)`; a different port (e.g. `:8443`) maps to
+        `(host, 8443)` and must NOT share an entry with the default-port
+        origin (Luna FIX, PR #535). `_is_chain_url` currently rejects
+        non-default ports, so this is defence in depth: if the admission
+        path ever widens, two origins on different ports still get
+        separate cache entries instead of silently reusing the first
+        port's rules.
+        """
+        parts = urlparse(url)
+        try:
+            port = parts.port
+        except ValueError:  # a malformed port is not the default port
+            port = None
+        if port == 443:
+            port = None
+        return ((parts.hostname or "").lower(), port)
+
     def _ensure_robots(self, url: str) -> None:
         """Fetch and parse robots.txt for this host once; cache the result.
 
@@ -185,12 +209,12 @@ class TalanCrawler(BaseCrawler):
         fetching the URL.
         """
         parts = urlparse(url)
-        # Cache on the lowercased hostname, the same host identity
-        # _is_chain_url uses (issue #479): netloc keeps the original case
-        # and an explicit port, so "Host:443" and "host" would cache as
-        # two entries and _robots_allow could miss the first. The robots
-        # URL itself is still built from the netloc as published.
-        host = (parts.hostname or "").lower()
+        # Cache on the normalized host identity (lowercased hostname +
+        # effective port, default port normalized away): "Host:443" and
+        # "host" are the same origin, and two origins on different ports
+        # must not share one entry (issue #479, Luna FIX PR #535). The
+        # robots URL itself is still built from the netloc as published.
+        host = self._robots_host_key(url)
         if host in self._robots:
             return
         robots_url = f"{parts.scheme}://{parts.netloc}/robots.txt"
@@ -243,9 +267,9 @@ class TalanCrawler(BaseCrawler):
         self._robots[host] = parser
 
     def _robots_allow(self, url: str) -> bool:
-        # Same host identity as _ensure_robots and _is_chain_url: the
-        # lowercased hostname (issue #479).
-        parser = self._robots.get((urlparse(url).hostname or "").lower())
+        # Same host identity as _ensure_robots: the normalized key
+        # (lowercased hostname + effective port, issue #479 / PR #535).
+        parser = self._robots.get(self._robots_host_key(url))
         if parser is None:
             return True
         user_agent = self.client.headers.get("User-Agent") or "*"
