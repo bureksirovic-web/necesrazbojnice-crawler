@@ -4200,9 +4200,7 @@ async def search_products(
         if chain_ids is not None:
             eligible &= set(chain_ids)
         chain_ids = sorted(eligible)
-        chain_codes = (
-            [r["code"] for r in chain_rows if r["id"] in eligible] or None
-        )
+        chain_codes = [r["code"] for r in chain_rows if r["id"] in eligible] or None
     query = q.strip()
     # #314: resolve query tokens to lemmas through the offline CLASSLA run's
     # lookup table. Cached per process; degrades to the repo's reviewed
@@ -4345,7 +4343,10 @@ async def search_products(
                 r["id"]
                 for r in chain_rows
                 if get_chain_category(r["code"]) not in _NATIONAL_EXCLUDED_CATEGORIES
-                and (category_mapped is None or get_chain_category(r["code"]) == category_mapped)
+                and (
+                    category_mapped is None
+                    or get_chain_category(r["code"]) == category_mapped
+                )
                 and (chain_ids is None or r["id"] in chain_ids)
             ]
             if national_chain_ids:
@@ -4356,9 +4357,7 @@ async def search_products(
                 )
                 known = set(scope.stores)
                 national_store_ids = [
-                    r["store_id"]
-                    for r in store_rows
-                    if r["store_id"] not in known
+                    r["store_id"] for r in store_rows if r["store_id"] not in known
                 ]
             if national_store_ids:
                 national = await _search_matched_product_ids(

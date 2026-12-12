@@ -71,9 +71,7 @@ class SearchDB:
 
     async def fetch(self, sql, *args, **kwargs):
         if "SELECT id, code FROM public.chains" in sql:
-            return [
-                {"id": CHAIN_IDS[code], "code": code} for code in ALL_CHAIN_CODES
-            ]
+            return [{"id": CHAIN_IDS[code], "code": code} for code in ALL_CHAIN_CODES]
         if "SELECT code FROM public.chains" in sql:
             return [{"code": code} for code in ALL_CHAIN_CODES]
         if "SELECT id FROM public.chains" in sql:
@@ -161,11 +159,9 @@ class SearchDB:
                     or (stores is not None and store not in stores)
                 ):
                     continue
-                if (
-                    validate_store_chain
-                    and STORES[store]["chain_code"]
-                    != self._chain_code(chain_by_listing.get(listing))
-                ):
+                if validate_store_chain and STORES[store][
+                    "chain_code"
+                ] != self._chain_code(chain_by_listing.get(listing)):
                     continue
                 key = (listing, store)
                 if key not in latest or latest[key]["price_date"] < day:
@@ -210,9 +206,11 @@ class SearchDB:
 
     @staticmethod
     def _chain_code(chain_id):
-        return next(
-            code for code, cid in CHAIN_IDS.items() if cid == chain_id
-        ) if chain_id is not None else None
+        return (
+            next(code for code, cid in CHAIN_IDS.items() if cid == chain_id)
+            if chain_id is not None
+            else None
+        )
 
 
 @pytest.fixture

@@ -137,9 +137,7 @@ def test_explicit_accessory_query_keeps_accessories(search):
             (102, 16, ELE_DATE, "9.99", True),
         ],
     )
-    response = _search(
-        client, q="maskica za iphone", category="elektronika"
-    )
+    response = _search(client, q="maskica za iphone", category="elektronika")
     assert response.status_code == 200, response.text
     products = response.json()["products"]
     # "maskica" is the searched head: the case is the product, not an
@@ -170,7 +168,9 @@ def test_category_intersects_explicit_chains(search):
     assert response.status_code == 200, response.text
     assert response.json()["products"] == []
     # chains=bigbang,speed169 + category=elektronika keeps only bigbang.
-    both = _search(client, q="iphone", category="elektronika", chains="bigbang,speed169")
+    both = _search(
+        client, q="iphone", category="elektronika", chains="bigbang,speed169"
+    )
     assert both.status_code == 200, both.text
     eans = [p["ean"] for p in both.json()["products"]]
     assert eans == [EAN, SECOND_EAN]
