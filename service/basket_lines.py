@@ -22,6 +22,7 @@ from pydantic import BaseModel, Field
 
 from common.barcodes import normalize_barcode
 from service.chain_names import chain_display_name
+from service.listing_queries import PRODUCE_TERMS
 from service.listing_queries import fold_name as _fold
 from service.listing_queries import listing_rules
 from service.pack_size import (
@@ -504,9 +505,21 @@ def _requested_family(line: QueryLine) -> QuantityFamily | None:
     return line.family
 
 
+def _is_produce_line(line: QueryLine) -> bool:
+    """A bare produce noun in a basket line (issue #1689 rule 1)."""
+    return line.unit is None and _fold(line.query) in PRODUCE_TERMS
+
+
 def _pack_count(line: QueryLine, candidate: _Candidate) -> int:
     amount = line.amount * line.multiplier
-    if _requested_family(line) is not None:
+    family = _requested_family(line)
+    if family is None and _fold(line.query) in PRODUCE_TERMS:
+        # #1689 rule 2: unitless produce counts its natural dimension —
+        # weight-sold produce in kg/pieces, never in retail packs — using
+        # the winner's canonical pack base, consistently for ranking,
+        # suggestions and totals.
+        family = candidate.family
+    if family is not None:
         amount /= candidate.pack_base
     return math.ceil(amount)
 
@@ -660,15 +673,37 @@ async def _query_line_candidates(
     fuzzy_only = not matched
     if fuzzy_only:
         if rules.required_name:
-            return {}, []
-        # Relaxed text and fuzzy matches are suggestions only.
-        matched = await v2mod._search_matched_product_ids(
-            line.query, 12, chain_ids, False, store_ids=store_ids, price_date=today
-        )
-        if not matched:
+            # #1689 rule 4: an eligible, locally priced exact produce match
+            # must still enter winner selection when the anchored exact scan
+            # came up empty — relaxed and fuzzy matches are scanned below and
+            # fresh-name validation (rules.accepts, applied to every candidate)
+            # guards the promotion.
             matched = await v2mod._search_matched_product_ids(
-                line.query, 12, chain_ids, True, store_ids=store_ids, price_date=today
+                line.query, 12, chain_ids, False, store_ids=store_ids, price_date=today
             )
+            if not matched:
+                matched = await v2mod._search_matched_product_ids(
+                    line.query,
+                    12,
+                    chain_ids,
+                    True,
+                    store_ids=store_ids,
+                    price_date=today,
+                )
+        else:
+            # Relaxed text and fuzzy matches are suggestions only.
+            matched = await v2mod._search_matched_product_ids(
+                line.query, 12, chain_ids, False, store_ids=store_ids, price_date=today
+            )
+            if not matched:
+                matched = await v2mod._search_matched_product_ids(
+                    line.query,
+                    12,
+                    chain_ids,
+                    True,
+                    store_ids=store_ids,
+                    price_date=today,
+                )
         if not matched:
             return {}, []
 
@@ -752,6 +787,16 @@ async def _query_line_candidates(
                 for cand, occurrences in comparable
                 if bounds[0] <= cand.pack_base <= bounds[1]
             ]
+    produce_line = _fold(line.query) in PRODUCE_TERMS
+    if produce_line and requested_family is None and family is None and comparable:
+        # #1689 rule 2: unitless produce takes the eligible offers' natural
+        # dimension per store — weight-sold produce counts kg (pieces only
+        # where the store sells per piece), preferring weight when both exist.
+        present = {cand.family for cand, _ in comparable}
+        if QuantityFamily.MASS in present:
+            family = QuantityFamily.MASS
+        elif QuantityFamily.PIECE in present:
+            family = QuantityFamily.PIECE
     if family is None and comparable:
         coverage: dict[QuantityFamily, set[int]] = {}
         for cand, occurrences in comparable:
@@ -772,13 +817,36 @@ async def _query_line_candidates(
         for cand, occurrences in comparable
         if cand.family == family
     ]
+    # #1689 rule 5: a brand-only line with no size (čokolino, nutella,
+    # cedevita) ranks the store's MODAL normalized pack size — counted as
+    # distinct available listings per size — above the cheapest pack; ties
+    # break by the existing ranking. Explicit size/count lines and staples
+    # with a natural dimension keep their existing semantics.
+    brand_only = (
+        line.unit is None
+        and not produce_line
+        and _fold(line.query) not in _STAPLE_FAMILIES
+        and _fold(line.query) not in _RETAIL_PACKS
+    )
+    modal_sizes: dict[int, set[Decimal]] = {}
+    if brand_only and priced:
+        per_store: dict[int, dict[Decimal, set[int]]] = {}
+        for cand, occurrences, _ in priced:
+            for _, store_id in occurrences:
+                sizes = per_store.setdefault(store_id, {})
+                sizes.setdefault(cand.pack_base, set()).add(cand.cp_id)
+        for store_id, sizes in per_store.items():
+            top = max(len(v) for v in sizes.values())
+            modal_sizes[store_id] = {s for s, v in sizes.items() if len(v) == top}
     best: dict[int, _Candidate] = {}
-    if not fuzzy_only:
-        winners: dict[
-            int, tuple[tuple[int, Decimal, Decimal, int], int, _Candidate]
-        ] = {}
+    winners_allowed = not fuzzy_only or (produce_line and rules.required_name)
+    if winners_allowed:
+        winners: dict[int, tuple[tuple[int | Decimal, ...], int, _Candidate]] = {}
         for cand, occurrences, count in priced:
-            rank = (
+            rank: tuple[int | Decimal, ...] = (
+                (0 if cand.pack_base in modal_sizes.get(store_id, ()) else 1)
+                if brand_only
+                else 0,
                 head_ranks[cand.cp_id],
                 count * cand.eff_price,
                 cand.unit_price,
@@ -1198,7 +1266,14 @@ async def basket_lines_response(
                     )
                     store_prices[line.index] = float(price)
                     payload_line["unit"] = line.unit or (
-                        "kom" if _requested_family(line) is not None else "pak"
+                        # #1689 rule 3: unitless produce reports its inferred
+                        # dimension (kg for weight-sold, kom for piece-sold),
+                        # never the generic "pak".
+                        _FAMILY_LABEL[best.family]
+                        if _is_produce_line(line)
+                        else "kom"
+                        if _requested_family(line) is not None
+                        else "pak"
                     )
                     payload_line["pack_count"] = pack_count
                     payload_line.update(
