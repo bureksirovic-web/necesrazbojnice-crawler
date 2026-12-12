@@ -8,11 +8,14 @@ were verified against a live capture of the chain's own published files
 2026-12-12, HTTP 200), not invented.
 
 Hard data rule: every fixture row is an immutable copy of a real captured
-row. The census sample (evidence/marusic/census-sample.txt, 292 bytes) is a
-byte-exact prefix of the live store-02 file and corroborates the first row's
-published fields verbatim; the remaining fields of that same article, and
-the sale / barcode / unit-price rows below, are copied byte for byte from
-the live capture. Prices, EANs, barcodes and dates are never invented.
+row. The census sample (evidence/marusic/census-sample.txt) is 611 bytes:
+two `#` provenance comment lines (311 bytes) plus the 300-byte XML portion,
+which is a byte-exact prefix of the live store-02 file (the capture's CRLF
+line endings are kept there) and corroborates the first row's published
+fields verbatim; the remaining fields of that same article, and the sale /
+barcode / unit-price rows below, are content-verbatim copies of the live
+capture with its CRLF line endings normalized to LF in this file. Prices,
+EANs, barcodes and dates are never invented.
 
 The chain publishes two physical locations under one OIB (55844543736):
 store 02 (Fallerovo šetalište 44, Zagreb) and store 01 (IV. Maksimirsko
@@ -24,6 +27,7 @@ published location files are the two stores crawled here.
 
 import datetime
 from decimal import Decimal
+from pathlib import Path
 
 import httpx
 import pytest
@@ -68,12 +72,22 @@ STORE02_OLD_URL = (
     "https://ljekarna-marusic.s3.amazonaws.com/media/cjenici/"
     "Ljekarna_Fallerovo-%C5%A1etali%C5%A1te44_Zagreb_02_001_20261116_154052.xml"
 )
+# The real 403 body the S3 bucket answers a request for the missing
+# robots.txt object with (captured 2026-12-12; preserved verbatim as
+# evidence, 263 bytes).
+S3_ACCESSDENIED_403_BODY = (
+    Path(__file__).resolve().parents[1]
+    / "evidence"
+    / "marusic-498"
+    / "s3-robots-403-accessdenied.xml"
+).read_bytes()
 
 # --- fixture rows: verbatim copies of real captured rows --------------------
 
 # The census sample's row, completed by the same article's row in the live
-# capture (the census sample is a byte-exact prefix of that file). The five
-# fields the census sample carries are reproduced byte for byte.
+# capture (the census sample's XML portion is a byte-exact prefix of that
+# file). The five field values the census sample carries are reproduced
+# verbatim; this fixture uses LF line endings where the capture uses CRLF.
 ROW_PHOTODERM = (
     "\t<Artikl>\n"
     "\t\t<NazivArtikla>*PHOTODERM AKN MAT FLU.SPF-30 40mlBDM</NazivArtikla>\n"
@@ -171,18 +185,20 @@ def make_crawler() -> MarusicCrawler:
     return MarusicCrawler()
 
 
-def http_status_error(status: int, url: str) -> httpx.HTTPStatusError:
+def http_status_error(
+    status: int, url: str, body: bytes = b""
+) -> httpx.HTTPStatusError:
     request = httpx.Request("GET", url)
     return httpx.HTTPStatusError(
         f"HTTP {status}",
         request=request,
-        response=httpx.Response(status, request=request),
+        response=httpx.Response(status, request=request, content=body),
     )
 
 
-def blocked_403(url: str) -> CrawlerBlocked:
+def blocked_403(url: str, body: bytes = b"") -> CrawlerBlocked:
     """The CrawlerBlocked the base raises on a 403 (BLOCKED_STATUS)."""
-    err = http_status_error(403, url)
+    err = http_status_error(403, url, body)
     blocked = CrawlerBlocked(f"blocked with HTTP 403 by {url}")
     blocked.__cause__ = err
     return blocked
@@ -400,6 +416,29 @@ def test_www_robots_403_fails_closed(monkeypatch):
     assert fetched == [WWW_ROBOTS_URL]
 
 
+def test_www_robots_http_error_fails_closed(monkeypatch):
+    """A non-404 HTTP error (429/5xx) on the index host's robots.txt is not
+    a definitive "no rules" (only the 404 is): the run fails closed for this
+    run and the loaded flag stays unset, so a later run re-attempts (the
+    retryable-state invariant)."""
+    crawler = make_crawler()
+    fetched: list[str] = []
+
+    def fake_fetch(url, **kwargs):
+        fetched.append(url)
+        if url == WWW_ROBOTS_URL:
+            raise http_status_error(503, url)
+        raise OSError(f"unexpected URL requested: {url}")
+
+    monkeypatch.setattr(crawler, "fetch_text", fake_fetch)
+    with pytest.raises(CrawlerBlocked):
+        list(crawler.iter_stores(datetime.date(2026, 12, 11)))
+    assert crawler.blocked is True
+    # The failure must stop the run before the index is fetched; if the
+    # error were read as "no rules" the index would be requested here.
+    assert fetched == [WWW_ROBOTS_URL]
+
+
 def test_s3_robots_403_treated_as_no_rules(monkeypatch):
     """The S3 bucket publishes no robots.txt object; its 403 is the bucket's
     default response for a missing object (measured 2026-12-12: bucket root
@@ -431,6 +470,103 @@ def test_s3_robots_403_treated_as_no_rules(monkeypatch):
     stores = list(crawler.iter_stores(datetime.date(2026, 12, 11)))
     assert len(stores) == 2
     assert crawler.blocked is False
+
+
+def test_s3_robots_403_accessdenied_body_treated_as_no_rules(monkeypatch):
+    """The S3 bucket's 403 for the missing robots.txt object carries the
+    AccessDenied error body (real capture, evidence/marusic-498/
+    s3-robots-403-accessdenied.xml): that body — not only an empty one — is
+    the bucket's missing-object response, so the block the 403 set is
+    lifted and the files still download."""
+    crawler = make_crawler()
+
+    def fake_fetch(url, **kwargs):
+        if url == WWW_ROBOTS_URL:
+            return permissive_robots()
+        if url == S3_ROBOTS_URL:
+            # The base sets the blocked flag on a 403 (BLOCKED_STATUS)
+            # before raising; the guard must clear it for the real
+            # AccessDenied body, not only for an empty body.
+            crawler.blocked = True
+            raise blocked_403(url, S3_ACCESSDENIED_403_BODY)
+        if url == INDEX_URL:
+            return (
+                f'<html><body><a href="{STORE01_URL}">e</a>'
+                f'<a href="{STORE02_URL}">b</a></body></html>'
+            )
+        raise OSError(f"unexpected URL requested: {url}")
+
+    monkeypatch.setattr(crawler, "fetch_text", fake_fetch)
+    monkeypatch.setattr(
+        crawler, "fetch_binary", lambda url, fp, **kw: fp.write(xml_doc(ROW_PHOTODERM))
+    )
+    stores = list(crawler.iter_stores(datetime.date(2026, 12, 11)))
+    assert len(stores) == 2
+    assert crawler.blocked is False
+
+
+def test_is_missing_object_403_recognizes_only_missing_object_bodies():
+    """The guard's branches, measured against the real capture: the
+    AccessDenied body and an empty body are the bucket's missing-object
+    response (True); any other 403 body is a real refusal (False); a
+    non-403 status or a non-HTTP-status cause is never treated as one."""
+    accessdenied = CrawlerBlocked("blocked")
+    accessdenied.__cause__ = http_status_error(
+        403, S3_ROBOTS_URL, S3_ACCESSDENIED_403_BODY
+    )
+    assert MarusicCrawler._is_missing_object_403(accessdenied) is True
+
+    empty = CrawlerBlocked("blocked")
+    empty.__cause__ = http_status_error(403, S3_ROBOTS_URL)
+    assert MarusicCrawler._is_missing_object_403(empty) is True
+
+    refusal = CrawlerBlocked("blocked")
+    refusal.__cause__ = http_status_error(
+        403, S3_ROBOTS_URL, b"<Error><Code>SignatureDoesNotMatch</Code></Error>"
+    )
+    assert MarusicCrawler._is_missing_object_403(refusal) is False
+
+    other_status = CrawlerBlocked("blocked")
+    other_status.__cause__ = http_status_error(
+        500, S3_ROBOTS_URL, S3_ACCESSDENIED_403_BODY
+    )
+    assert MarusicCrawler._is_missing_object_403(other_status) is False
+
+    not_http = CrawlerBlocked("boom")
+    not_http.__cause__ = OSError("connection refused")
+    assert MarusicCrawler._is_missing_object_403(not_http) is False
+
+
+def test_s3_robots_http_error_fails_closed(monkeypatch):
+    """A non-404 HTTP error (429/5xx) on the S3 bucket's robots.txt is not
+    the missing-object response either: the run fails closed for this run
+    and the loaded flag stays unset, so a later run re-attempts."""
+    crawler = make_crawler()
+    fetched: list[str] = []
+
+    def fake_fetch(url, **kwargs):
+        fetched.append(url)
+        if url == WWW_ROBOTS_URL:
+            return permissive_robots()
+        if url == INDEX_URL:
+            return (
+                f'<html><body><a href="{STORE01_URL}">e</a>'
+                f'<a href="{STORE02_URL}">b</a></body></html>'
+            )
+        if url == S3_ROBOTS_URL:
+            raise http_status_error(503, url)
+        raise OSError(f"unexpected URL requested: {url}")
+
+    monkeypatch.setattr(crawler, "fetch_text", fake_fetch)
+    monkeypatch.setattr(
+        crawler, "fetch_binary", lambda url, fp, **kw: fp.write(xml_doc(ROW_PHOTODERM))
+    )
+    with pytest.raises(CrawlerBlocked):
+        list(crawler.iter_stores(datetime.date(2026, 12, 11)))
+    assert crawler.blocked is True
+    # The run must stop at the S3 robots failure: the index was fetched,
+    # no price-list file was requested.
+    assert fetched == [WWW_ROBOTS_URL, INDEX_URL, S3_ROBOTS_URL]
 
 
 def test_s3_robots_disallow_enforced(monkeypatch):
@@ -596,6 +732,41 @@ def test_empty_file_marks_incomplete(monkeypatch):
     with pytest.raises(CrawlerBlocked):
         list(crawler.iter_stores(datetime.date(2026, 12, 11)))
     assert crawler.blocked is True
+
+
+def test_unknown_branch_marks_incomplete(monkeypatch):
+    """An index link naming a branch the adapter does not know fails closed
+    before any download: an unknown branch has no metadata row and no
+    verified identity (#93), so it is never crawled on a guess."""
+    crawler = make_crawler()
+    fetched: list[str] = []
+    # The real file-name shape with a store number the adapter does not
+    # know (BRANCH_ORDER holds only "01" and "02").
+    unknown_url = (
+        "https://ljekarna-marusic.s3.amazonaws.com/media/cjenici/"
+        "55844543736_Ljekarna_Fallerovo-%C5%A1etali%C5%A1te-44-Zagreb_"
+        "03_Roba_001_20261211_0616.xml"
+    )
+
+    def fake_fetch(url, **kwargs):
+        fetched.append(url)
+        if url == WWW_ROBOTS_URL:
+            return permissive_robots()
+        if url == INDEX_URL:
+            return f'<html><body><a href="{unknown_url}">u</a></body></html>'
+        raise OSError(f"unexpected URL requested: {url}")
+
+    monkeypatch.setattr(crawler, "fetch_text", fake_fetch)
+    monkeypatch.setattr(
+        crawler, "fetch_binary", lambda url, fp, **kw: fp.write(xml_doc(ROW_PHOTODERM))
+    )
+    with pytest.raises(CrawlerBlocked):
+        list(crawler.iter_stores(datetime.date(2026, 12, 11)))
+    assert crawler.blocked is True
+    # The unknown branch must stop the run before the S3 robots fetch and
+    # before any download; if it were silently skipped the run would
+    # proceed with zero stores and no error.
+    assert fetched == [WWW_ROBOTS_URL, INDEX_URL]
 
 
 def test_two_stores_yielded_with_distinct_ids(monkeypatch):
