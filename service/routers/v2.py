@@ -3426,9 +3426,18 @@ async def _build_products_response(
         if listing_filter is None
         or listing_filter.accepts(row["name"], row.get("category"))
     ]
-    price_args = {"validate_store_chain": True} if search_offer_identity else {}
+    # cr#507: a price row references its listing and its store
+    # independently, so a malformed reference can point a chain's listing
+    # at another chain's store; the ordinary path then attributes that
+    # foreign price as the chain minimum. Apply the SAME store-chain
+    # membership predicate the opt-in identity path already uses, on
+    # every path — validation is independent of identity enrichment.
     latest = await _latest_prices(
-        [cp["id"] for cp in cp_rows], date, store_ids, include_unavailable, **price_args
+        [cp["id"] for cp in cp_rows],
+        date,
+        store_ids,
+        include_unavailable,
+        validate_store_chain=True,
     )
     locations = scope.stores if scope is not None else None
     if scope is not None and search_store_id is None:
