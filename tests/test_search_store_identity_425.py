@@ -105,9 +105,13 @@ class SearchDB:
                 folded = name.lower()
                 if not all(word in folded for word in words):
                     continue
-                if scoped and not any(
-                    row_listing == listing and row_store in scope_stores
-                    for row_listing, row_store, _day, _price, _avail in self.rows
+                if (
+                    scoped
+                    and scope_stores is not None
+                    and not any(
+                        row_listing == listing and row_store in scope_stores
+                        for row_listing, row_store, _day, _price, _avail in self.rows
+                    )
                 ):
                     continue
                 results.append({"product_id": pid, "score": 1.0, "tier": 3})
