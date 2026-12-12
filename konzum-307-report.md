@@ -131,6 +131,29 @@ Shortfall 152982, every entry ``not_in_cache_or_unmatched`` (eligible products a
 the cached Konzum facts pages). Evidence: ``evidence/konzum-307/live-run.log``, pinned by
 ``tests/test_konzum_live_evidence.py``.
 
+### Provenance hardening (Luna BLOCK r2, PR #483, head c6c15f9c)
+
+Luna re-review kept the BLOCK: "The artifact shows a positive denominator and consistent
+arithmetic, but does not demonstrate that the live query produced those values or that the
+DSN was read-only." Fix (RED-first, test committed separately):
+
+1. ``load_eligible_eans`` now opens its live connection with
+   ``server_settings={"default_transaction_read_only": "on"}`` so the denominator query
+   runs on a server-enforced read-only session — PostgreSQL itself refuses writes.
+2. New ``prove_live_readonly`` probe, called from ``main()`` before the run: it queries
+   ``pg_roles`` for the connected role's attributes and attempts a ``CREATE TABLE`` that
+   the server must reject with ``ReadOnlySQLTransactionError``.
+3. ``main()`` emits a ``# live-run provenance`` header before any run output: the exact
+   command, a UTC generation timestamp, the DSN *source* (``CJENA_RO_DSN`` env var name,
+   never the value), the role attributes, and the write-attempt rejection.
+4. ``tests/test_konzum_live_evidence.py::test_live_evidence_carries_provenance`` pins all
+   of the above against the committed ``evidence/konzum-307/live-run.log``.
+
+Evidence regenerated 2026-12-12T13:51:59Z against the live DB (``cjena_rw`` role,
+``rolsuper=false``, write attempt rejected with ``ReadOnlySQLTransactionError``). Rerun is
+idempotent: 0 downloads (all 905 originals cached), 0 fetch failures, coverage unchanged at
+**736/153718 (0.48%)**.
+
 ## Coverage measurement
 
 Mocked contract: 2/3 (66.67%) — numerator 2 (stored Konzum photos for the eligible
