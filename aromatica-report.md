@@ -125,10 +125,13 @@ swallowed per store.
 Physical-branch coverage is PRIMARY; webshop-only coverage is acceptable AS
 A FALLBACK, marked as webshop coverage (not a fabricated physical branch).
 The live index (probed 2026-12-12) publishes exactly ONE price list per day
-— the webshop file
-`webshop_Samoborska cesta 145 10000 Zagreb_001_<NN>_<seq>_<date>_00:05.csv`
+— the webshop file, whose published name is the literal dated instance
+`webshop_Samoborska cesta 145 10000 Zagreb_001_39_12.12.2026_00:05.csv`
 (newest seq 39 dated 12.12.2026; 30 links, all the same branch) — and no
-physical-branch files. The fallback therefore applies: the store is marked
+physical-branch files. The name follows the pattern
+`webshop_<registered-address>_<NN>_<seq>_<DD.MM.YYYY>_<HH:MM>.csv`; the
+literal dated instance above is the one the test constants and evidence
+capture quote. The fallback therefore applies: the store is marked
 `store_type="webshop"` (the Bauhaus/Centar tehnike/Auto Hrvatska pattern) so
 census and UI can distinguish it from a physical branch. The Samoborska
 cesta address in the file name is the webshop's registered address, NOT a
