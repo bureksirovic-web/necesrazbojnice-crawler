@@ -121,3 +121,57 @@ Not touched: `crawler/store/marusic.py`, `tests/test_marusic.py`,
 
 Pushed to `lane/marusic-498-nits` to UPDATE PR #538's head (no new PR, no
 rebase).
+## Round 4 — SOL fix (the hard-coded count is gone; third rejection resolved)
+
+Luna rejected twice; SOL diagnosis (issue #498, comment 7661573732): the
+SOL-named test `tests/test_marusic_evidence.py::test_marusic_measurements_match_recorded_pass_count`
+scanned EVERY "N passed" mention in `evidence/marusic-498/measurements.txt`
+and hard-required 4180, while `evidence/marusic-498/full-suite.txt` records
+the authoritative count. A later valid full-suite run with a different count
+would break the suite.
+
+### Red-first (owner rule)
+
+The test was rewritten hermetic — `tmp_path` synthetic copies of both
+evidence files, no dependency on the live files' numbers — with a consistent
+later run at count 4181 (measurements.txt AND full-suite.txt both 4181),
+while the assertion still hard-pinned 4180. Committed at 1c320315 and proven
+red:
+
+```
+E         Extra items in the left set:
+E         '4181'
+tests/test_marusic_evidence.py:19: AssertionError
+1 failed in 0.05s
+```
+
+i.e. the current test pins the hard-coded 4180 and rejects a consistent
+later run — exactly the SOL finding.
+
+### The fix
+
+`_recorded_pass_count` parses the pass count from the pytest summary line
+(`^(\d+) passed`, first match) in `full-suite.txt` — the authoritative
+record — and the test compares the set of "N passed" counts in
+`measurements.txt` against THAT recorded value, not a hard-coded number.
+A second test pins the negative direction: a mismatch (measurements 4181
+vs recorded 4182) raises AssertionError.
+
+### Green proof
+
+```
+$ .venv/bin/pytest tests/test_marusic_evidence.py tests/test_marusic.py -q
+..................................                                       [100%]
+34 passed in 0.47s
+```
+
+`ruff check` and `ruff format --check` clean on the touched test file.
+
+### Scope
+
+- `tests/test_marusic_evidence.py` — hermetic, recorded-count comparison
+- `CHANGELOG.md` — SOL FIX round-4 note appended to the #498 entry
+- `marusic-498-report.md` — this section
+
+Not touched: `evidence/marusic-498/*` (the recorded 4180 pair stays as-is),
+`crawler/store/marusic.py`, `tests/test_marusic.py`.
