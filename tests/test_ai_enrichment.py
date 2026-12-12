@@ -209,16 +209,31 @@ def _fresh_cache():
     ai_enrichment.invalidate_cache()
 
 
+def _start_pg(name_prefix: str, prepare, attempts: int = 3):
+    """Start a scratch postgres and run ``prepare(scratch)``; on any
+    startup/seed failure (including a container whose postgres dies under
+    host load after readiness) retry with a FRESH container. The last
+    failure re-raises."""
+    last: BaseException | None = None
+    for _ in range(attempts):
+        scratch = _ScratchPg(f"{name_prefix}-{uuid.uuid4().hex[:8]}")
+        try:
+            prepare(scratch)
+            return scratch
+        except BaseException as exc:  # noqa: BLE001 - retry with fresh pg
+            last = exc
+            scratch._remove()
+    raise last  # type: ignore[misc]
+
+
 @pytest.fixture(scope="module")
 def pg_applied():
-    scratch = _ScratchPg(f"ai0-337-applied-{uuid.uuid4().hex[:8]}")
-    try:
+    def prepare(scratch):
         scratch.apply(MIGRATION)
         _seed_names(scratch)
         _seed_synonyms(scratch)
-    except BaseException:
-        scratch._remove()
-        raise
+
+    scratch = _start_pg("ai0-337-applied", prepare)
     yield scratch
     scratch.stop()
 
@@ -226,7 +241,7 @@ def pg_applied():
 @pytest.fixture(scope="module")
 def pg_bare():
     """A scratch postgres WITHOUT the migration: cjena.ai_* tables absent."""
-    scratch = _ScratchPg(f"ai0-337-bare-{uuid.uuid4().hex[:8]}")
+    scratch = _start_pg("ai0-337-bare", lambda s: None)
     yield scratch
     scratch.stop()
 
