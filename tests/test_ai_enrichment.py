@@ -426,21 +426,27 @@ def _seed_synonyms(pg):
     )
 
 
-def fake_fetch(names=None, synonyms=None):
+class _FakeFetch:
     """Pure-python fetch double: dispatches on the table named in the SQL
     and counts every call (the no-I/O-after-preload proof)."""
-    names = names if names is not None else NAME_ROWS
-    synonyms = synonyms if synonyms is not None else SYN_ROWS
-    calls = []
 
-    def fetch(sql):
-        calls.append(sql)
+    def __init__(self, names: list[dict], synonyms: list[dict]) -> None:
+        self.names = names
+        self.synonyms = synonyms
+        self.calls: list[str] = []
+
+    def __call__(self, sql: str) -> list[dict]:
+        self.calls.append(sql)
         if "ai_synonyms" in sql:
-            return list(synonyms)
-        return list(names)
+            return list(self.synonyms)
+        return list(self.names)
 
-    fetch.calls = calls
-    return fetch
+
+def fake_fetch(names=None, synonyms=None) -> _FakeFetch:
+    return _FakeFetch(
+        NAME_ROWS if names is None else names,
+        SYN_ROWS if synonyms is None else synonyms,
+    )
 
 
 def write_csv(tmp_path, content=FALLBACK_CSV, name="products.csv"):
