@@ -410,11 +410,17 @@ async def prove_live_readonly(live_dsn: str) -> list[str]:
             f"rolcreaterole={str(r['rolcreaterole']).lower()}"
         ]
         try:
-            await conn.execute("CREATE TABLE IF NOT EXISTS _readonly_probe (x int)")
-            # Luna FIX (PR #534, finding e): an ACCEPTED write means the
-            # connection is NOT read-only — the evidence claim would be
-            # false, so fail closed instead of printing the acceptance.
-            raise RuntimeError("write attempt ACCEPTED: connection NOT read-only")
+            # Luna FIX (PR #534, round-3 finding f): the write attempt runs
+            # inside an explicit transaction, so if the server ACCEPTS the
+            # CREATE TABLE the surrounding transaction is rolled back when
+            # we raise below — _readonly_probe never persists in the live
+            # DB. An ACCEPTED write means the connection is NOT read-only,
+            # so fail closed instead of printing the acceptance. ROLLBACK is
+            # always permitted, including on a read-only session, so the
+            # rejected-write path is unaffected.
+            async with conn.transaction():
+                await conn.execute("CREATE TABLE IF NOT EXISTS _readonly_probe (x int)")
+                raise RuntimeError("write attempt ACCEPTED: connection NOT read-only")
         except asyncpg.exceptions.ReadOnlySQLTransactionError:
             lines.append("# write attempt -> ReadOnlySQLTransactionError")
         return lines

@@ -179,6 +179,15 @@ Evidence regenerated 2026-12-12T14:08:43Z against the live DB: identical coverag
 (**736/153718 (0.48%)**, shortfall_total 152982), new header/footer present. Tests: 22
 passed across ``tests/test_konzum_live_evidence.py`` and ``tests/test_konzum_photos.py``.
 
+Luna round 3 at head 29b8b353 confirmed (a) and (e) RESOLVED and raised one NEW FINDING (f):
+if PostgreSQL ACCEPTS the probe's ``CREATE TABLE``, the statement can commit before the
+``RuntimeError`` propagates, leaving ``_readonly_probe`` behind in the live DB. SOL DIAGNOSIS
+posted (comment 7653138492). Fix (RED-first, test committed separately as 64903e0b — proven
+red: ``rollbacks=0``): the write attempt now runs inside ``async with conn.transaction()``, so
+an accepted ``CREATE TABLE`` is rolled back when the block raises and ``_readonly_probe`` never
+persists. Verified against the live DB: rejected-write path unchanged
+(``ReadOnlySQLTransactionError``), zero leftover ``_readonly_probe`` tables. Tests: 23 passed.
+
 ## Coverage measurement
 
 Mocked contract: 2/3 (66.67%) — numerator 2 (stored Konzum photos for the eligible
