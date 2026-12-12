@@ -214,16 +214,15 @@ def _start_pg(name_prefix: str, prepare, attempts: int = 3):
     startup/seed failure (including a container whose postgres dies under
     host load after readiness) retry with a FRESH container. The last
     failure re-raises."""
-    last: BaseException | None = None
-    for _ in range(attempts):
+    for attempt in range(attempts):
         scratch = _ScratchPg(f"{name_prefix}-{uuid.uuid4().hex[:8]}")
         try:
             prepare(scratch)
             return scratch
-        except BaseException as exc:  # noqa: BLE001 - retry with fresh pg
-            last = exc
+        except BaseException:  # noqa: BLE001 - retry with fresh pg
             scratch._remove()
-    raise last  # type: ignore[misc]
+            if attempt == attempts - 1:
+                raise
 
 
 @pytest.fixture(scope="module")
