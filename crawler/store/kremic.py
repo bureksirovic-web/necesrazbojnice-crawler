@@ -368,9 +368,7 @@ class KremicCrawler(BaseCrawler):
         price fallback covers the row (SOL DIAGNOSIS, cr#525).
         """
         unit_price = data.get("unit_price")
-        if unit_price is not None and (
-            not unit_price.is_finite() or unit_price <= 0
-        ):
+        if unit_price is not None and (not unit_price.is_finite() or unit_price <= 0):
             data["unit_price"] = None
         return super().fix_product_data(data)
 
