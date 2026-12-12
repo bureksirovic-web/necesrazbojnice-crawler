@@ -187,6 +187,12 @@ class FakePool:
             return [r for r in self.chains_rows if r["code"] in codes]
         if "SELECT id, code FROM public.chains" in sql:
             return [dict(r) for r in self.chains_rows]
+        # --- latest prices (checked BEFORE chain_products: since cr#507 the
+        # ordinary path's price SQL carries the store-chain EXISTS, so it
+        # mentions public.chain_products too and would land in the branch
+        # below, where args[1] is the price date, not chain IDs) ---
+        if "FROM public.prices" in sql and "anchor_price_date" in sql:
+            return self._price_rows(args, include_unavailable_idx=3)
         if "FROM public.chain_products" in sql:
             pids = set(args[0])
             chain_ids = set(args[1]) if len(args) > 1 and args[1] is not None else None
@@ -196,9 +202,6 @@ class FakePool:
                 if r["product_id"] in pids
                 and (chain_ids is None or r["chain_id"] in chain_ids)
             ]
-        # --- latest prices ---
-        if "FROM public.prices" in sql and "anchor_price_date" in sql:
-            return self._price_rows(args, include_unavailable_idx=3)
         # --- own-history prices (with_akcija) ---
         if "price_date >= $2" in sql:
             return self._price_rows(args, include_unavailable_idx=4)
