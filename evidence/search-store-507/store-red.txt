@@ -1,0 +1,24 @@
+F                                                                        [100%]
+=================================== FAILURES ===================================
+_________ test_opt_in_excludes_mismatched_store_before_selecting_price _________
+
+search = (<starlette.testclient.TestClient object at 0x7fdb55c9a7b0>, <test_search_store_identity_425.SearchDB object at 0x7fdb55c9a510>)
+
+    def test_opt_in_excludes_mismatched_store_before_selecting_price(search):
+        client, db = search
+        db.rows.append((101, 15, DATE, "0.12", True))
+        default = _offers(_search(client))
+>       assert default[EAN]["min_price"] == 1.01
+E       assert 0.12 == 1.01
+
+tests/test_search_store_identity_425.py:354: AssertionError
+=============================== warnings summary ===============================
+.venv/lib/python3.13/site-packages/fastapi/testclient.py:1
+  /home/tomi/worktrees/necesrazbojnice-crawler/search-store-507/.venv/lib/python3.13/site-packages/fastapi/testclient.py:1: StarletteDeprecationWarning: Using `httpx` with `starlette.testclient` is deprecated; install `httpx2` instead.
+    from starlette.testclient import TestClient as TestClient  # noqa
+
+-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html
+=========================== short test summary info ============================
+FAILED tests/test_search_store_identity_425.py::test_opt_in_excludes_mismatched_store_before_selecting_price
+1 failed, 12 deselected, 1 warning in 0.43s
+EXIT=1

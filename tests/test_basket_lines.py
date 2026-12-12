@@ -173,6 +173,40 @@ def test_accessory_guard():
     assert bl._passes_accessory_guard("MLIJEKO 2,4 L", "mlijeko") is True
 
 
+@pytest.mark.parametrize(
+    ("query", "name", "expected"),
+    [
+        ("riža", "DORINA RIŽA S ČOKOLADOM 75g*KRAŠ", False),
+        ("riza", "DORINA RIŽA S ČOKOLADOM 75g*KRAŠ", False),
+        ("riža", "RIŽA DUGO ZRNO 1 kg", True),
+        ("riža", "RIŽA BASMATI 500 g", True),
+        ("riža", "MIKADO 300G RIŽA", True),
+        ("riža", "Riža parboiled Ribe", True),
+        ("riža", "Riža Risotto", True),
+        ("riža", "ONE SUHI PAS 800G GOVED/RIŽA MINI ADULT", False),
+        ("riža", "ONE SUHI GOVED/RIŽA 800G", False),
+        ("riža", "REMI Piletina/riža 3kg -40%", False),
+        ("riža", "BEAUTY BABY BIO OD 5.MJ. RIŽA&POVRĆ.&PIL. 190 g", False),
+        ("riža", "KREKE HURA N. 100 g RIŽA KUKURUZ", False),
+        ("riža", "RIŽA NA MLI. JAGODA 200 g", False),
+        ("riža", "KAŠICA RIŽA 160 g", False),
+        ("riža", "KAŠ. RIŽA 160 g", False),
+        ("riža", "ČOK. RIŽA 75 g", False),
+        ("riža na mli.", "RIŽA NA MLI. JAGODA 200 g", True),
+        ("riža s čokoladom", "DORINA RIŽA S ČOKOLADOM 75g*KRAŠ", True),
+        ("dorina", "DORINA RIŽA S ČOKOLADOM 75g*KRAŠ", True),
+        ("čaj", "Xixo Ledeni čaj breskva 0,25L LIM", False),
+        ("caj", "Xixo Ledeni čaj breskva 0,25L LIM", False),
+        ("čaj", "ČAJ KAMILICA 40 g", True),
+        ("čaj", "ZELENI ČAJ 30 g", True),
+        ("ledeni čaj", "Xixo Ledeni čaj breskva 0,25L LIM", True),
+        ("xixo", "Xixo Ledeni čaj breskva 0,25L LIM", True),
+    ],
+)
+def test_accessory_guard_plain_rice_and_tea(query, name, expected):
+    assert bl._passes_accessory_guard(name, query) is expected
+
+
 # ---------------------------------------------------------------------------
 # Split threshold (F8 / #147) — pure function
 # ---------------------------------------------------------------------------
@@ -265,6 +299,484 @@ def _make_client(
     app = FastAPI()
     app.include_router(v2mod.router, prefix="/v2")
     return TestClient(app)
+
+
+@pytest.fixture
+def fresh_basket_limiter(monkeypatch):
+    monkeypatch.setattr(
+        v2mod, "_limiter", SlidingWindowRateLimiter(settings.v2_rate_limit_per_min)
+    )
+
+
+@pytest.mark.usefixtures("fresh_basket_limiter")
+@pytest.mark.parametrize(
+    (
+        "queries",
+        "decoy",
+        "decoy_pack",
+        "genuine",
+        "quantity",
+        "request_measure",
+        "category",
+    ),
+    [
+        (
+            ("riža", "riza", "riža s čokoladom", "dorina"),
+            "DORINA RIŽA S ČOKOLADOM 75g*KRAŠ",
+            ("kg", "0,075"),
+            "RIŽA DUGO ZRNO 1 kg",
+            "1",
+            (1.5, "kg"),
+            None,
+        ),
+        (
+            ("čaj", "caj", "ledeni čaj", "xixo"),
+            "Xixo Ledeni čaj breskva 0,25L LIM",
+            ("l", "0,25"),
+            "ČAJ KAMILICA 40 g",
+            "0,04",
+            (60, "g"),
+            None,
+        ),
+        (
+            ("čaj", "caj", None, None),
+            "FUNKCIONALNI ČAJ ŠIPAK 0,5 l",
+            ("l", "0,5"),
+            "ČAJ KAMILICA 15 g",
+            "0,015",
+            (20, "g"),
+            "Bezalkoholna pića",
+        ),
+        (
+            ("čaj", "caj", None, None),
+            "FUNKCIONALNI ČAJ ŠIPAK 0,5 l",
+            ("l", "0,5"),
+            "ČAJ MENTA 20 vrećica",
+            "20",
+            (30, "kom"),
+            "Bezalkoholna pića",
+        ),
+        (
+            ("čaj", "caj", None, None),
+            "KUPKA ZELENI ČAJ 400 g",
+            ("kg", "0,4"),
+            "ZELENI ČAJ 20 g",
+            "0,02",
+            (30, "g"),
+            "Njega tijela",
+        ),
+        (
+            ("riža", "riza", None, None),
+            "KREKERI RIŽA 100 g",
+            ("kg", "0,1"),
+            "RIŽA DUGO ZRNO 1 kg",
+            "1",
+            (1.5, "kg"),
+            "Grickalice",
+        ),
+        (
+            ("riža", "riza", None, None),
+            "DJEČJI PIRE RIŽA 120 g",
+            ("kg", "0,12"),
+            "RIŽA DUGO ZRNO 1 kg",
+            "1",
+            (1.5, "kg"),
+            "Dječja hrana",
+        ),
+        (
+            ("riža", "riza", None, None),
+            "PILETINA I RIŽA 400 g",
+            ("kg", "0,4"),
+            "RIŽA DUGO ZRNO 1 kg",
+            "1",
+            (1.5, "kg"),
+            "Hrana za pse",
+        ),
+        (
+            ("riža", "riza", None, None),
+            "RIŽA NA MLI. JAGODA 200 g",
+            ("kg", "0,2"),
+            "RIŽA BASMATI 1 kg",
+            "1",
+            (1.5, "kg"),
+            None,
+        ),
+        (
+            ("riža", "riza", None, None),
+            "KAŠICA RIŽA 160 g",
+            ("kg", "0,16"),
+            "RIŽA BASMATI 1 kg",
+            "1",
+            (1.5, "kg"),
+            None,
+        ),
+        (
+            ("riža", "riza", None, None),
+            "PEDIGREE Jr Perad/Riža 3kg -40%",
+            ("kg", "3"),
+            "RIŽA BASMATI 1 kg",
+            "1",
+            (1.5, "kg"),
+            None,
+        ),
+        (
+            ("riža", "riza", None, None),
+            "BEBIVITA POV.S R.OD 12.M POV. RIŽA. GOV. E. 250 g",
+            ("kg", "0,25"),
+            "RIŽA BASMATI 1 kg",
+            "1",
+            (1.5, "kg"),
+            None,
+        ),
+        (
+            ("riža", "riza", None, None),
+            "KAŠ RIŽA",
+            ("kg", "0,16"),
+            "RIŽA BASMATI 1 kg",
+            "1",
+            (1.5, "kg"),
+            None,
+        ),
+        (
+            ("riža", "riza", None, None),
+            "RUSTICAN GF Riba/riža 3kg -40%",
+            ("kg", "3"),
+            "RIŽA PARBOILED RIBE 1KG DIVELLA",
+            "1",
+            (1.5, "kg"),
+            None,
+        ),
+        (
+            ("čaj", "caj", None, None),
+            "ICE VAPE BRESKVA ČAJ SA NIKOTINOM 10#",
+            ("kom", "10"),
+            "ČAJ MENTA 20 vrećica",
+            "20",
+            (30, "kom"),
+            None,
+        ),
+        (
+            ("čaj", "caj", None, None),
+            "ŠALICA ČAJ SUVENIR",
+            ("kom", "1"),
+            "ČAJ MENTA 20 vrećica",
+            "20",
+            (30, "kom"),
+            None,
+        ),
+        (
+            ("čaj", "caj", None, None),
+            "GLAZBA UZ ČAJ",
+            ("kom", "1"),
+            "Čaj od mente",
+            "1",
+            (2, "kom"),
+            None,
+        ),
+        (
+            ("riža", "riza", None, None),
+            "Hrana GF Patka/riža 3kg",
+            ("kg", "3"),
+            "RIŽA BASMATI 1 kg",
+            "1",
+            (1.5, "kg"),
+            None,
+        ),
+        *[
+            (
+                ("riža", "riza", None, None),
+                "RIŽA EKSPANDIRANA BIJELA 1 KG",
+                ("kg", "1"),
+                "PIRINAČ/RIŽA 1KG",
+                "1",
+                (1.5, "kg"),
+                category,
+            )
+            for category in (
+                "Dog Dry - Market",
+                "Cat Wet - Superpremium",
+                "Dog Snacks & Chews",
+                "Dog Cooked Frozen",
+            )
+        ],
+        (
+            ("čaj", "caj", None, None),
+            "Keks uz čaj, 2 kom",
+            ("kom", "2"),
+            "ČAJ MENTA 20 vrećica",
+            "20",
+            (30, "kom"),
+            None,
+        ),
+    ],
+    ids=[
+        "rice",
+        "tea",
+        "bottled-tea",
+        "tea-bags-sold-by-count",
+        "bath-product",
+        "rice-crackers",
+        "infant-puree",
+        "pet-food",
+        "milk-rice-pudding",
+        "rice-kasica",
+        "poultry-and-rice",
+        "abbreviated-infant-food",
+        "undotted-kas",
+        "fish-and-rice",
+        "tea-vape",
+        "souvenir-tea-cup",
+        "tea-in-media-title",
+        "duck-and-rice",
+        "category-dog-dry",
+        "category-cat-wet",
+        "category-dog-snacks",
+        "category-dog-frozen",
+        "tea-with-trailing-cookie-pack",
+    ],
+)
+def test_endpoint_plain_rice_and_tea(
+    monkeypatch,
+    queries,
+    decoy,
+    decoy_pack,
+    genuine,
+    quantity,
+    request_measure,
+    category,
+):
+    plain, folded, explicit, brand = queries
+    town = {"id": 1, "slug": "fakestown", "name": "Fakestown", "lat": 45.0, "lon": 18.0}
+    stores = [
+        {
+            "store_id": store_id,
+            "chain_code": chain,
+            "store_code": f"S{store_id}",
+            "address": f"Ulica {store_id}",
+            "lat": 45.0,
+            "lon": 18.0,
+        }
+        for store_id, chain in enumerate(("lidl", "spar"), start=1)
+    ]
+    products = [
+        {"id": 10, "ean": "111", "name": None},
+        {"id": 20, "ean": "222", "name": None},
+    ]
+    chain_products = [
+        {
+            "id": 100,
+            "product_id": 10,
+            "code": "c10",
+            "name": decoy,
+            "unit": decoy_pack[0],
+            "quantity": decoy_pack[1],
+            "category": category,
+        },
+        {
+            "id": 200,
+            "product_id": 20,
+            "code": "c20",
+            "name": genuine,
+            "unit": "kom" if request_measure[1] == "kom" else "kg",
+            "quantity": quantity,
+        },
+    ]
+    prices = {100: {1: Decimal("0.50"), 2: Decimal("0.50")}, 200: {2: Decimal("2.00")}}
+    matches = {
+        plain: [(10, 0.9), (20, 0.8)],
+        folded: [(10, 0.9), (20, 0.8)],
+    }
+    if explicit is not None:
+        matches[explicit] = [(10, 0.9)]
+        matches[brand] = [(10, 0.9)]
+    client = _make_client(
+        monkeypatch, town, stores, products, chain_products, prices, matches
+    )
+
+    def basket_line(line):
+        response = client.post(
+            "/v2/basket-lines/?town=fakestown&radius_km=10",
+            json={"town": "fakestown", "lines": [line]},
+        )
+        assert response.status_code == 200, response.text
+        body = response.json()
+        return body, {store["store_id"]: store for store in body["stores"]}
+
+    if category == "Bezalkoholna pića" or explicit == "ledeni čaj":
+        body, by_id = basket_line({"query": plain, "amount": 500, "unit": "ml"})
+        pack_count = 2 if explicit == "ledeni čaj" else 1
+        total = 0.5 * pack_count
+        assert body["ranking"] == [
+            {"store_id": 1, "total": total},
+            {"store_id": 2, "total": total},
+        ]
+        for store in by_id.values():
+            assert store["lines"][0]["chosen"]["name"] == decoy
+            assert store["lines"][0]["pack_count"] == pack_count
+
+    for query in (plain, folded):
+        body, by_id = basket_line({"query": query})
+        assert body["ranking"] == [{"store_id": 2, "total": 2.0}]
+        assert by_id[1]["lines"][0]["missing"] is True
+        assert by_id[1]["lines"][0]["chosen"] is None
+        assert by_id[1]["complete"] is False
+        assert by_id[1]["total"] is None
+        assert by_id[2]["lines"][0]["chosen"]["name"] == genuine
+        assert by_id[2]["lines"][0]["price"] == 2.0
+        assert by_id[2]["lines"][0]["pack_count"] == 1
+
+    amount, unit = request_measure
+    body, by_id = basket_line({"query": plain, "amount": amount, "unit": unit})
+    assert body["ranking"] == [{"store_id": 2, "total": 4.0}]
+    assert by_id[2]["lines"][0]["pack_count"] == 2
+
+    prices[200].clear()
+    body, by_id = basket_line({"query": plain})
+    assert body["ranking"] == []
+    assert all(
+        store["lines"][0]["missing"] and store["total"] is None
+        for store in by_id.values()
+    )
+
+    if explicit is None:
+        return
+    for line in ({"query": explicit}, {"query": brand}, {"ean": "111", "qty": 1}):
+        body, by_id = basket_line(line)
+        assert body["ranking"] == [
+            {"store_id": 1, "total": 0.5},
+            {"store_id": 2, "total": 0.5},
+        ]
+        assert all(
+            store["lines"][0]["chosen"]["name"] == decoy for store in by_id.values()
+        )
+
+
+@pytest.mark.usefixtures("fresh_basket_limiter")
+def test_plain_tea_ranks_mass_and_count_packs_in_the_same_response(monkeypatch):
+    town = {"id": 1, "slug": "fakestown", "name": "Fakestown", "lat": 45.0, "lon": 18.0}
+    stores = [
+        {
+            "store_id": sid,
+            "chain_code": chain,
+            "store_code": f"S{sid}",
+            "address": f"Ulica {sid}",
+            "lat": 45.0,
+            "lon": 18.0,
+        }
+        for sid, chain in enumerate(("spar", "lidl"), start=1)
+    ]
+    products = [{"id": 10, "ean": "111"}, {"id": 20, "ean": "222"}]
+    listings = [
+        {
+            "id": pid * 10,
+            "product_id": pid,
+            "code": str(pid),
+            "name": name,
+            "unit": unit,
+            "quantity": quantity,
+        }
+        for pid, name, unit, quantity in (
+            (10, "ČAJ KAMILICA 40 g", "kg", "0,04"),
+            (20, "ČAJ MENTA 20 vrećica", "kom", "20"),
+        )
+    ]
+    prices = {100: {1: Decimal("2.00")}, 200: {2: Decimal("1.50")}}
+    matches = {"čaj": [(10, 0.9), (20, 0.8)]}
+    client = _make_client(
+        monkeypatch, town, stores, products, listings, prices, matches
+    )
+
+    response = client.post(
+        "/v2/basket-lines/?town=fakestown&radius_km=10",
+        json={"town": "fakestown", "lines": [{"query": "čaj"}]},
+    )
+    assert response.status_code == 200, response.text
+    body = response.json()
+    assert body["ranking"] == [
+        {"store_id": 2, "total": 1.5},
+        {"store_id": 1, "total": 2.0},
+    ]
+    lines = {store["store_id"]: store["lines"][0] for store in body["stores"]}
+    assert lines[1]["chosen"]["ean"] == "111"
+    assert lines[2]["chosen"]["ean"] == "222"
+    assert all(
+        not line["missing"] and line["pack_count"] == 1 for line in lines.values()
+    )
+
+
+@pytest.mark.usefixtures("fresh_basket_limiter")
+@pytest.mark.parametrize(
+    ("ambiguous_ean", "can_use_sibling_evidence"),
+    [
+        ("3850123456782", True),
+        ("spar:100", False),
+        ("2000000000008", False),
+    ],
+    ids=["global", "retailer-local", "restricted"],
+)
+def test_plain_rice_uses_sibling_evidence_only_within_global_product(
+    monkeypatch, ambiguous_ean, can_use_sibling_evidence
+):
+    town = {"id": 1, "slug": "fakestown", "name": "Fakestown", "lat": 45.0, "lon": 18.0}
+    stores = [
+        {
+            "store_id": sid,
+            "chain_code": chain,
+            "store_code": f"S{sid}",
+            "address": f"Ulica {sid}",
+            "lat": 45.0,
+            "lon": 18.0,
+        }
+        for sid, chain in enumerate(("spar", "lidl"), start=1)
+    ]
+    genuine_ean = "3850123456799"
+    products = [{"id": 10, "ean": ambiguous_ean}, {"id": 20, "ean": genuine_ean}]
+    listings = [
+        {
+            "id": listing_id,
+            "product_id": product_id,
+            "code": str(listing_id),
+            "name": name,
+            "unit": "kg",
+            "quantity": "0,3",
+        }
+        for listing_id, product_id, name in (
+            (100, 10, "MIKADO 300G RIŽA"),
+            (101, 10, "MIKADO ČOKOLADA S RIŽOM 300 G"),
+            (102, 10, "MIKADO ČOK. RIŽA 300 G"),
+            (200, 20, "MIKADO 300G RIŽA"),
+        )
+    ]
+    prices = {100: {1: Decimal("0.50")}, 200: {2: Decimal("2.00")}}
+    matches = {"riža": [(10, 0.9), (20, 0.8)]}
+    client = _make_client(
+        monkeypatch, town, stores, products, listings, prices, matches
+    )
+
+    response = client.post(
+        "/v2/basket-lines/?town=fakestown&radius_km=10",
+        json={"town": "fakestown", "lines": [{"query": "riža"}]},
+    )
+    assert response.status_code == 200, response.text
+    body = response.json()
+    by_id = {store["store_id"]: store for store in body["stores"]}
+    assert by_id[2]["lines"][0]["chosen"]["ean"] == genuine_ean
+    assert by_id[2]["total"] == 2.0
+    assert by_id[1]["lines"][0]["missing"] is can_use_sibling_evidence
+    assert by_id[1]["total"] == (None if can_use_sibling_evidence else 0.5)
+
+    if can_use_sibling_evidence:
+        pinned = client.post(
+            "/v2/basket-lines/?town=fakestown&radius_km=10",
+            json={"town": "fakestown", "lines": [{"ean": ambiguous_ean, "qty": 2}]},
+        )
+        assert pinned.status_code == 200, pinned.text
+        pinned_stores = {store["store_id"]: store for store in pinned.json()["stores"]}
+        line = pinned_stores[1]["lines"][0]
+        assert line["missing"] is False
+        assert line["chosen"]["ean"] == ambiguous_ean
+        assert line["chosen"]["price"] == 0.5
+        assert line["price"] == 1.0
 
 
 def test_endpoint_happy_path_whitelist_and_missing(monkeypatch):
