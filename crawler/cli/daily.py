@@ -318,7 +318,9 @@ EXPECTED: dict[str, tuple[int, int, int]] = {
     # priced branch files (store 01 Ravnice 10,604 rows, store 02
     # Ljubljanica 5,736 rows) downloaded and parsed (16,338 price rows;
     # 2 rows dropped for an empty SifraArtikla, the publisher's own gap —
-    # yesterday's capture shows the same row without an internal code).
+    # one of the two, GUM TRAVEL SET (8.89 EUR), also appears without an
+    # internal code in the 2026-12-11 capture; the second, TESTOSTERON
+    # 0,8% 13 G UNO DOSE (23.50 EUR), is new on 2026-12-12).
     # products counts distinct product_id (14,397) since ChainWriter
     # dedupes by product_id. The census lists 4 pharmacy rows for the
     # chain but exactly two branches publish price lists (one OIB,

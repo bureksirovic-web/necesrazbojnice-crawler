@@ -20,8 +20,9 @@
 ## Data rules honoured
 
 - Offline proving from census samples only; fixture rows are immutable copies
-  of the real captured sample (`evidence/marusic/census-sample.txt` is a
-  byte-exact prefix of the live store-02 file).
+  of the real captured sample (`evidence/marusic/census-sample.txt` carries
+  two `#` provenance comment lines; its 300-byte XML portion is a byte-exact
+  prefix of the live store-02 file — #498 correction).
 - Politeness: `REQUEST_DELAY = 1.0` (>= 1.0 required); robots.txt consulted
   per origin fail-closed (403/unreachable block; the site's 404 and S3's
   AccessDenied 403 for a missing object are measured "no rules" states);
