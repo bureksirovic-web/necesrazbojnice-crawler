@@ -242,8 +242,11 @@ def test_flag_off_matches_pre_change_response_bytes(api, monkeypatch):
     # Captured against the same seed and request parameters at the RC7-T3a
     # head: the additive display_name/name_source keys (#297) changed the
     # response bytes; the flag-off behaviour itself is unchanged.
+    # Re-pinned at the #544 head: the additive national_fallback key (S2,
+    # mirroring has_town_offer) changed the town-scoped response bytes
+    # again; flag-off behaviour still unchanged.
     assert digest.hexdigest() == (
-        "fea6640697edf8d7d9151a8f32212f7cd65334168efa3de2a0c2df2c85d28fb2"
+        "8e2d2294702a8d0db61677b38230c9a6a7717d4470995a13d9544a0aa3abf59d"
     )
 
 

@@ -82,6 +82,7 @@ from service import osm_municipality
 from service.basket_lines import BasketLinesRequest, basket_lines_response
 from service.basket_opt import StorePrices, optimize_basket
 from service.category_search import CategoryIntent, category_intent
+from service.chain_categories import get_chain_category
 from service.chain_names import chain_display_name
 from service.compare_trip import (
     DEFAULT_KM_COST,
@@ -2888,6 +2889,14 @@ _PRODUCT_OFFER_PROPERTIES = {
         "type": "boolean",
         "description": "At least one priced store in the selected settlement itself.",
     },
+    "national_fallback": {
+        "type": "boolean",
+        "description": (
+            "Town-scoped searches: true when the row's offers come from the "
+            "national fallback candidate pass (non-grocery chains outside "
+            "the town scope, #544); false for locally/nearby supplied rows."
+        ),
+    },
 }
 
 _BASKET_STORES = {
@@ -3375,6 +3384,9 @@ async def _build_products_response(
     search_offer_identity: bool = False,
     search_store_id: int | None = None,
     search_chain_id: int | None = None,
+    national_store_ids: list[int] | None = None,
+    national_locations: dict[int, dict[str, Any]] | None = None,
+    national_product_ids: frozenset[int] = frozenset(),
 ) -> list[dict[str, Any]]:
     """Assemble product payloads with per-chain town-scoped prices.
 
@@ -3390,6 +3402,11 @@ async def _build_products_response(
     if not product_ids:
         return []
     scoped_search = store_ids is not None
+    if national_store_ids:
+        # #544: national-fallback stores join the price scope; their rows
+        # carry nearby/outside_town_scope locations so the existing
+        # representative and has_town_offer rules label them correctly.
+        store_ids = (store_ids or []) + national_store_ids
     if town_slug is not None and store_ids is None:
         scope = await _product_store_scope(
             town_slug, chain_codes, store_meta if store_meta is not None else {}
@@ -3506,6 +3523,9 @@ async def _build_products_response(
             locations = (scope.nearby or {}) | scope.stores
             if store_ids is not None:
                 store_ids = store_ids + [row["store_id"] for row in nearby_prices]
+    if national_locations and locations is not None:
+        # #544: national fallback stores rank below town/nearby locations.
+        locations = {**national_locations, **locations}
     history_by_cp: dict[int, list[tuple[int | None, HistoryRow]]] | None = None
     if with_akcija:
         history_by_cp = {}
@@ -3543,6 +3563,7 @@ async def _build_products_response(
         search_offer_identity=search_offer_identity,
         search_store_id=search_store_id,
         canonical_names=canonical_names,
+        national_product_ids=national_product_ids,
     )
 
 
@@ -3561,6 +3582,7 @@ def _assemble_products(
     search_offer_identity: bool = False,
     search_store_id: int | None = None,
     canonical_names: dict[str, tuple[str, str | None]] | None = None,
+    national_product_ids: frozenset[int] = frozenset(),
 ) -> list[dict[str, Any]]:
     listings_by_product: dict[int, list[dict[str, Any]]] = {}
     for cp in cp_rows:
@@ -3605,6 +3627,12 @@ def _assemble_products(
                 row["eff_price"] is not None
                 and not locations.get(row["store_id"], {}).get("nearby")
                 for row in prices
+            )
+            # #544: mirrors has_town_offer's convention (present on every
+            # town-scoped row) — true when any product in the EAN group came
+            # from the national fallback candidate pass.
+            payload["national_fallback"] = any(
+                pid in national_product_ids for pid in pids
             )
 
         if relevance is not None:
@@ -4026,6 +4054,51 @@ async def _add_search_store_identity(
     return attributed
 
 
+# --------------------------------------------------------------------------
+# #544 (hr#1691 S1): national fallback for non-grocery chains + the `category`
+# query param on /v2/search/. Town scope had no national fallback: a town
+# without an electronics chain showed only grocery offers for "iphone" even
+# though bigbang/centar_tehnike/hgspot/instar/links carry the SKUs nationally.
+#
+# The param maps the web's retail-category names onto the chain registry
+# categories (service/chain_categories.py). Unknown values are a 422
+# (IMPLEMENTATION decision for crawler#544: fail loudly rather than silently
+# ignore a typo'd filter — the web owns the user-facing wording).
+# --------------------------------------------------------------------------
+_SEARCH_CATEGORY_PARAMS: dict[str, str] = {
+    "elektronika": "electronics_home",
+    "namjestaj": "electronics_home",
+    "sport": "sport",
+    "odjeca": "fashion",
+    "auto": "auto",
+    "knjige": "books",
+    "drogerija": "drugstore",
+    "ljekarna": "pharmacy",
+    "beba": "baby_toys",
+    "ljubimci": "pets",
+    "grocery": "grocery",
+    "hrana": "grocery",
+}
+
+# Categories never eligible for the national fallback (guide decision: use
+# get_chain_category; exclude grocery and unknown "other").
+_NATIONAL_EXCLUDED_CATEGORIES = frozenset({"grocery", "other"})
+
+
+def _resolve_search_category(category: str) -> str:
+    """Map the `category` param to a chain-registry category or 422."""
+    mapped = _SEARCH_CATEGORY_PARAMS.get(_fold_diacritics(category.strip().lower()))
+    if mapped is None:
+        raise HTTPException(
+            status_code=422,
+            detail=(
+                f"Unknown category {category!r}; expected one of: "
+                + ", ".join(sorted(_SEARCH_CATEGORY_PARAMS))
+            ),
+        )
+    return mapped
+
+
 @router.get(
     "/search/",
     summary="Search products by name (public)",
@@ -4045,6 +4118,16 @@ async def search_products(
     ),
     town: str | None = Query(None, description="Town slug; prices scoped to that town"),
     chains: str | None = Query(None, description="Comma-separated chain codes"),
+    category: str | None = Query(
+        None,
+        description=(
+            "Retail category (elektronika, namjestaj, sport, odjeca, auto, "
+            "knjige, drogerija, ljekarna, beba, ljubimci, grocery, hrana); "
+            "restricts candidates to chains of that registry category and "
+            "enables the national fallback for non-grocery chains. Unknown "
+            "value -> 422."
+        ),
+    ),
     date: dt.date | None = Query(None, description="Price date, defaults to today"),
     limit: int = Query(20, ge=1, le=100),
     fuzzy: bool = Query(
@@ -4099,6 +4182,25 @@ async def search_products(
             "SELECT id FROM public.chains WHERE code = ANY($1::text[])", chain_codes
         )
         chain_ids = [r["id"] for r in rows]
+    # #544: `category` restricts candidates to the registry chains of that
+    # category (intersected with an explicit chains= when both are given).
+    # Direct (non-HTTP) callers may leave the Query default sentinel in
+    # place; only a real string counts as a filter.
+    if not isinstance(category, str):
+        category = None
+    category_mapped: str | None = None
+    if category is not None:
+        category_mapped = _resolve_search_category(category)
+        chain_rows = await _v2db().fetch("SELECT id, code FROM public.chains")
+        eligible = {
+            r["id"]
+            for r in chain_rows
+            if get_chain_category(r["code"]) == category_mapped
+        }
+        if chain_ids is not None:
+            eligible &= set(chain_ids)
+        chain_ids = sorted(eligible)
+        chain_codes = [r["code"] for r in chain_rows if r["id"] in eligible] or None
     query = q.strip()
     # #314: resolve query tokens to lemmas through the offline CLASSLA run's
     # lookup table. Cached per process; degrades to the repo's reviewed
@@ -4223,6 +4325,86 @@ async def search_products(
             fuzzy_match = use_fuzzy
             break
 
+    # #544 (hr#1691 S1): national fallback for non-grocery chains. When a
+    # town scope cannot cover the query from the eligible non-grocery chains
+    # (grocery and unknown "other" excluded), add national candidates from
+    # those chains' stores OUTSIDE the town scope. Local and nearby matches
+    # keep priority — they were matched first and are excluded here; the
+    # national pass runs before truncation so the existing tiering (device
+    # class, accessory demotion, price) decides the order. Fail-open: a
+    # cancelled national probe degrades honestly, never a 500.
+    national_store_ids: list[int] = []
+    national_locations: dict[int, dict[str, Any]] = {}
+    national_product_ids: frozenset[int] = frozenset()
+    if town is not None and store_id is None and scope is not None:
+        try:
+            chain_rows = await _v2db().fetch("SELECT id, code FROM public.chains")
+            national_chain_ids = [
+                r["id"]
+                for r in chain_rows
+                if get_chain_category(r["code"]) not in _NATIONAL_EXCLUDED_CATEGORIES
+                and (
+                    category_mapped is None
+                    or get_chain_category(r["code"]) == category_mapped
+                )
+                and (chain_ids is None or r["id"] in chain_ids)
+            ]
+            if national_chain_ids:
+                store_rows = await _v2db().fetch(
+                    "SELECT s.id AS store_id FROM public.stores s"
+                    " WHERE s.chain_id = ANY($1::int[])",
+                    national_chain_ids,
+                )
+                known = set(scope.stores)
+                national_store_ids = [
+                    r["store_id"] for r in store_rows if r["store_id"] not in known
+                ]
+            if national_store_ids:
+                national = await _search_matched_product_ids(
+                    query,
+                    max(limit - len(matched), 1),
+                    chain_ids,
+                    use_fuzzy,
+                    store_ids=national_store_ids,
+                    price_date=effective_date,
+                    include_unavailable=include_unavailable,
+                    exclude_product_ids=list(local_ids),
+                    relevance=relevance,
+                    lemma_lookup=lemma_lookup,
+                    listing_lemmas=listing_lemmas,
+                    **intent_options,
+                )
+                national_matches = [m for m in national if m[0] not in local_ids]
+                matched += national_matches
+                if national_matches:
+                    try:
+                        details = await _search_store_details(national_store_ids)
+                    except QueryCanceledError:
+                        # #544 S3a: without the source branches' metadata the
+                        # national rows cannot be labelled honestly (an empty
+                        # locations map would read as a town offer). Drop the
+                        # national matches — local results stay, degraded=True
+                        # (#1210 convention).
+                        degraded = True
+                        matched = [m for m in matched if m[0] in local_ids]
+                        national_store_ids = []
+                    else:
+                        national_locations = {
+                            sid: {
+                                "store_id": sid,
+                                "nearby": True,
+                                "outside_town_scope": True,
+                                "town_name": d.get("town_name"),
+                                "store_code": d.get("store_code"),
+                            }
+                            for sid, d in details.items()
+                        }
+                        national_product_ids = frozenset(
+                            pid for pid, _ in national_matches
+                        )
+        except QueryCanceledError:
+            degraded = True
+
     try:
         products = await _build_products_response(
             [pid for pid, _ in matched],
@@ -4241,6 +4423,9 @@ async def search_products(
             search_chain_id=selected_store["chain_id"]
             if selected_store is not None
             else None,
+            national_store_ids=national_store_ids,
+            national_locations=national_locations,
+            national_product_ids=national_product_ids,
         )
     except QueryCanceledError:
         # cjena-hr#1210 (S2): statement_timeout can cancel the
