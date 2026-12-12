@@ -744,13 +744,22 @@ class BaseCrawler:
 
         try:
             # Convert to Decimal and round to 2 decimal places
-            return Decimal(price_str).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+            parsed = Decimal(price_str).quantize(
+                Decimal("0.01"), rounding=ROUND_HALF_UP
+            )
+            # cr#532: quantize accepts payloads like "nan5" (-> Decimal('NaN5'))
+            # without raising, but a non-finite value is not a price: a later
+            # `price <= 0` comparison would raise InvalidOperation and drop
+            # the whole file. Route it through the invalid-format handling.
+            if not parsed.is_finite():
+                raise InvalidOperation
         except (ValueError, TypeError, InvalidOperation):
             logger.warning(f"Failed to parse price: {price_str}")
             if required:
                 raise ValueError(f"Invalid price format: {price_str}")
             else:
                 return None
+        return parsed
 
     @staticmethod
     def strip_diacritics(text: str) -> str:
