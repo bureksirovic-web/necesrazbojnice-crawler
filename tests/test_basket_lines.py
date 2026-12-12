@@ -24,6 +24,7 @@ Covered (contract comment 7493017093, FROZEN):
 from __future__ import annotations
 
 from contextlib import asynccontextmanager
+from datetime import date
 from decimal import Decimal
 from urllib.parse import urlsplit
 
@@ -1604,3 +1605,121 @@ def test_nearby_suggestions_live_in_a_dedicated_per_line_structure(offers_api):
     )
     assert ok.status_code == 200, ok.text
     assert ok.json()["nearby_suggestions"] == []
+
+
+@pytest.mark.parametrize(
+    "row,expected_special",
+    [
+        # strict discount: special < regular -> True
+        (
+            {
+                "price_date": date(2025, 1, 2),
+                "regular_price": Decimal("3.00"),
+                "special_price": Decimal("2.40"),
+                "eff_price": Decimal("2.40"),
+            },
+            True,
+        ),
+        # equal -> False
+        (
+            {
+                "price_date": date(2025, 1, 2),
+                "regular_price": Decimal("2.40"),
+                "special_price": Decimal("2.40"),
+                "eff_price": Decimal("2.40"),
+            },
+            False,
+        ),
+        # special None -> False
+        (
+            {
+                "price_date": date(2025, 1, 2),
+                "regular_price": Decimal("2.40"),
+                "special_price": None,
+                "eff_price": Decimal("2.40"),
+            },
+            False,
+        ),
+        # special higher than regular -> False
+        (
+            {
+                "price_date": date(2025, 1, 2),
+                "regular_price": Decimal("2.00"),
+                "special_price": Decimal("2.40"),
+                "eff_price": Decimal("2.40"),
+            },
+            False,
+        ),
+        # Parent DECISION (issue 311): sparse rows without metadata ->
+        # price_date null, is_special false.
+        ({"eff_price": Decimal("2.40")}, False),
+    ],
+)
+def test_endpoint_query_chosen_price_date_and_is_special(monkeypatch, row, expected_special):
+    """crawler#311 (A1-BUCKETS#4): the chosen payload carries the winning
+    price row's observation date (ISO) and the strict discount flag
+    (special_price is not None and < regular_price). EAN lines, ranking and
+    nearby payloads are unchanged."""
+    town = {"id": 1, "slug": "fakestown", "name": "Fakestown", "lat": 45.0, "lon": 18.0}
+    stores = [
+        {
+            "store_id": 1,
+            "chain_code": "lidl",
+            "store_code": "S1",
+            "address": "Ulica 1",
+            "lat": 45.0,
+            "lon": 18.0,
+        }
+    ]
+    products = [{"id": 10, "ean": "111", "name": None}]
+    chain_products = [
+        {
+            "id": 100,
+            "product_id": 10,
+            "code": "c10",
+            "name": "MLIJEKO 2,4 L",
+            "unit": "L",
+            "quantity": "2,4",
+        }
+    ]
+    prices = {100: {1: row}}
+    matches = {"mlijeko": [(10, 0.9)]}
+    client = _make_client(
+        monkeypatch, town, stores, products, chain_products, prices, matches
+    )
+
+    r = client.post(
+        "/v2/basket/lines",
+        json={
+            "town": "fakestown",
+            "lines": [
+                {"query": "mlijeko", "amount": 2},
+                {"query": "kruh"},  # no price row anywhere -> missing
+                {"ean": "111", "qty": 1},  # EAN line: keys unchanged
+            ],
+        },
+    )
+    assert r.status_code == 200, r.text
+    body = r.json()
+
+    assert "Query-line prices include the observation date." in body["rule"]
+
+    line0 = body["stores"][0]["lines"][0]
+    assert line0["missing"] is False
+    chosen = line0["chosen"]
+    assert chosen["price"] == 2.4
+    assert line0["price"] == 4.8
+    expected_date = row.get("price_date")
+    assert chosen["price_date"] == (
+        expected_date.isoformat() if expected_date is not None else None
+    )
+    assert chosen["is_special"] is expected_special
+
+    # Offerless query: chosen null, missing true (unchanged behaviour).
+    line1 = body["stores"][0]["lines"][1]
+    assert line1["missing"] is True
+    assert line1["chosen"] is None
+
+    # EAN line chosen keys are exactly ean, name, pack, price, unit_price.
+    ean_line = body["stores"][0]["lines"][2]
+    assert set(ean_line["chosen"]) == {"ean", "name", "pack", "price", "unit_price"}
