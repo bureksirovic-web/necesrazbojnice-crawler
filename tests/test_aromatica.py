@@ -676,6 +676,26 @@ def test_registered_address_parses_only_the_published_shape(crawler):
     )
 
 
+def test_registered_address_strips_whitespace_only_street(crawler):
+    """A synthetic double-space token yields a whitespace-only street
+    before the `.strip()` guard (#509 nit 1); after the guard the street
+    is clean (empty) rather than `" "`. Not present in published data —
+    the guard only cleans, never invents. Mutation-tested: dropping the
+    `.strip()` turns this red (street would be `" "`)."""
+    # The double-space token the nit describes.
+    street, zipc, city = crawler._registered_address("webshop_  10000  Zagreb")
+    assert street == ""  # cleaned, not " "
+    assert street.strip() == street  # no stray whitespace
+    assert zipc == "10000"
+    assert city == "Zagreb"
+    # The real published token is unaffected by the guard.
+    assert crawler._registered_address("webshop_Samoborska cesta 145 10000 Zagreb") == (
+        "Samoborska cesta 145",
+        "10000",
+        "Zagreb",
+    )
+
+
 def _mock_robots(crawler, monkeypatch):
     """Mock the robots.txt fetch (it goes through the HTTP client
     directly, the Talan pattern) to allow everything."""
