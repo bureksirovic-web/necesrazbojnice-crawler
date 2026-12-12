@@ -84,6 +84,7 @@ from crawler.store.ljekarnesmz import LjekarnesmzCrawler
 from crawler.store.ljekarne_srce import LjekarneSrceCrawler
 from crawler.store.ljzz import LjzzCrawler
 from crawler.store.mandis import MandisPharmCrawler
+from crawler.store.kremic import KremicCrawler
 from crawler.store.marusic import MarusicCrawler
 from crawler.store.pevex import PevexCrawler
 from crawler.store.pharmad import PharmadCrawler
@@ -297,6 +298,13 @@ CRAWLERS = {
     # census branches (the DECISION ruling); the eight census records
     # collapse to seven distinct physical locations.
     BjelovarCrawler.CHAIN: BjelovarCrawler,
+    # Ljekarna Kremić price-list adapter
+    # (bureksirovic-web/necesrazbojnice-crawler#446), registered per the
+    # chain census of 2026-12-11 with the adapter file in the same change.
+    # One shared chain-wide price list applies to the three retail outlets
+    # (the DECISION ruling: Nin, Posedarje, Privlaka; the Zadar V.Novaka 6
+    # record is the chain's sjedište and gets no store row).
+    KremicCrawler.CHAIN: KremicCrawler,
 }
 
 
