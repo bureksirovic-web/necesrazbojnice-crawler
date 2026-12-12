@@ -267,10 +267,13 @@ def test_zero_unit_price_falls_back_to_retail_price():
     ids=["nan", "inf", "-inf", "negative"],
 )
 def test_nonfinite_or_negative_unit_price_falls_back_to_retail(unit_price):
-    """Refuter follow-up (cr#525): the docstring claims nonfinite values
-    are cleared too; NaN and +/-Inf must each fall back to the retail
-    price like zero does (Decimal("NaN") <= 0 raises InvalidOperation, so
-    the is_finite() check must come first)."""
+    """Refuter follow-up (cr#525): every nonpositive/nonfinite unit price
+    ends at the retail price. NaN reaches fix_product_data (Decimal("NaN")
+    survives quantize) and is cleared by the is_finite() guard — which must
+    come first, since Decimal("NaN") <= 0 raises InvalidOperation. +/-Inf
+    and negatives are covered too: inf/-inf fail base parse_price's
+    quantize (InvalidOperation -> None), negatives survive to the guard's
+    <= 0 branch. All four paths must land on Decimal("5.00")."""
     crawler = KremicCrawler()
     csv = (
         "sifra;naziv;vrsta;maloprodajna_cijena;cijena_za_jedinicu_mjere\r\n"
