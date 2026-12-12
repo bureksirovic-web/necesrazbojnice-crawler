@@ -5,8 +5,9 @@ Lane: impl-446-kremic · branch lane/impl-446-kremic · 2026-12-12
 ## Verdict
 
 DONE. New chain `kremic` (Ljekarna Kremić) implemented red-first, registered,
-measured live, all checks green. 40/40 proving tests pass; full suite
-3,754 passed, 450 skipped.
+measured live, all checks green. 50/50 proving tests pass; full suite
+4,041 passed, 473 skipped. CI green on head 5f009dda (build + gitleaks +
+pip-audit SUCCESS); PR #525 mergeable.
 
 ## What was built
 
@@ -78,7 +79,8 @@ measured live, all checks green. 40/40 proving tests pass; full suite
 - GREEN: `evidence/impl-446-kremic/pytest-green.txt` — proving command:
   `uv run --frozen python -B -m pytest -s -p no:cacheprovider
   --basetemp=/tmp/kremic-$$ -q tests/test_kremic.py tests/test_registry.py
-  tests/test_chain_categories.py` → 40 passed.
+  tests/test_chain_categories.py` → 50 passed (final state after all fix
+  rounds; the original red-first run is red-first.log).
 
 ## Luna FIX round 1 (2026-12-12)
 
