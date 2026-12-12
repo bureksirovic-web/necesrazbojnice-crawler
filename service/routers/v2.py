@@ -105,7 +105,9 @@ from service.listing_queries import (
     is_milk_query,
     listing_rules,
 )
+from service.enrichment_names import lookup_enrichment_name
 from service.product_info import canonical_ean, fetch_product_info
+from service.product_names import NameSource, canonical_name
 from service.search_relevance import (
     MILK_SWEETS,
     PARACETAMOL_PATTERN,
@@ -3426,6 +3428,48 @@ async def _build_products_response(
         if listing_filter is None
         or listing_filter.accepts(row["name"], row.get("category"))
     ]
+    # RC7-T3a (#297): ONE batched identity query for the canonical display
+    # name — every listing sharing each candidate EAN (normalized zero-padded
+    # aliases included), independent of the filtered offer scope above. A
+    # failed lookup degrades to the legacy names, never a 500.
+    canonical_names: dict[str, tuple[str, str | None]] = {}
+    candidate_eans = {
+        key for key in (global_ean_key(p["ean"]) for p in products) if key
+    }
+    if candidate_eans:
+        try:
+            identity_rows = await _v2db().fetch(
+                """
+                SELECT pr.ean, cp.name, cp.brand, c.code AS chain
+                FROM public.chain_products cp
+                JOIN public.products pr ON pr.id = cp.product_id
+                JOIN public.chains c ON c.id = cp.chain_id
+                WHERE ltrim(pr.ean, '0') = ANY($1::text[])
+                """,
+                sorted(candidate_eans),
+            )
+        except Exception:  # noqa: BLE001 - identity lookup degrades to legacy names
+            identity_rows = []
+        listings_by_ean: dict[str, list[NameSource]] = {}
+        for row in identity_rows:
+            key = global_ean_key(row.get("ean")) if row.get("ean") else None
+            if key in candidate_eans:
+                listings_by_ean.setdefault(key, []).append(
+                    NameSource(
+                        name=row.get("name"),
+                        brand=row.get("brand"),
+                        chain=row.get("chain"),
+                    )
+                )
+        for ean_key, ean_listings in listings_by_ean.items():
+            canonical = canonical_name(
+                ean_listings, enrichment=lookup_enrichment_name(ean_key)
+            )
+            if canonical.name:
+                canonical_names[ean_key] = (
+                    canonical.name,
+                    canonical.name_source or None,
+                )
     price_args = {"validate_store_chain": True} if search_offer_identity else {}
     latest = await _latest_prices(
         [cp["id"] for cp in cp_rows], date, store_ids, include_unavailable, **price_args
@@ -3498,6 +3542,7 @@ async def _build_products_response(
         locations=locations,
         search_offer_identity=search_offer_identity,
         search_store_id=search_store_id,
+        canonical_names=canonical_names,
     )
 
 
@@ -3515,6 +3560,7 @@ def _assemble_products(
     locations: dict[int, dict[str, Any]] | None = None,
     search_offer_identity: bool = False,
     search_store_id: int | None = None,
+    canonical_names: dict[str, tuple[str, str | None]] | None = None,
 ) -> list[dict[str, Any]]:
     listings_by_product: dict[int, list[dict[str, Any]]] = {}
     for cp in cp_rows:
@@ -3590,6 +3636,17 @@ def _assemble_products(
             raw_name, chains_rows
         )
         payload.update(name=display_name, display_name=display_name, raw_name=raw_name)
+        # RC7-T3a (#297): the canonical display slot comes from the
+        # UNFILTERED EAN listing set; a stored display_name still wins and
+        # name/raw_name never change (they stay byte-identical to the
+        # published retailer string, #889/#295).
+        name_source = None
+        if canonical_names is not None and not stored_display_name:
+            ean_key = global_ean_key(product["ean"])
+            entry = canonical_names.get(ean_key) if ean_key else None
+            if entry is not None:
+                payload["display_name"], name_source = entry
+        payload["name_source"] = name_source
         # Keep the legacy product-level quantity and unit on the same
         # retail offer. Consumers can use each chain's record directly.
         canonical_rows = [row for row in chains_rows if row["canonical_pack"]]
