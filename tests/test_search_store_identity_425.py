@@ -15,15 +15,32 @@ from service.db.ro import ReadOnlyDatabase
 from service.routers import v2
 
 DATE = dt.date(2026, 12, 10)
+ELE_DATE = dt.date(2026, 12, 11)
 STORES = {
     11: {"store_code": "CHEAP", "chain_code": "speed169", "town_name": "Đakovo"},
     12: {"store_code": "DEAR", "chain_code": "speed169", "town_name": "Đakovo"},
     13: {"store_code": "EMPTY", "chain_code": "speed169", "town_name": "Đakovo"},
     14: {"store_code": "ZAGREB", "chain_code": "speed169", "town_name": "Zagreb"},
     15: {"store_code": "OTHER", "chain_code": "other", "town_name": "Đakovo"},
+    # #544: Zagreb-only bigbang store — the national-fallback source. Excluded
+    # from the fake's town locations (a Đakovo scope never sees it locally).
+    16: {"store_code": "BBZG", "chain_code": "bigbang", "town_name": "Zagreb"},
 }
+CHAIN_IDS = {"speed169": 1, "other": 2, "bigbang": 3}
+ALL_CHAIN_CODES = ("speed169", "other", "bigbang")
 EAN = "169000000001"
 SECOND_EAN = "169000000002"
+THIRD_EAN = "169000000003"
+# (product_id, ean, name, listing_id, chain_id)
+MILK_PRODUCTS = [
+    (1, EAN, "Mlijeko 1 L", 101, CHAIN_IDS["speed169"]),
+    (2, SECOND_EAN, "Mlijeko 2 L", 102, CHAIN_IDS["speed169"]),
+]
+ELECTRONICS_PRODUCTS = [
+    (1, EAN, "Apple iPhone 15", 101, CHAIN_IDS["bigbang"]),
+    (2, SECOND_EAN, "Maskica za iPhone 15", 102, CHAIN_IDS["bigbang"]),
+    (3, THIRD_EAN, "Samsung Galaxy S24", 103, CHAIN_IDS["bigbang"]),
+]
 
 
 class SearchDB:
@@ -40,16 +57,65 @@ class SearchDB:
         self.price_batches = 0
         self.missing_store_details = set()
         self.missing_detail_towns = set()
+        # #544: opt-in electronics dataset. Off by default so the milk
+        # fixtures stay byte-identical; tests enable it and replace self.rows.
+        self.electronics = False
+        self.electronics_products = list(ELECTRONICS_PRODUCTS)
         self.locations = {
             sid: {"store_id": sid, "nearby": False, **STORES[sid]}
             for sid in (11, 12, 13, 15)
         }
 
+    def dataset(self):
+        return self.electronics_products if self.electronics else MILK_PRODUCTS
+
     async def fetch(self, sql, *args, **kwargs):
+        if "SELECT id, code FROM public.chains" in sql:
+            return [{"id": CHAIN_IDS[code], "code": code} for code in ALL_CHAIN_CODES]
+        if "SELECT code FROM public.chains" in sql:
+            return [{"code": code} for code in ALL_CHAIN_CODES]
         if "SELECT id FROM public.chains" in sql:
-            return [{"id": 1 if code == "speed169" else 2} for code in args[0]]
+            return [{"id": CHAIN_IDS[code]} for code in args[0]]
+        if "SELECT DISTINCT cp.chain_id" in sql:
+            product_ids, national = args
+            seen = [
+                chain
+                for _pid, _ean, _name, _listing, chain in self.dataset()
+                if _pid in product_ids and chain in national
+            ]
+            return [{"chain_id": chain} for chain in dict.fromkeys(seen)]
         if "AS score" in sql:
-            return [{"product_id": pid, "score": 1.0, "tier": 3} for pid in (1, 2)]
+            query, chain_ids = args[0], args[1]
+            scoped = "search_stores AS MATERIALIZED" in sql
+            # Scoped calls pass the probe's store IDs as the first int list
+            # after the fixed (q, chain_ids, limit) prefix — pattern args and
+            # the exclude list may sit between. The national pass uses the
+            # national store list, not the town locations.
+            scope_stores = None
+            if scoped:
+                for arg in args[3:]:
+                    if isinstance(arg, list) and arg and isinstance(arg[0], int):
+                        scope_stores = set(arg)
+                        break
+            words = [word for word in query.lower().split() if word]
+            results = []
+            for pid, _ean, name, listing, chain in self.dataset():
+                if chain_ids and chain not in chain_ids:
+                    continue
+                folded = name.lower()
+                if not all(word in folded for word in words):
+                    continue
+                if (
+                    scoped
+                    and scope_stores is not None
+                    and not any(
+                        row_listing == listing and row_store in scope_stores
+                        for row_listing, row_store, _day, _price, _avail in self.rows
+                    )
+                ):
+                    continue
+                results.append({"product_id": pid, "score": 1.0, "tier": 3})
+            return results
         if "FROM public.products WHERE" in sql:
             return [
                 {
@@ -60,10 +126,7 @@ class SearchDB:
                     "quantity": None,
                     "unit": None,
                 }
-                for pid, ean, name in [
-                    (1, EAN, "Mlijeko 1 L"),
-                    (2, SECOND_EAN, "Mlijeko 2 L"),
-                ]
+                for pid, ean, name, _listing, _chain in self.dataset()
                 if pid in args[0]
             ]
         if "WHERE product_id = ANY" in sql:
@@ -71,7 +134,7 @@ class SearchDB:
                 {
                     "id": 100 + pid,
                     "product_id": pid,
-                    "chain_id": 1,
+                    "chain_id": chain,
                     "code": str(pid),
                     "name": name,
                     "brand": None,
@@ -79,13 +142,19 @@ class SearchDB:
                     "quantity": None,
                     "unit": None,
                 }
-                for pid, name in [(1, "Mlijeko 1 L"), (2, "Mlijeko 2 L")]
-                if pid in args[0] and (args[1] is None or 1 in args[1])
+                for pid, _ean, name, _listing, chain in self.dataset()
+                if pid in args[0] and (args[1] is None or chain in args[1])
             ]
         if "FROM cjena.current_store_prices" in sql:
             self.price_batches += 1
             listings, date, stores, include_unavailable = args
             validate_store_chain = "s.chain_id = listing.chain_id" in sql
+            # #544: listing-to-store chain equality (the guide's replacement
+            # for the hardcoded speed169 check) — a price row only validates
+            # when the store's chain matches the listing's chain.
+            chain_by_listing = {
+                listing: chain for _pid, _e, _n, listing, chain in self.dataset()
+            }
             latest: dict[tuple[int, int], dict[str, Any]] = {}
             for listing, store, day, price, available in self.rows:
                 if (
@@ -94,7 +163,9 @@ class SearchDB:
                     or (stores is not None and store not in stores)
                 ):
                     continue
-                if validate_store_chain and STORES[store]["chain_code"] != "speed169":
+                if validate_store_chain and STORES[store][
+                    "chain_code"
+                ] != self._chain_code(chain_by_listing.get(listing)):
                     continue
                 key = (listing, store)
                 if key not in latest or latest[key]["price_date"] < day:
@@ -111,6 +182,12 @@ class SearchDB:
                 for row in latest.values()
                 if include_unavailable or row["available"]
             ]
+        if "SELECT s.id AS store_id FROM public.stores" in sql:
+            return [
+                {"store_id": sid}
+                for sid in STORES
+                if CHAIN_IDS[STORES[sid]["chain_code"]] in args[0]
+            ]
         if "FROM public.stores s" in sql:
             self.identity_batches.append(tuple(args[0]))
             if len(self.identity_batches) == self.fail_identity_batch:
@@ -119,7 +196,7 @@ class SearchDB:
                 {
                     "store_id": sid,
                     "store_name": f"Branch {sid}",
-                    "chain_id": 1 if STORES[sid]["chain_code"] == "speed169" else 2,
+                    "chain_id": CHAIN_IDS[STORES[sid]["chain_code"]],
                     **(
                         STORES[sid] | {"town_name": None}
                         if sid in self.missing_detail_towns
@@ -131,6 +208,14 @@ class SearchDB:
             ]
         raise AssertionError(sql)
 
+    @staticmethod
+    def _chain_code(chain_id):
+        return (
+            next(code for code, cid in CHAIN_IDS.items() if cid == chain_id)
+            if chain_id is not None
+            else None
+        )
+
 
 @pytest.fixture
 def search(monkeypatch):
@@ -140,7 +225,7 @@ def search(monkeypatch):
         return v2._TownOfferScope({"town_has_mapping": False}, db.locations, chains)
 
     async def chain_codes():
-        return {1: "speed169", 2: "other"}
+        return {1: "speed169", 2: "other", 3: "bigbang"}
 
     async def lemma_lookup(_db):
         return {}
@@ -406,6 +491,68 @@ def test_town_scope_supplies_town_when_store_metadata_has_no_town(search):
         "Đakovo",
         "chain",
     )
+
+
+def test_electronics_national_device_before_case(search):
+    """#544: Đakovo + category=elektronika falls back to the Zagreb-only
+    bigbang store nationally — the device ranks above the case for the bare
+    model query, quoted from the national source branch."""
+    client, db = search
+    db.electronics = True
+    db.rows = [
+        (101, 16, ELE_DATE, "699.00", True),
+        (102, 16, ELE_DATE, "9.99", True),
+        (103, 16, ELE_DATE, "599.00", True),
+    ]
+    for q, expected_eans, expected_price in [
+        ("iphone 15", [EAN, SECOND_EAN], 699.0),
+        ("iphone", [EAN, SECOND_EAN], 699.0),
+        ("samsung galaxy", [THIRD_EAN], 599.0),
+    ]:
+        response = _search(
+            client,
+            q=q,
+            town="djakovo",
+            category="elektronika",
+            include_store_identity=True,
+            date=ELE_DATE.isoformat(),
+        )
+        assert response.status_code == 200, response.text
+        body = response.json()
+        products = body["products"]
+        assert [p["ean"] for p in products] == expected_eans, (q, body)
+        first = products[0]["chains"][0]
+        assert first["chain"] == "bigbang"
+        assert first["min_price"] == expected_price
+        # National fallback attribution: the Zagreb source branch, quoted as
+        # a chain aggregate (the existing price_scope enum) — distinguished
+        # from an ordinary chain fallback by the out-of-town store town.
+        assert _quote(first) == (
+            expected_price,
+            16,
+            "bigbang:BBZG",
+            "Branch 16",
+            "Zagreb",
+            "chain",
+        )
+        assert first["offer_scope"] == "nearby"
+        assert first["town_name"] == "Zagreb"
+        assert products[0]["has_town_offer"] is False
+        # #544 S2: the national-fallback flag mirrors has_town_offer —
+        # present on town-scoped rows, true for national-pass rows.
+        assert products[0]["national_fallback"] is True
+        assert all(p["national_fallback"] is True for p in products)
+    limited = _search(
+        client,
+        q="iphone 15",
+        town="djakovo",
+        category="elektronika",
+        include_store_identity=True,
+        date=ELE_DATE.isoformat(),
+        limit=1,
+    )
+    assert limited.status_code == 200, limited.text
+    assert [p["ean"] for p in limited.json()["products"]] == [EAN]
 
 
 def test_search_on_isolated_ci_postgres(monkeypatch):

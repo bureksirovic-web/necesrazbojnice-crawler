@@ -1,0 +1,185 @@
+.FFFFFF.                                                                 [100%]
+=================================== FAILURES ===================================
+_________________ test_electronics_national_device_before_case _________________
+
+search = (<starlette.testclient.TestClient object at 0x7f4d88c50cd0>, <test_search_store_identity_425.SearchDB object at 0x7f4d88eb3b10>)
+
+    def test_electronics_national_device_before_case(search):
+        """#544: Đakovo + category=elektronika falls back to the Zagreb-only
+        bigbang store nationally — the device ranks above the case for the bare
+        model query, quoted from the national source branch."""
+        client, db = search
+        db.electronics = True
+        db.rows = [
+            (101, 16, ELE_DATE, "699.00", True),
+            (102, 16, ELE_DATE, "9.99", True),
+            (103, 16, ELE_DATE, "599.00", True),
+        ]
+        for q, expected_eans, expected_price in [
+            ("iphone 15", [EAN, SECOND_EAN], 699.0),
+            ("iphone", [EAN, SECOND_EAN], 699.0),
+            ("samsung galaxy", [THIRD_EAN], 599.0),
+        ]:
+            response = _search(
+                client,
+                q=q,
+                town="djakovo",
+                category="elektronika",
+                include_store_identity=True,
+                date=ELE_DATE.isoformat(),
+            )
+            assert response.status_code == 200, response.text
+            body = response.json()
+            products = body["products"]
+>           assert [p["ean"] for p in products] == expected_eans, (q, body)
+E           AssertionError: ('iphone 15', {'query': 'iphone 15', 'town': 'djakovo', 'date': '2026-12-11', 'products': [], ...})
+E           assert [] == ['16900000000...169000000002']
+E             
+E             Right contains 2 more items, first extra item: '169000000001'
+E             Use -v to get more diff
+
+tests/test_search_store_identity_425.py:514: AssertionError
+____________ test_local_eligible_offer_suppresses_national_fallback ____________
+
+search = (<starlette.testclient.TestClient object at 0x7f4d88331090>, <tests.test_search_store_identity_425.SearchDB object at 0x7f4d88ffbb60>)
+
+    def test_local_eligible_offer_suppresses_national_fallback(search):
+        client, db = search
+        db.locations[17] = {"store_id": 17, "nearby": False, **STORES[17]}
+        _electronics(
+            db,
+            [
+                (101, 17, ELE_DATE, "649.00", True),
+                (102, 16, ELE_DATE, "9.99", True),
+                (103, 16, ELE_DATE, "599.00", True),
+            ],
+        )
+        response = _search(client, q="iphone 15", category="elektronika")
+        assert response.status_code == 200, response.text
+        products = response.json()["products"]
+        # The bigbang iPhone is priced locally in Đakovo (store 17): the national
+        # Zagreb iPhone offer must NOT surface over the local one. The case is
+        # national-only and still appears (demoted below the device).
+>       assert [p["ean"] for p in products] == [EAN, SECOND_EAN]
+E       AssertionError: assert ['169000000001'] == ['16900000000...169000000002']
+E         
+E         Right contains one more item: '169000000002'
+E         Use -v to get more diff
+
+tests/test_electronics_national.py:93: AssertionError
+_______________ test_explicit_accessory_query_keeps_accessories ________________
+
+search = (<starlette.testclient.TestClient object at 0x7f4d8838eea0>, <tests.test_search_store_identity_425.SearchDB object at 0x7f4d88331810>)
+
+    def test_explicit_accessory_query_keeps_accessories(search):
+        client, db = search
+        _electronics(
+            db,
+            [
+                (101, 16, ELE_DATE, "699.00", True),
+                (102, 16, ELE_DATE, "9.99", True),
+            ],
+        )
+        response = _search(
+            client, q="maskica za iphone", category="elektronika"
+        )
+        assert response.status_code == 200, response.text
+        products = response.json()["products"]
+        # "maskica" is the searched head: the case is the product, not an
+        # accessory to demote.
+>       assert [p["ean"] for p in products] == [SECOND_EAN]
+E       AssertionError: assert [] == ['169000000002']
+E         
+E         Right contains one more item: '169000000002'
+E         Use -v to get more diff
+
+tests/test_electronics_national.py:118: AssertionError
+_________________________ test_unknown_category_is_422 _________________________
+
+search = (<starlette.testclient.TestClient object at 0x7f4d88226060>, <tests.test_search_store_identity_425.SearchDB object at 0x7f4d88204190>)
+
+    def test_unknown_category_is_422(search):
+        client, db = search
+        _electronics(db, [(101, 16, ELE_DATE, "699.00", True)])
+        response = _search(client, q="iphone", category="nepostojeca_kategorija")
+>       assert response.status_code == 422
+E       assert 200 == 422
+E        +  where 200 = <Response [200 OK]>.status_code
+
+tests/test_electronics_national.py:126: AssertionError
+___________________ test_category_intersects_explicit_chains ___________________
+
+search = (<starlette.testclient.TestClient object at 0x7f4d88cfe8d0>, <tests.test_search_store_identity_425.SearchDB object at 0x7f4d88226650>)
+
+    def test_category_intersects_explicit_chains(search):
+        client, db = search
+        _electronics(
+            db,
+            [
+                (101, 16, ELE_DATE, "699.00", True),
+                (102, 16, ELE_DATE, "9.99", True),
+            ],
+        )
+        # chains=other + category=elektronika share no chain: no candidates at
+        # all, locally or nationally — an honest empty 200.
+        response = _search(client, q="iphone", category="elektronika", chains="other")
+        assert response.status_code == 200, response.text
+        assert response.json()["products"] == []
+        # chains=bigbang,speed169 + category=elektronika keeps only bigbang.
+        both = _search(client, q="iphone", category="elektronika", chains="bigbang,speed169")
+        assert both.status_code == 200, both.text
+        eans = [p["ean"] for p in both.json()["products"]]
+>       assert eans == [EAN, SECOND_EAN]
+E       AssertionError: assert [] == ['16900000000...169000000002']
+E         
+E         Right contains 2 more items, first extra item: '169000000001'
+E         Use -v to get more diff
+
+tests/test_electronics_national.py:147: AssertionError
+_____________ test_duplicate_ean_merges_local_and_national_offers ______________
+
+search = (<starlette.testclient.TestClient object at 0x7f4d88dcae00>, <tests.test_search_store_identity_425.SearchDB object at 0x7f4d8838d220>)
+
+    def test_duplicate_ean_merges_local_and_national_offers(search):
+        client, db = search
+        _electronics(
+            db,
+            [
+                (104, 11, ELE_DATE, "649.00", True),
+                (101, 16, ELE_DATE, "699.00", True),
+                (102, 16, ELE_DATE, "9.99", True),
+            ],
+            extra_products=[(4, EAN, "Apple iPhone 15", 104, CHAIN_IDS["speed169"])],
+        )
+        # No category: every chain is a candidate; the speed169 Đakovo listing is
+        # the local offer, bigbang fills nationally under the SAME EAN.
+        response = _search(client, q="iphone 15")
+        assert response.status_code == 200, response.text
+        products = response.json()["products"]
+        eans = [p["ean"] for p in products]
+        assert eans.count(EAN) == 1  # no duplicate EANs
+        device = next(p for p in products if p["ean"] == EAN)
+        assert products.index(device) == 0  # device before the case
+        chain_codes = {chain["chain"]: chain for chain in device["chains"]}
+>       assert set(chain_codes) == {"speed169", "bigbang"}
+E       AssertionError: assert {'speed169'} == {'bigbang', 'speed169'}
+E         
+E         Extra items in the right set:
+E         'bigbang'
+E         Use -v to get more diff
+
+tests/test_electronics_national.py:173: AssertionError
+=============================== warnings summary ===============================
+.venv/lib/python3.13/site-packages/fastapi/testclient.py:1
+  /home/tomi/worktrees/necesrazbojnice-crawler/impl-1691-national/.venv/lib/python3.13/site-packages/fastapi/testclient.py:1: StarletteDeprecationWarning: Using `httpx` with `starlette.testclient` is deprecated; install `httpx2` instead.
+    from starlette.testclient import TestClient as TestClient  # noqa
+
+-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html
+=========================== short test summary info ============================
+FAILED tests/test_search_store_identity_425.py::test_electronics_national_device_before_case
+FAILED tests/test_electronics_national.py::test_local_eligible_offer_suppresses_national_fallback
+FAILED tests/test_electronics_national.py::test_explicit_accessory_query_keeps_accessories
+FAILED tests/test_electronics_national.py::test_unknown_category_is_422 - ass...
+FAILED tests/test_electronics_national.py::test_category_intersects_explicit_chains
+FAILED tests/test_electronics_national.py::test_duplicate_ean_merges_local_and_national_offers
+6 failed, 2 passed, 12 deselected, 1 warning in 1.03s
