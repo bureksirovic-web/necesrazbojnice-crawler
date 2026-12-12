@@ -532,7 +532,11 @@ class AromaticaCrawler(BaseCrawler):
                 "registered address; the location stays empty"
             )
             return "", "", ""
-        return m.group("street"), m.group("zip"), m.group("city")
+        # street.strip() hardens the parser (#509 nit 1): a synthetic
+        # double-space token (`webshop_  10000  Zagreb`) would otherwise
+        # yield a whitespace-only street. Not present in published data;
+        # the guard only ever cleans the street, never invents one.
+        return m.group("street").strip(), m.group("zip"), m.group("city")
 
     def _is_chain_url(self, url: str) -> bool:
         """True when the URL is HTTPS on the chain's own exact host, with
