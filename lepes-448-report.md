@@ -32,8 +32,11 @@ base main @ 5127d8f. No `git worktree add`; no other worktrees touched.
   - **Incomplete chain** (cakovec pattern): index failure, missing
     branch file, or malformed branch file → `self.blocked = True` +
     `CrawlerBlocked`.
-  - **Stores**: one per branch file found, keyed by the file's branch
-    identifier; addresses/coordinates deferred to `enrichment/stores.csv`
+  - **Stores**: one per physical location found, keyed by
+    `<branch-id>-<location token>` (the branch id plus the location token,
+    so two locations sharing one branch id stay distinct — PR #467 review
+    S2-1, see `evidence/lepes-448/fix-report.md`); addresses/coordinates
+    deferred to `enrichment/stores.csv`
     via `get_mapped_store` (append deferred, see below); `lat`/`lon` stay
     None — census coordinates are blank and town centroids are never
     fabricated (issue #93). Per-price provenance (#581): `source_file`,

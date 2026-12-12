@@ -33,7 +33,7 @@ from pathlib import Path
 import httpx
 import pytest
 
-from crawler.store.base import CrawlerBlocked
+from crawler.store.base import BaseCrawler, CrawlerBlocked
 from crawler.store.kremic import KremicCrawler
 
 FIXTURE = Path(__file__).resolve().parent / "fixtures" / "kremic" / "cjenik-prefix.csv"
@@ -244,6 +244,35 @@ def test_missing_or_invalid_retail_price_rejected():
     content = (header + "\r\n" + no_retail + "\r\n" + zero + "\r\n").encode("utf-8")
     products = crawler.parse_price_list(content)
     assert products == []
+
+
+@pytest.mark.parametrize("bad_price", ["nan5", "inf5", "-inf5", "NaN123"])
+def test_nonfinite_retail_price_skips_only_bad_row(bad_price):
+    """cr#532: a malformed retail price that parses to a NON-FINITE Decimal
+    ('nan5' -> Decimal('NaN5')) must be skipped like any other invalid price.
+    Before the fix, quantize accepted it silently and the later `price <= 0`
+    comparison in keep_row raised InvalidOperation, dropping the WHOLE file
+    instead of only the bad row."""
+    crawler = KremicCrawler()
+    csv = (
+        "sifra;naziv;vrsta;maloprodajna_cijena;cijena_za_jedinicu_mjere\r\n"
+        f"X;Item;proizvod;{bad_price};5.00\r\n"
+        "Y;Good;proizvod;4.50;9.00\r\n"
+    ).encode("utf-8")
+    products = crawler.parse_price_list(csv)
+    assert [p.product_id for p in products] == ["Y"]
+    assert products[0].price == Decimal("4.50")
+    assert products[0].unit_price == Decimal("9.00")
+
+
+@pytest.mark.parametrize("bad_price", ["nan5", "inf5", "-inf5", "NaN123"])
+def test_parse_price_rejects_nonfinite_payload(bad_price):
+    """cr#532: parse_price must treat a non-finite quantized result as
+    invalid: required=False returns None, the default required call raises
+    ValueError with the standard message."""
+    assert BaseCrawler.parse_price(bad_price, required=False) is None
+    with pytest.raises(ValueError, match=f"Invalid price format: {bad_price}"):
+        BaseCrawler.parse_price(bad_price)
 
 
 def test_zero_unit_price_falls_back_to_retail_price():
