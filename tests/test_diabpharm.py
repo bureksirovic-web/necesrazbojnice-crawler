@@ -384,6 +384,98 @@ def test_robots_wildcard_group_applies_when_no_specific_match(monkeypatch):
         list(crawler.iter_stores(date(2026, 12, 12)))
 
 
+def test_robots_forward_substring_entry_matches(monkeypatch):
+    """Group matching is bidirectional (#510 nit 1). Forward direction: a
+    group whose user-agent entry is a SUBSTRING of our USER_AGENT (e.g.
+    the product token "cjena-hr-crawler", a common robots.txt form) must
+    still match and apply its rules. Pinning this guards against a future
+    refactor that drops the `entry in agent` direction."""
+    crawler, calls = _csv_crawler(
+        monkeypatch,
+        robots_text=(
+            "User-agent: cjena-hr-crawler\nDisallow: /*sidrena_cijena_file=*\n"
+        ),
+    )
+    # "cjena-hr-crawler" is a substring of our USER_AGENT, so the group
+    # matches; its Disallow blocks the CSV fetch before it is requested.
+    with pytest.raises(CrawlerBlocked):
+        list(crawler.iter_stores(date(2026, 12, 12)))
+    assert DiabpharmCrawler.CSV_URL not in calls
+
+
+def test_robots_reverse_substring_entry_matches(monkeypatch):
+    """Group matching is bidirectional (#510 nit 1). Reverse direction: a
+    group whose user-agent entry CONTAINS our USER_AGENT as a single
+    longer token must still match and apply its rules. Pinning this
+    guards against a future refactor that drops the `agent in entry`
+    direction. The entry is ONE token (`x{ua}y`, Luna FIX on PR #540):
+    a space-separated entry like "{ua} friendly" could, after a refactor
+    that splits entries on whitespace, match via the FORWARD direction
+    (its first fragment equals the UA exactly) and pass without ever
+    exercising the reverse direction."""
+    # The entry is a single token containing our full USER_AGENT as a
+    # substring (reverse direction: `agent in entry`), so the group
+    # must still match; no whitespace fragment can match on its own.
+    ua = DiabpharmCrawler.USER_AGENT
+    crawler, calls = _csv_crawler(
+        monkeypatch,
+        robots_text=(f"User-agent: x{ua}y\nDisallow: /*sidrena_cijena_file=*\n"),
+    )
+    # Our USER_AGENT is a substring of the entry, so OUR group selection
+    # must pick this group and put its Disallow on the raw floor. Assert
+    # the raw-floor state directly (not just the blocked outcome) so the
+    # test isolates our matching from Python's robotparser, which also
+    # matches this case leniently.
+    with pytest.raises(CrawlerBlocked):
+        list(crawler.iter_stores(date(2026, 12, 12)))
+    assert "/*sidrena_cijena_file=*" in crawler._raw_disallows
+    assert DiabpharmCrawler.CSV_URL not in calls
+
+
+def test_robots_duplicate_rules_are_deduplicated(monkeypatch):
+    """Duplicate rules within the selected groups are deduplicated (#510
+    nit 3): applying the identical pattern twice was idempotent but noisy.
+    First occurrence wins and order is kept. A rule that does not match the
+    CSV path keeps the crawl unblocked so the dedup state can be asserted
+    without the crawl being interrupted."""
+    crawler, _ = _csv_crawler(
+        monkeypatch,
+        robots_text=(
+            "User-agent: CJENA-HR-CRAWLER\n"
+            "Disallow: /nonexistent\n"
+            "Disallow: /nonexistent\n"
+        ),
+    )
+    stores = list(crawler.iter_stores(date(2026, 12, 12)))
+    assert len(stores) == 2
+    # The duplicated Disallow appears exactly once after dedup.
+    assert crawler._raw_disallows == ["/nonexistent"]
+
+
+def test_robots_equal_specificity_tie_keeps_disallow(monkeypatch):
+    """Equal-specificity tie keeps the DISALLOW (#510 nit 2). RFC 9309 says
+    allow-on-tie, but this adapter is deliberately conservative (blocks
+    more): when an Allow and a Disallow match the path with equal pattern
+    length, the Disallow wins. Measured against the live robots file there
+    are 0 real tie cases (the only group has no Allow lines), so this pins
+    the current conservative behavior rather than changing it. Python's
+    robotparser allows on tie, so the raw floor is the deciding factor and
+    this test is biting for the floor's `>=` tie-break."""
+    crawler, calls = _csv_crawler(
+        monkeypatch,
+        robots_text=(
+            "User-agent: CJENA-HR-CRAWLER\n"
+            "Allow: /?sidrena_cijena_file=csv\n"
+            "Disallow: /?sidrena_cijena_file=csv\n"
+        ),
+    )
+    # Equal-length Allow and Disallow for the CSV path: the conservative
+    # raw floor keeps the Disallow, so the CSV fetch is blocked.
+    with pytest.raises(CrawlerBlocked):
+        list(crawler.iter_stores(date(2026, 12, 12)))
+    assert DiabpharmCrawler.CSV_URL not in calls
+
+
 def test_robots_fetch_failure_is_retryable(monkeypatch):
     """A transient robots.txt failure must not be cached: the next crawl
     retries it, and a Disallow that appears later blocks (guide section 2)."""
