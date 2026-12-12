@@ -25,6 +25,53 @@ _COMPOSITES = (
     r"cips\w*|tjest\w*|tj|keks\w*|bruschett\w*|dod(?:atak|\.\s*jel\w*))\b"
 )
 
+# ---------------------------------------------------------------------------
+# Issue #1689 (owner test, Đakovo): a bare produce noun in a basket line is
+# the FRESH product — weight-sold unless the store sells it per piece. The
+# processed forms (pasirana, umak, koncentrat, sok, mljevena, začin, s
+# aromom, sušen/a, ajvar, konzerva, smrznut/a) only qualify when the line
+# itself names them (then the query is multi-word and falls through to the
+# generic anchor path). Loose rfz/rfs frozen listings are NOT excluded —
+# they are the same fresh produce, bagged.
+# ---------------------------------------------------------------------------
+_PRODUCE_PROCESSED_STEMS = (
+    "pasiran",
+    "umak",
+    "koncentrat",
+    "sok",
+    "mlj",  # mljevena / mljevena / "mlj." spice abbreviations
+    "zacin",
+    "arom",  # aroma / s aromom dima
+    "susen",  # sušen / sušena / sušene
+    "ajvar",
+    "konzerv",
+    "smrznut",
+)
+_PRODUCE_EXCLUDED_NAME = r"\b(?:" + "|".join(f"{s}\\w*" for s in _PRODUCE_PROCESSED_STEMS) + r")\b"
+# Folded (diacritic-free) query term -> word-boundaried name stem. Inflected
+# Croatian forms of the listing name are covered by the \w* tail: "TIKVICE"
+# must match a "Tikvica" listing and vice versa.
+_PRODUCE_STEMS = {
+    "rajcica": r"rajcic\w*",
+    "paprika": r"paprik\w*",
+    "tikvice": r"tikvic\w*",
+    "krastavci": r"krastav\w*",
+    "krastavac": r"krastav\w*",
+    "luk": r"luk\w*",
+    "krumpir": r"krumpir\w*",
+    "mrkva": r"mrkv\w*",
+    "banane": r"banan\w*",
+    "banana": r"banan\w*",
+    "jabuke": r"jabuk\w*",
+    "jabuka": r"jabuk\w*",
+    "kupus": r"kupus\w*",
+    "salata": r"salat\w*",
+    "limun": r"limun\w*",
+}
+#: Folded basket-line terms that are bare produce nouns (used by
+#: service.basket_lines for unit inference).
+PRODUCE_TERMS = frozenset(_PRODUCE_STEMS)
+
 
 def fold_name(text: str) -> str:
     decomposed = unicodedata.normalize("NFD", text.lower())
@@ -146,6 +193,20 @@ def listing_rules(query: str, *, basket: bool = False) -> ListingRules:
                 rf"{_ALL_PLANTS}|napit(?:ak|ka|ci)|vegansk\w*|{_NON_FOOD_NAME}"
             ),
             excluded_category=_NON_FOOD_CATEGORY,
+        )
+    if basket and (stem := _PRODUCE_STEMS.get(term)):
+        # Bare produce noun: fresh merchandise only (#1689 rule 1). The
+        # processed forms qualify only when the LINE names them, and a
+        # multi-word line ("rajčica pasirana") never reaches here — its
+        # folded term has spaces and misses this dict. Loose rfz/rfs bags
+        # are the same fresh produce and stay eligible. No anchor: the
+        # basket route infers volume from it and produce must not carry one.
+        head = _word_pattern(stem)
+        return ListingRules(
+            required_name=head,
+            excluded_name=_PRODUCE_EXCLUDED_NAME,
+            excluded_category=f"{_NON_FOOD_CATEGORY}|{_COMPOSITES}",
+            prefer_head=True,
         )
     if basket and (ingredient := _INGREDIENTS.get(term)):
         head = _word_pattern(ingredient)

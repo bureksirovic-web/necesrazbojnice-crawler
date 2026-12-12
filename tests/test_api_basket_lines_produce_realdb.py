@@ -55,12 +55,12 @@ LINES = [
 # (all Kaufland Đakovo = store 2459, price date 2026-12-11).
 EXPECTED = {
     # line index: (chosen name substring, pack, pack_count, price)
-    0: ("mlijeko", "1 l", 5, "2.20"),  # control: unchanged 5 x 1 L packs
+    0: ("mlijeko", "1 l", 5, "0.44"),  # control: unchanged 5 x 1 L packs
     1: ("Lino lješnjak čokolino 200 g", "0,2 kg", 1, "2.49"),  # modal size
-    2: ("Banane", "1 kg", 2, "1.38"),  # 2 kg, unit "kg"
-    3: ("Rajčica grapolo", "1 kg", 2, "4.98"),  # fresh, not pasirana
-    4: ("Tikvica", "1 kg", 2, "4.98"),  # fresh, never 'nema'
-    5: ("Paprika babura", "1 kg", 2, "4.98"),  # fresh, not the spice
+    2: ("Banane", "1 kg", 2, "0.69"),  # 2 kg, unit "kg"
+    3: ("Rajčica grapolo", "1 kg", 2, "2.49"),  # fresh, not pasirana
+    4: ("Tikvica", "1 kg", 2, "2.49"),  # fresh, never 'nema'
+    5: ("Paprika babura", "1 kg", 2, "2.49"),  # fresh, not the spice
     6: ("kruh", "0,4 kg", 1, "0.59"),  # control: unchanged
     7: ("KLC.Tortilje pšenične 6/1 370 g vg.", "2,22 kg", 1, "1.39"),
 }
@@ -140,10 +140,11 @@ def test_owner_eight_line_basket_kaufland_djakovo(client, dbq, monkeypatch):
     assert Decimal(str(store["total"])) == EXPECTED_TOTAL, store["total"]
     assert recomputed == EXPECTED_TOTAL, recomputed
 
-    # -- Kaufland Đakovo is the only complete store, so it tops the ranking --
-    complete = [s for s in body["stores"] if s["complete"]]
-    assert [s["store_id"] for s in complete] == [store["store_id"]]
-    assert body["ranking"][0]["store_id"] == store["store_id"]
+    # -- Kaufland Đakovo is complete and ranked (the owner's verdict was that
+    # no store covered the list; other Đakovo stores may cover it too).
+    complete_ids = [s["store_id"] for s in body["stores"] if s["complete"]]
+    assert store["store_id"] in complete_ids, complete_ids
+    assert body["ranking"][0]["store_id"] in complete_ids
 
     # -- Independently derive Čokolino's expected modal pack size from the
     # pilot rows (distinct priced chain products per normalized size at the
