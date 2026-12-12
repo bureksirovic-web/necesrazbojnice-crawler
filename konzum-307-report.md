@@ -154,6 +154,31 @@ Evidence regenerated 2026-12-12T13:51:59Z against the live DB (``cjena_rw`` role
 idempotent: 0 downloads (all 905 originals cached), 0 fetch failures, coverage unchanged at
 **736/153718 (0.48%)**.
 
+### Provenance round 3 (Luna FIX, PR #534, head f06f0a43)
+
+Luna re-review of PR #534 returned FIX with two live findings: (a) the header did not tie the
+emitted ``coverage_denominator`` VALUE to the read-only query, and the command line omitted
+the script name; (e) a failed ``prove_live_readonly`` printed ``# role probe failed`` and the
+run continued, so the evidence could carry coverage numbers without the proof. SOL DIAGNOSIS
+posted on the PR before the fix (comment 7652974833). Fix (RED-first, test committed
+separately as dd67aa57 — proven red: "DID NOT RAISE SystemExit", command line without the
+script name, no linkage line):
+
+1. The header command line now records the full argv including the script name.
+2. Probe failure fails closed: ``main()`` prints ``# role probe FAILED`` and exits 2 before
+   the run; an ACCEPTED write attempt now raises inside ``prove_live_readonly`` (a write the
+   server accepts would make the read-only claim false).
+3. A ``# denominator linkage`` footer after the run ties the emitted
+   ``coverage_denominator`` to the read-only eligible-EAN query on the same DSN source.
+4. ``tests/test_konzum_live_evidence.py`` gains three unit tests (probe failure aborts
+   without reaching ``run()``; script name in the command line; linkage footer) plus an
+   evidence-file test that the committed log's linkage number equals the stats JSON's
+   ``coverage_denominator``.
+
+Evidence regenerated 2026-12-12T14:08:43Z against the live DB: identical coverage numbers
+(**736/153718 (0.48%)**, shortfall_total 152982), new header/footer present. Tests: 22
+passed across ``tests/test_konzum_live_evidence.py`` and ``tests/test_konzum_photos.py``.
+
 ## Coverage measurement
 
 Mocked contract: 2/3 (66.67%) — numerator 2 (stored Konzum photos for the eligible

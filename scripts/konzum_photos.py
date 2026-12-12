@@ -411,7 +411,10 @@ async def prove_live_readonly(live_dsn: str) -> list[str]:
         ]
         try:
             await conn.execute("CREATE TABLE IF NOT EXISTS _readonly_probe (x int)")
-            lines.append("# write attempt -> ACCEPTED (connection NOT read-only)")
+            # Luna FIX (PR #534, finding e): an ACCEPTED write means the
+            # connection is NOT read-only — the evidence claim would be
+            # false, so fail closed instead of printing the acceptance.
+            raise RuntimeError("write attempt ACCEPTED: connection NOT read-only")
         except asyncpg.exceptions.ReadOnlySQLTransactionError:
             lines.append("# write attempt -> ReadOnlySQLTransactionError")
         return lines
@@ -636,7 +639,9 @@ def main() -> None:
             "CJENA_RO_DSN" if os.environ.get("CJENA_RO_DSN") else "rig credential file"
         )
         print("# live-run provenance")
-        print(f"# command: {' '.join(['python'] + sys.argv[1:])}")
+        # Luna FIX (PR #534, finding a): the command line must name the
+        # script, not just "python" plus flags.
+        print(f"# command: {' '.join(sys.argv)}")
         print(
             "# generated: "
             + dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
@@ -645,11 +650,16 @@ def main() -> None:
         try:
             for line in asyncio.run(prove_live_readonly(live_dsn)):
                 print(line)
-        except Exception as exc:  # noqa: BLE001 - provenance is best-effort
-            print(f"# role probe failed: {exc}")
+        except Exception as exc:  # noqa: BLE001
+            # Luna FIX (PR #534, finding e): fail closed. Without the
+            # read-only proof the evidence would carry coverage numbers it
+            # cannot attribute to a read-only session, so abort before the
+            # run instead of degrading.
+            print(f"# role probe FAILED: {exc}")
+            raise SystemExit(2) from exc
 
     try:
-        asyncio.run(
+        stats = asyncio.run(
             run(
                 cache_dir=Path(args.cache_dir),
                 photo_root=Path(args.photo_root),
@@ -662,6 +672,16 @@ def main() -> None:
     except Exception as exc:  # noqa: BLE001 - report, never traceback-spam
         print(f"ERROR: run failed: {exc}", file=sys.stderr)
         raise SystemExit(2) from exc
+    # Luna FIX (PR #534, finding a): tie the emitted denominator VALUE to
+    # the read-only eligible-EAN query named in the provenance header.
+    denominator = stats.get("coverage_denominator")
+    if denominator is not None:
+        print(
+            "# denominator linkage: "
+            f"coverage_denominator={denominator} is the result of the "
+            "read-only eligible-EAN query on the same DSN source as the "
+            "provenance header above"
+        )
 
 
 if __name__ == "__main__":

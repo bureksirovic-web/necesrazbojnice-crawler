@@ -77,9 +77,7 @@ def test_live_evidence_provenance_links_numbers_to_query() -> None:
     assert "konzum_photos.py" in command_line, (
         f"command line omits the script name: {command_line!r}"
     )
-    linkage = re.search(
-        r"# denominator linkage:.*?coverage_denominator=(\d+)", log
-    )
+    linkage = re.search(r"# denominator linkage:.*?coverage_denominator=(\d+)", log)
     assert linkage is not None, "missing denominator linkage line"
     assert int(linkage.group(1)) == _stats_json(log)["coverage_denominator"]
 
