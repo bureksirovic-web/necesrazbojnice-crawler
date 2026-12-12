@@ -123,9 +123,7 @@ def _make_client(monkeypatch, fx: dict[str, Any]) -> TestClient:
                 return [dict(p) for p in products if p["ean"] in eans]
             if "public.chain_products" in sql:
                 pids = set(args[0])
-                return [
-                    dict(cp) for cp in chain_products if cp["product_id"] in pids
-                ]
+                return [dict(cp) for cp in chain_products if cp["product_id"] in pids]
             if "FROM public.chains" in sql:
                 return [dict(c) for c in chains]
             return []
@@ -135,9 +133,7 @@ def _make_client(monkeypatch, fx: dict[str, Any]) -> TestClient:
         for cp_id in cp_ids:
             for sid, fields in prices_by_cp.get(cp_id, {}).items():
                 if store_ids is None or sid in store_ids:
-                    rows.append(
-                        {"chain_product_id": cp_id, "store_id": sid, **fields}
-                    )
+                    rows.append({"chain_product_id": cp_id, "store_id": sid, **fields})
         return rows
 
     monkeypatch.setattr(v2mod, "_v2db", lambda: FakeV2Db())
@@ -226,7 +222,8 @@ def test_complete_store_tie(monkeypatch):
     assert body["cheapest"]["store_code"] == "B"
 
     r = client.post(
-        "/v2/basket/lines", json={"town": "fake-town", "lines": [{"ean": e, "qty": 1} for e in eans]}
+        "/v2/basket/lines",
+        json={"town": "fake-town", "lines": [{"ean": e, "qty": 1} for e in eans]},
     )
     assert r.status_code == 200, r.text
     body = r.json()
@@ -237,7 +234,8 @@ def test_complete_store_tie(monkeypatch):
     ]
 
     r = client.post(
-        "/v2/basket/plan/", json={"town": "fake-town", "items": [{"ean": e, "qty": 1} for e in eans]}
+        "/v2/basket/plan/",
+        json={"town": "fake-town", "items": [{"ean": e, "qty": 1} for e in eans]},
     )
     assert r.status_code == 200, r.text
     body = r.json()

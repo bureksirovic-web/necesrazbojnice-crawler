@@ -1,0 +1,54 @@
+F..                                                                      [100%]
+=================================== FAILURES ===================================
+______________ test_incomplete_store_cannot_rank_across_endpoints ______________
+
+monkeypatch = <_pytest.monkeypatch.MonkeyPatch object at 0x7f3e3e014180>
+
+    def test_incomplete_store_cannot_rank_across_endpoints(monkeypatch):
+        """The 28-item store outranks the cheaper 24-item store everywhere."""
+        fx = _load_fixture()
+        client = _make_client(monkeypatch, fx)
+        eans = _eans()
+    
+        # --- GET /v2/basket/ -------------------------------------------------
+        r = client.get("/v2/basket/", params={"town": "fake-town", "eans": ",".join(eans)})
+        assert r.status_code == 200, r.text
+        body = r.json()
+        assert body["items_requested"] == 28
+        assert body["unknown_eans"] == []
+        # A (spar, 28 x 2.00 = 56.00) is the only complete store -> only rank.
+        assert [(s["store_code"], s["total"]) for s in body["ranking"]] == [("A", 56.0)]
+        assert body["cheapest"] == body["ranking"][0]
+        by_code = {s["store_code"]: s for s in body["stores"]}
+        b = by_code["B"]
+        assert b["complete"] is False
+        assert b["total"] is None
+        assert b["missing_count"] == 4
+        assert b["missing_eans"] == eans[24:]
+        assert body["rule"] == fx["rules"]["get"]
+    
+        # --- POST /v2/basket/lines --------------------------------------------
+        lines = [{"ean": e, "qty": 1} for e in eans]
+        r = client.post("/v2/basket/lines", json={"town": "fake-town", "lines": lines})
+        assert r.status_code == 200, r.text
+        body = r.json()
+        assert body["unknown_eans"] == []
+        # Complete stores only, total asc, numeric store_id tie-break: A alone.
+>       assert body["ranking"] == [{"store_id": 2, "total": 24.0}]
+E       AssertionError: assert [{'store_id':...total': 56.0}] == [{'store_id':...total': 24.0}]
+E         
+E         At index 0 diff: {'store_id': 1, 'total': 56.0} != {'store_id': 2, 'total': 24.0}
+E         Use -v to get more diff
+
+tests/test_basket_integrity_28v24.py:180: AssertionError
+------------------------------ Captured log call -------------------------------
+WARNING  service.routers.v2:v2.py:264 CJENA_SSR_CLIENT_IP_SECRET is not set: signed SSR client-IP proofs are disabled, so loopback SSR calls share the public per-IP budget (V2_RATE_LIMIT_PER_MIN) instead of the dedicated SSR bucket (V2_SSR_RATE_LIMIT_PER_MIN). Set the secret to enable it.
+=============================== warnings summary ===============================
+.venv/lib/python3.13/site-packages/fastapi/testclient.py:1
+  /home/tomi/worktrees/necesrazbojnice-crawler/basket-28v24-321/.venv/lib/python3.13/site-packages/fastapi/testclient.py:1: StarletteDeprecationWarning: Using `httpx` with `starlette.testclient` is deprecated; install `httpx2` instead.
+    from starlette.testclient import TestClient as TestClient  # noqa
+
+-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html
+=========================== short test summary info ============================
+FAILED tests/test_basket_integrity_28v24.py::test_incomplete_store_cannot_rank_across_endpoints
+1 failed, 2 passed, 1 warning in 0.56s
