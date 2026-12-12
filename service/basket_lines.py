@@ -845,7 +845,7 @@ async def _query_line_candidates(
             int, tuple[tuple[int, ...], int, _Candidate]
         ] = {}
         for cand, occurrences, count in priced:
-            rank = (
+            rank: tuple[int, ...] = (
                 (0 if cand.pack_base in modal_sizes.get(store_id, ()) else 1)
                 if brand_only
                 else 0,
