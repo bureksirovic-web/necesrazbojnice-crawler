@@ -92,3 +92,14 @@ Revert the squash commit; nothing reads the tables until the hooks wire the load
 ## Blockers
 
 None.
+
+## CI rounds (history)
+
+1. Run 49030041680 — build FAIL: `ty` unresolved-attribute on the dynamic `fetch.calls`
+   double → fixed by typing the fetch double as a callable class (`_FakeFetch`).
+2. Run 49031569417 — build FAIL: `ty` invalid-raise on `raise last` (`BaseException | None`)
+   → fixed by re-raising the final attempt's exception directly; also the local full-suite
+   round had hit an environmental postgres-in-container death mid-seed, so the scratch-pg
+   fixtures now retry with a fresh container (3 attempts) before failing.
+3. Run 49032320330 — CI GREEN (build 11m51s, gitleaks, pip-audit all pass); lane-check
+   local: 4219 passed, 474 skipped.
