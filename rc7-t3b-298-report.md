@@ -41,5 +41,5 @@ Lane check (full): `uv run --frozen ruff check` clean; `uv run --frozen pytest -
 
 ## Evidence
 
-- `evidence/rc7-t3b-298/red.txt` — RED at 8c765759 (list `display_name None`).
+- `evidence/rc7-t3b-298/red.txt` — RED at ebbd2036 (list `display_name None`).
 - `evidence/rc7-t3b-298/green.txt` — guide proving command, final head: 50 passed, 2 skipped.
