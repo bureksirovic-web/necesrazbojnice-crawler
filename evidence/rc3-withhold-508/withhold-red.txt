@@ -1,0 +1,25 @@
+F                                                                        [100%]
+=================================== FAILURES ===================================
+________ test_retail_multipack_missing_quote_withholds_unverified_mass _________
+
+    def test_retail_multipack_missing_quote_withholds_unverified_mass():
+        # crawler #508 (RC3): no rate at all — the 7.68 kg base_quantity comes
+        # only from the title mass 480 g × the uncorroborated 16/1 multiplier
+        # (name-slash), and no supplier quote proves the scale. Withhold the
+        # per-kg comparison and keep the headline price (parent WITHHOLD ruling).
+        row = _aggregate_chains(
+            [_listing("KAVA DG AU LAIT 16/1 3PACK 480g", "0.48 kg", "ko")],
+            [_price("12.87", None)],
+            {1: "konzum"},
+        )["konzum"][0]
+    
+        assert row["min_price"] == pytest.approx(12.87)
+        assert row["wholesale_case"] is False
+>       assert row["unit_price_min"] is None
+E       assert 1.67578125 is None
+
+tests/test_pack_canonical_266.py:644: AssertionError
+=========================== short test summary info ============================
+FAILED tests/test_pack_canonical_266.py::test_retail_multipack_missing_quote_withholds_unverified_mass
+1 failed in 0.45s
+EXIT=1
