@@ -1,0 +1,30 @@
+#498 nit measurements (2026-12-12, worktree marusic-498 at d63f1f3f)
+
+Nit 2 — census-sample.txt byte counts (measured, not the paused run's numbers):
+  total file:            611 bytes
+  two "#" comment lines: 311 bytes (incl. their LF endings)
+  XML portion:           300 bytes (from "<?xml" to end; CRLF kept)
+  The XML portion IS a byte-exact prefix of evidence/marusic/live-20261211-0616.xml
+  (live.startswith(xml_portion) == True; both CRLF). The old docstring's
+  "292 bytes" figure was wrong. The test-file fixture rows use LF line endings
+  where the capture uses CRLF: content-verbatim, not byte-identical.
+
+Nit 3 — the real S3 403 body (263 bytes) captured 2026-12-12 from
+  https://ljekarna-marusic.s3.amazonaws.com/robots.txt is preserved as
+  evidence/marusic-498/s3-robots-403-accessdenied.xml:
+  <?xml version="1.0" encoding="UTF-8"?>
+  <Error><Code>AccessDenied</Code>...</Error>
+
+Nit 5 — empty-SifraArtikla rows (measured):
+  evidence/marusic/live-store01-20261211-0622.xml (2026-12-11 capture):
+    10,587 rows, exactly 1 empty-Sifra row: GUM TRAVEL SET (8.89 EUR).
+  live 2026-12-12 store-01 file (01_Roba_001_20261212_0622.xml, HTTP 200,
+    re-fetched 2026-12-12 for this measurement; the 447 lane measured the
+    same file: rows=10604 empty_sifra=2, evidence/marusic-447/scratch_counts_output.txt):
+    10,604 rows, exactly 2 empty-Sifra rows:
+      GUM TRAVEL SET (8.89 EUR)                       — carried over
+      TESTOSTERON 0,8% 13 G UNO DOSE (23.50 EUR)      — new on 2026-12-12
+  The daily.py EXPECTED comment claimed "yesterday's capture shows the same
+  row" for both drops: stale for the second row. The drop-empty-Sifra
+  behavior is correct (the base rejects rows without product_id, logged);
+  comment-only fix in crawler/cli/daily.py.4156 passed, 473 skipped, 0 failed at this head (full-suite.txt).
