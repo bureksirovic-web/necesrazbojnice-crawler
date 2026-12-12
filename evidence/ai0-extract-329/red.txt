@@ -1,0 +1,154 @@
+EEEEEE                                                                   [100%]
+==================================== ERRORS ====================================
+_________ ERROR at setup of test_one_row_per_chain_raw_name_with_dedup _________
+
+    @pytest.fixture(scope="module")
+    def module():
+>       return _load_module()
+               ^^^^^^^^^^^^^^
+
+tests/ai0/test_extract_names.py:32: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+tests/ai0/test_extract_names.py:26: in _load_module
+    spec.loader.exec_module(module)
+<frozen importlib._bootstrap_external>:1019: in exec_module
+    ???
+<frozen importlib._bootstrap_external>:1156: in get_code
+    ???
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+self = <_frozen_importlib_external.SourceFileLoader object at 0x7f2336436e10>
+path = '/home/tomi/worktrees/necesrazbojnice-crawler/ai0-extract-329/scripts/ai0/extract_names.py'
+
+>   ???
+E   FileNotFoundError: [Errno 2] No such file or directory: '/home/tomi/worktrees/necesrazbojnice-crawler/ai0-extract-329/scripts/ai0/extract_names.py'
+
+<frozen importlib._bootstrap_external>:1214: FileNotFoundError
+________________ ERROR at setup of test_diacritics_survive_utf8 ________________
+
+    @pytest.fixture(scope="module")
+    def module():
+>       return _load_module()
+               ^^^^^^^^^^^^^^
+
+tests/ai0/test_extract_names.py:32: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+tests/ai0/test_extract_names.py:26: in _load_module
+    spec.loader.exec_module(module)
+<frozen importlib._bootstrap_external>:1019: in exec_module
+    ???
+<frozen importlib._bootstrap_external>:1156: in get_code
+    ???
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+self = <_frozen_importlib_external.SourceFileLoader object at 0x7f2336436e10>
+path = '/home/tomi/worktrees/necesrazbojnice-crawler/ai0-extract-329/scripts/ai0/extract_names.py'
+
+>   ???
+E   FileNotFoundError: [Errno 2] No such file or directory: '/home/tomi/worktrees/necesrazbojnice-crawler/ai0-extract-329/scripts/ai0/extract_names.py'
+
+<frozen importlib._bootstrap_external>:1214: FileNotFoundError
+__________ ERROR at setup of test_row_key_is_sha256_of_chain_and_name __________
+
+    @pytest.fixture(scope="module")
+    def module():
+>       return _load_module()
+               ^^^^^^^^^^^^^^
+
+tests/ai0/test_extract_names.py:32: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+tests/ai0/test_extract_names.py:26: in _load_module
+    spec.loader.exec_module(module)
+<frozen importlib._bootstrap_external>:1019: in exec_module
+    ???
+<frozen importlib._bootstrap_external>:1156: in get_code
+    ???
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+self = <_frozen_importlib_external.SourceFileLoader object at 0x7f2336436e10>
+path = '/home/tomi/worktrees/necesrazbojnice-crawler/ai0-extract-329/scripts/ai0/extract_names.py'
+
+>   ???
+E   FileNotFoundError: [Errno 2] No such file or directory: '/home/tomi/worktrees/necesrazbojnice-crawler/ai0-extract-329/scripts/ai0/extract_names.py'
+
+<frozen importlib._bootstrap_external>:1214: FileNotFoundError
+____________ ERROR at setup of test_work_key_follows_amendment_b24 _____________
+
+    @pytest.fixture(scope="module")
+    def module():
+>       return _load_module()
+               ^^^^^^^^^^^^^^
+
+tests/ai0/test_extract_names.py:32: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+tests/ai0/test_extract_names.py:26: in _load_module
+    spec.loader.exec_module(module)
+<frozen importlib._bootstrap_external>:1019: in exec_module
+    ???
+<frozen importlib._bootstrap_external>:1156: in get_code
+    ???
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+self = <_frozen_importlib_external.SourceFileLoader object at 0x7f2336436e10>
+path = '/home/tomi/worktrees/necesrazbojnice-crawler/ai0-extract-329/scripts/ai0/extract_names.py'
+
+>   ???
+E   FileNotFoundError: [Errno 2] No such file or directory: '/home/tomi/worktrees/necesrazbojnice-crawler/ai0-extract-329/scripts/ai0/extract_names.py'
+
+<frozen importlib._bootstrap_external>:1214: FileNotFoundError
+_________________ ERROR at setup of test_extract_is_idempotent _________________
+
+    @pytest.fixture(scope="module")
+    def module():
+>       return _load_module()
+               ^^^^^^^^^^^^^^
+
+tests/ai0/test_extract_names.py:32: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+tests/ai0/test_extract_names.py:26: in _load_module
+    spec.loader.exec_module(module)
+<frozen importlib._bootstrap_external>:1019: in exec_module
+    ???
+<frozen importlib._bootstrap_external>:1156: in get_code
+    ???
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+self = <_frozen_importlib_external.SourceFileLoader object at 0x7f2336436e10>
+path = '/home/tomi/worktrees/necesrazbojnice-crawler/ai0-extract-329/scripts/ai0/extract_names.py'
+
+>   ???
+E   FileNotFoundError: [Errno 2] No such file or directory: '/home/tomi/worktrees/necesrazbojnice-crawler/ai0-extract-329/scripts/ai0/extract_names.py'
+
+<frozen importlib._bootstrap_external>:1214: FileNotFoundError
+______________________ ERROR at setup of test_store_queue ______________________
+
+    @pytest.fixture(scope="module")
+    def module():
+>       return _load_module()
+               ^^^^^^^^^^^^^^
+
+tests/ai0/test_extract_names.py:32: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+tests/ai0/test_extract_names.py:26: in _load_module
+    spec.loader.exec_module(module)
+<frozen importlib._bootstrap_external>:1019: in exec_module
+    ???
+<frozen importlib._bootstrap_external>:1156: in get_code
+    ???
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+self = <_frozen_importlib_external.SourceFileLoader object at 0x7f2336436e10>
+path = '/home/tomi/worktrees/necesrazbojnice-crawler/ai0-extract-329/scripts/ai0/extract_names.py'
+
+>   ???
+E   FileNotFoundError: [Errno 2] No such file or directory: '/home/tomi/worktrees/necesrazbojnice-crawler/ai0-extract-329/scripts/ai0/extract_names.py'
+
+<frozen importlib._bootstrap_external>:1214: FileNotFoundError
+=========================== short test summary info ============================
+ERROR tests/ai0/test_extract_names.py::test_one_row_per_chain_raw_name_with_dedup
+ERROR tests/ai0/test_extract_names.py::test_diacritics_survive_utf8 - FileNot...
+ERROR tests/ai0/test_extract_names.py::test_row_key_is_sha256_of_chain_and_name
+ERROR tests/ai0/test_extract_names.py::test_work_key_follows_amendment_b24 - ...
+ERROR tests/ai0/test_extract_names.py::test_extract_is_idempotent - FileNotFo...
+ERROR tests/ai0/test_extract_names.py::test_store_queue - FileNotFoundError: ...
+6 errors in 0.60s
