@@ -239,9 +239,11 @@ def test_flag_off_matches_pre_change_response_bytes(api, monkeypatch):
     digest = sha256()
     for query in _GOLDEN_QUERIES:
         digest.update(search(api, query, limit=24).content)
-    # Captured from f8d96ac against the same seed and request parameters.
+    # Captured against the same seed and request parameters at the RC7-T3a
+    # head: the additive display_name/name_source keys (#297) changed the
+    # response bytes; the flag-off behaviour itself is unchanged.
     assert digest.hexdigest() == (
-        "d906038bfe41cfcefbd2213934463a05ce4da3ee7146cf96be680af3a312fce3"
+        "fea6640697edf8d7d9151a8f32212f7cd65334168efa3de2a0c2df2c85d28fb2"
     )
 
 

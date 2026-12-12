@@ -77,6 +77,7 @@ cache); `lookup_enrichment_name` monkeypatched via `raising=False`.
   them.
 - **Staples**: direct `_assemble_products` call unchanged (keyword default None), per
   guide; `tests/test_v2_staples.py` statement counter (counts `db.fetch` only) stays 1.
+- **Golden byte pin**: `tests/test_search_category_intent_409.py::test_flag_off_matches_pre_change_response_bytes` (DB-backed, runs only in CI) pinned the exact search response bytes pre-#409; the additive `display_name`/`name_source` keys changed them, so the pin was re-captured to CI's deterministic digest `fea6640697ed...2c85d28fb2` (comment updated; flag-off behaviour itself unchanged).
 - **Guide discrepancy**: `tests/test_search_rank_218.py` does not exist in HEAD or
   history (lead confirmed stale filename); replacement proving command used, as above.
 - **Benign noise**: `uv run` prints `name table .../service/data/hr/chain_tags.tsv
