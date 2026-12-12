@@ -68,8 +68,11 @@ populations are kept. "jedinica_mjere" is empty on 5,185 rows and
 otherwise carries published unit codes (L, KOM, KG, TBL, CPS, ML, ...);
 empty units are kept as published. "cijena_za_jedinicu_mjere" is
 published on 3,012 rows; the base unit_price = price fallback covers
-the rest. No fraction parser, no invented promotion fields: the schema
-carries no special-form-of-sale column, so no sale semantics are armed.
+the rest. A zero (or nonfinite) unit price is not a published unit
+price: fix_product_data clears it so the base fallback covers the row
+(SOL DIAGNOSIS, cr#525). No fraction parser, no invented promotion
+fields: the schema carries no special-form-of-sale column, so no sale
+semantics are armed.
 
 Barcode: "barkod" carries valid GTINs on 4,230 rows (including 126
 leading-zero UPC-A values such as "079573109748" — string values,
@@ -356,7 +359,19 @@ class KremicCrawler(BaseCrawler):
         empty barcodes cleared for the kremic:<sifra> synthesis, anchor
         date normalized per row, unit_price = price where no unit price
         is published).
+
+        A unit price of zero (or a nonfinite value) is not a published
+        unit price: the base parser preserves numeric zero and falls back
+        to the retail price only for None (base.py:747,872-873), so a
+        zero would survive as Decimal("0.00") instead of falling back.
+        Clear such values here, before super(), so the base unit_price =
+        price fallback covers the row (SOL DIAGNOSIS, cr#525).
         """
+        unit_price = data.get("unit_price")
+        if unit_price is not None and (
+            not unit_price.is_finite() or unit_price <= 0
+        ):
+            data["unit_price"] = None
         return super().fix_product_data(data)
 
     def _is_chain_url(self, url: str) -> bool:
