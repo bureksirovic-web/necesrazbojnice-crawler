@@ -24,7 +24,15 @@ class _CatalogFixture:
     def __init__(self):
         self.identity_calls = 0
         self.products = [
-            dict(id=1, ean="8710671203939", name=None, brand=None, display_name=None, quantity=None, unit=None),
+            dict(
+                id=1,
+                ean="8710671203939",
+                name=None,
+                brand=None,
+                display_name=None,
+                quantity=None,
+                unit=None,
+            ),
         ]
         self.listings = [
             dict(
@@ -129,9 +137,7 @@ def catalog():
 @pytest.fixture
 def fixture_client(monkeypatch, catalog):
     monkeypatch.setattr(v2, "_v2db", lambda: catalog)
-    monkeypatch.setattr(
-        v2, "lookup_enrichment_name", lambda ean: None, raising=False
-    )
+    monkeypatch.setattr(v2, "lookup_enrichment_name", lambda ean: None, raising=False)
     app = FastAPI()
     app.include_router(v2.router, prefix="/v2")
     return TestClient(app)
@@ -189,7 +195,9 @@ def test_padded_ean_alias_shares_identity(catalog, fixture_client):
     # The identity query matches normalized aliases; the zero-padded row
     # must fold into the same canonical identity as the unpadded EAN.
     catalog.identity_rows = [
-        dict(ean="008710671203939", name="Golden apple classic", brand=None, chain="lidl"),
+        dict(
+            ean="008710671203939", name="Golden apple classic", brand=None, chain="lidl"
+        ),
     ]
     detail = fixture_client.get("/v2/products/8710671203939/")
     assert detail.status_code == 200, detail.text
@@ -202,7 +210,15 @@ def test_retailer_local_codes_keep_legacy_names(catalog, fixture_client):
     # A `chain:code` pseudo-EAN has no global identity: no canonical
     # override, legacy display path unchanged.
     catalog.products = [
-        dict(id=1, ean="spar:88", name="MASLAC 350 g", brand=None, display_name=None, quantity="0.35", unit="kg"),
+        dict(
+            id=1,
+            ean="spar:88",
+            name="MASLAC 350 g",
+            brand=None,
+            display_name=None,
+            quantity="0.35",
+            unit="kg",
+        ),
     ]
     catalog.listings = [
         dict(
@@ -230,7 +246,15 @@ def test_nameless_listings_keep_legacy_fallback(catalog, fixture_client):
     # No usable name anywhere: canonical_name yields None and the legacy
     # fallback path stays exactly as before (no name_source claim).
     catalog.products = [
-        dict(id=1, ean="8710671203939", name=None, brand=None, display_name=None, quantity=None, unit=None),
+        dict(
+            id=1,
+            ean="8710671203939",
+            name=None,
+            brand=None,
+            display_name=None,
+            quantity=None,
+            unit=None,
+        ),
     ]
     catalog.listings = [
         dict(
