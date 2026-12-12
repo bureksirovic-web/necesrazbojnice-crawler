@@ -9,7 +9,7 @@ Lane rc7-t3b-298, branch `lane/rc7-t3b-298`, from main 546a1f37. Data-clearance:
   - `products_list` (`/v2/products/list/`) now calls the same helper and resolves `display_name` with the `_assemble_products` precedence: stored `display_name` wins, then the canonical name from the UNFILTERED EAN listing set, then the legacy product name. ONE batched identity lookup per page.
   - Response keys unchanged (no `name_source`, per the binding IMPLEMENTATION decision); `name` and `raw_name` stay legacy byte-identical (#889/#295); ranking, quantities, prices, barcode normalization, #222 suffixes, basket endpoints, pagination SQL untouched.
 
-## Tests (tests-first, RED alone committed as ebbd2036)
+## Tests (tests-first, RED alone committed as 894f49b2 (post-rebase; pre-rebase ebbd2036))
 
 Moved into the guide proving file `tests/test_api_names_rc7.py` after the T3a tests (reuses its `_CatalogFixture`; per the ENRICHED guide, the guide proving line runs this file):
 
@@ -37,7 +37,11 @@ Lane check (full): `uv run --frozen ruff check` clean; `uv run --frozen pytest -
 
 ## Rollback
 
-`git revert` of 175ed8d2 (impl, post-rebase); the RED test commit ebbd2036 stays valid documentation. Branch head after this report update: the commit carrying it (cited in the lane report to the orchestrator). No DB migration, no config, no prod units touched.
+`git revert` of 53f19971 (impl, post-rebase onto gh/main 72e06a84); the RED test commit ebbd2036 stays valid documentation. Branch head after this report update: the commit carrying it (cited in the lane report to the orchestrator).
+
+## Rebase resolution (2026-12-12, onto gh/main 72e06a84)
+
+Conflict in `service/routers/v2.py` between main's cr#507 change (unconditional `validate_store_chain=True` on the `_latest_prices` call) and this lane's extraction of the T3a lookup into `_canonical_names_for_products`. Resolved preserving BOTH: the shared helper call (`canonical_names = await _canonical_names_for_products(products)` — ONE lookup, not two) plus main's cr#507 comment and unconditional store-chain validation; the lane's now-obsolete conditional `price_args` was dropped. Post-rebase shas: RED 894f49b2, impl 53f19971, tests-move 9678135e, report ff751d36/1f023478/5ec07f89. Guide proving command re-run green after rebase: 50 passed, 2 skipped. #299 untouched. No DB migration, no config, no prod units touched.
 
 ## Evidence
 
