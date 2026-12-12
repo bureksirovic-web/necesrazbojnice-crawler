@@ -883,3 +883,191 @@ CI build was red on `ty`: `urlsplit(url).hostname` is `str | None` but
 membership test is unaffected. `uv run --frozen ty check` → All checks
 passed; chain suite 50 passed; ruff check/format green. Committed as
 "fix(#310): handle None hostname in strict-403 block set (ty)".
+
+# STOP-rule ruling round (2026-12-12, PR #473): consolidated fetch guard
+# + same-product SKU/photo pairing
+
+Two parent rulings implemented together so the PR closes in one round:
+RULING 1 (consolidated fetch guard) and RULING 2 (same-product SKU/photo
+pairing). RULING 2's implementation and tests were already in the branch
+head (fix rounds 2-4); this round consolidated RULING 1 and proved both.
+
+## RULING 1 — consolidated fetch guard
+
+ONE shared pinned-transport helper; ALL crawl fetch paths route through
+it. No per-crawler ad-hoc URL checks.
+
+- The guard now lives in exactly ONE place: `crawler/store/locator.py`
+  (`is_fetchable_public_url`, `normalize_host`, `resolve_addresses`,
+  `PinnedIPTransport`, `_VALIDATED_ADDRESSES`, `_log_rejection_once`).
+- `scripts/photo_store_chains.py` re-exports them from locator and keeps
+  only reporting helpers (`_report_rejected`, `_report_malformed_loc`);
+  its ~215 lines of duplicated guard code were removed. The script's
+  fetch paths (sitemap, product pages, image URLs) all call the shared
+  `is_fetchable_public_url`, and `run_zoocity` builds its LocatorHttp
+  with the shared validator + `PinnedIPTransport`.
+- `LocatorHttp(strict_403=True)` now defaults `url_validator` to
+  `is_fetchable_public_url` and `transport` to `PinnedIPTransport()`
+  (unless a caller injects its own); every request — initial and every
+  redirect hop — is checked BEFORE any socket opens.
+- Contract, all enforced in the guard before any socket opens:
+  1. resolve ALL A/AAAA records; reject if ANY non-global (private,
+     loopback, link-local, CGNAT 100.64/16 via `ipaddress.is_global`);
+     fail-closed on ambiguity (mixed public+private rejected).
+  2. pin the validated IP (`_VALIDATED_ADDRESSES`, keyed by normalized
+     host) and connect to it (`PinnedIPTransport`), Host/SNI preserved
+     on the original hostname — closes DNS-rebinding TOCTOU.
+  3. port must parse as integer 1..65535 in the guard; nonnumeric /
+     out-of-range ports rejected there, `parts.port` never raises at
+     connect time (redirect-hop backstop in transport preserved).
+  4. `normalize_host`: lowercase, IDN/punycode, trailing dot stripped,
+     `None`/`""` pass through, IP literals round-trip; the strict-403
+     blocked-host set (`_mark_host_blocked` + `get()` check) keys on it.
+  5. checks 1-3 re-run on EVERY redirect hop (existing loop + guard).
+  Ambiguous DNS: reject fail-closed, distinct token logged ONCE
+  (`_logged_rejection_tokens`), never retry-with-fallback.
+
+## RULING 2 — same-product SKU/photo pairing
+
+`parse_zoocity_product`: when JSON-LD has products but none with both
+sku+image, the inline fallback requires SAME-PRODUCT pairing (SKU and
+image from the same JSON-LD node / identity block); ambiguous pages are
+skipped rather than cross-paired ("a wrong image is worse than no
+image"). Implementation and its regression tests were already green at
+branch head; this round re-proved them (see below).
+
+## Test matrix (red-first proven)
+
+`tests/test_photo_store_chains.py` extended to 61 tests. The new
+contract matrix references APIs that did not exist at branch head
+(`locator.is_fetchable_public_url`, `normalize_host`, `_VALIDATED_ADDRESSES`,
+CGNAT/port cases), so red was confirmed first: 8 failed, 53 passed.
+Evidence: evidence/photo-chains-310/stop-rule-red-first.txt.
+
+Red-first failure modes observed (meaningful, not incidental):
+ImportError on `crawler.store.locator.is_fetchable_public_url`;
+AssertionError on CGNAT literals (100.64.0.1, 100.127.255.255), bad ports
+(`:0`, `:99999999`, `:abc`, `:65536`), ambiguous-DNS log-once, pinned-IP
+connection, normalize_host canonical form, blocked-host set using the
+normalized (punycode) form, redirect-to-CGNAT.
+
+One test-table fix during red confirmation: `2001:db8::1` is a
+documentation range (`is_global` False); the approved-URL table now uses
+`2001:4860:4860::8888`.
+
+## Checks (all green, 2026-12-12)
+
+- Proving command: `uv run --frozen ruff check && uv run --frozen pytest
+  -q -o addopts= tests/test_photo_store_chains.py` → All checks passed;
+  61 passed (50 existing + 11 new contract/ruling tests).
+- Full suite: `uv run --frozen pytest -q -o addopts=` → 3752 passed,
+  471 skipped (no failures).
+- `uv run --frozen ruff format --check` → 3 files already formatted.
+- `uv run --frozen ty check` → All checks passed.
+
+Evidence: evidence/photo-chains-310/stop-rule-red-first.txt,
+stop-rule-green-ruff.txt, stop-rule-green-pytest.txt
+
+### Blockers
+
+None.
+
+### Addendum — Luna FIX round 1 (2026-12-12, cr#522): canonical IDNA form
+
+Luna reviewed cr#522 (head 3642fb2) and returned VERDICT: FIX (round 1 of
+2). Finding: `normalize_host` used Python's builtin IDNA codec
+(`str.encode("idna")`, IDNA 2003) while httpx encodes the same Unicode
+hostname with the `idna` package (IDNA 2008). On a host like `faß.de` the
+builtin maps to `fass.de` but httpx puts `xn--fa-hia.de` on the wire — so
+the guard cached one key and the transport looked up another, missed the
+pin, and re-resolved the hostname at connect time, silently reopening the
+DNS-rebinding window contract 2 exists to close.
+
+Fix: `normalize_host` now encodes with the `idna` package — the exact
+canonical implementation httpx uses (`httpx/_urlparse.py`:
+`idna.encode(host.lower())`) — for URL validation, cache keys AND transport
+lookup. ONE implementation, no divergence.
+
+Red-first: new regression test `test_contract2_idna_host_pin_key_matches_transport`
+asserts `normalize_host("faß.de") == "xn--fa-hia.de"`, that the guard's
+cached key equals the transport's wire-form lookup key, and that the fetch
+leaves pointed at the pinned IP. Red confirmed first (1 failed, 61 passed),
+then implemented to green.
+
+Checks (all green, 2026-12-12):
+- `uv run --frozen ruff check` → All checks passed.
+- `uv run --frozen pytest -q -o addopts= tests/test_photo_store_chains.py`
+  → 62 passed (61 + 1 new regression test).
+- `uv run --frozen ruff format --check` → 3 files already formatted.
+- `uv run --frozen ty check` → All checks passed.
+- Full suite: `uv run --frozen pytest -q -o addopts=` → 3962 passed,
+  473 skipped (+1 new regression test over the 3961 baseline).
+
+Evidence: evidence/photo-chains-310/luna-r1-idna-red-first.txt,
+luna-r1-idna-green.txt
+
+Blockers: none.
+
+### Addendum — SOL DIAGNOSIS fix (2026-12-12, gpt-6.2-sol diagnosis, PR #522): canonicalize before resolution, fail closed
+
+The SOL diagnosis (head 03857130) identified the remaining gap after two
+Luna review rejections: the guard resolved the RAW hostname BEFORE IDNA
+normalization (`is_fetchable_public_url` handed the resolver `faß.de` while
+the transport's cache key is `xn--fa-hia.de`), and a missing pin fell through
+to the inner transport — a blind re-resolution at connect time. Implementation
+only; the existing ruling (validated destination for every hop) already
+covered this — no new DECISION needed.
+
+Red-first: the diagnosis's failing test `test_resolver_receives_canonical_host`
+was put in FIRST and confirmed red on 03857130 (`AssertionError:
+['faß.de'] != ['xn--fa-hia.de']`), then the fix was implemented to green.
+
+Fix (crawler/store/locator.py):
+
+* `canonicalize_host` (new): strict canonical IDNA-ASCII form; `None` when
+  the host cannot be canonicalized. `normalize_host` and the guard now share
+  ONE `_encode_idna` helper (the `idna` package, IDNA 2008 — the same
+  implementation httpx puts on the wire).
+* `is_fetchable_public_url` canonicalizes the host BEFORE resolution: the
+  resolver receives the canonical string, the pin-cache key is that same
+  string, and a host that cannot be canonicalized (IDNAError, e.g.
+  underscores) is REJECTED before any DNS query.
+* `PinnedIPTransport` FAILS CLOSED: a request without a recorded validated
+  destination raises `UnapprovedHostError` instead of passing through to the
+  inner transport. Public IP literals are their own validated addresses
+  (`_is_global_literal`) and pass through without a cache entry; Host and
+  TLS SNI stay on the original hostname.
+* The strict-403 blocked-host set still keys on `normalize_host` (hostname,
+  port-insensitive, IDNA-normalized) — unchanged.
+* scripts/photo_store_chains.py: `run_zoocity` counts the fail-closed
+  transport refusal as `rejected` (page fetch and image fetch), consistent
+  with the guard's reject accounting.
+
+Tests (tests/test_photo_store_chains.py):
+
+* `test_resolver_receives_canonical_host` — the diagnosis's test, verbatim.
+* `test_guard_rejects_host_that_cannot_be_canonicalized` — IDNAError hosts
+  are refused and the resolver is never consulted.
+* `test_public_ip_literal_is_its_own_validated_address` — public literal
+  passes the guarded transport; private literal and unvalidated hostname
+  fail closed.
+* `test_pinned_transport_connects_to_validated_ip` (d) updated: the old
+  pass-through assertion for an unvalidated host now asserts fail-closed.
+
+Checks (all green, 2026-12-12):
+
+* Red-first: `pytest tests/test_photo_store_chains.py::test_resolver_receives_canonical_host`
+  → 1 failed (`['faß.de'] != ['xn--fa-hia.de']`) with the fix reverted.
+* Green: the 7 guard/pin/IDN tests → 7 passed.
+* `ruff check` → All checks passed. `ruff format --check` → 478 files
+  already formatted. `ty check` → All checks passed.
+* Locator/photo-store suites: `pytest tests/test_photo_store_chains.py
+  tests/test_locator.py tests/test_photo_store.py` → 162 passed, 1 skipped.
+* Full suite: `pytest -q` → 3965 passed, 473 skipped (baseline 3962 + 3 new
+  tests).
+
+Evidence: evidence/photo-chains-310/sol-diag-red-first.txt,
+sol-diag-green.txt, sol-diag-green-ruff.txt, sol-diag-green-ty.txt,
+sol-diag-green-pytest-full.txt
+
+Blockers: none.
