@@ -229,6 +229,34 @@ def test_no_valid_barcode_synthesizes_chain_code(crawler):
     assert products[0].barcode == "salus:C000001"
 
 
+def test_quoted_barcode_is_stripped_and_validated(crawler):
+    # parse_csv_row strips surrounding quotes from the barcode columns
+    # BEFORE GTIN validation: a quoted valid EAN is validated (and enters
+    # the preference), a quotes-only value carries no barcode and the
+    # preference falls through to the synthesized chain code. Without the
+    # stripping the quoted value fails is_valid_ean and every quoted row
+    # would synthesize; a mutation dropping the stripping fails all three
+    # assertions (test values, never published data).
+    text = (
+        BRANCH_HEADER
+        + "\n"
+        # barkod carries the valid EAN wrapped in literal double quotes
+        # (CSV-escaped: """...""" reads as "..." with the quotes).
+        + 'X;C000001;;;;9.99;;;"""9900000000523""";;9.99\n'
+        # ean_barkod carries the second valid EAN wrapped in literal
+        # single quotes (not CSV-special: they survive verbatim).
+        + "Y;C000002;;;;9.99;;;''4006381333931'';9.99\n"
+        # barkod carries only quotes: no barcode, synthesized.
+        + "Z;C000003;;;;9.99;;;''';;9.99\n"
+    )
+    products = crawler.parse_csv(text, delimiter=";")
+    assert [p.barcode for p in products] == [
+        VALID_EAN,
+        SECOND_EAN,
+        "salus:C000003",
+    ]
+
+
 def test_invalid_gtin_replaced_by_chain_code_in_fix(crawler):
     """Pins USE_CHAIN_ID_FOR_INVALID_GTIN (#416): a barcode that is not a
     valid GTIN is replaced by the chain product ID, never exported as-is.
@@ -282,6 +310,31 @@ def test_keep_row_rejects_row_with_unit_price_but_no_retail_price(crawler):
     text = BRANCH_HEADER + "\n" + "X;C000002;;;;;;0.55;;;9.99\n"
     products = crawler.parse_csv(text, delimiter=";")
     assert products == []
+
+
+def test_keep_row_price_lookup_is_case_insensitive(crawler):
+    # keep_row runs BEFORE parse_csv_row lowercases the row, so the row
+    # carries the header's original casing: the price lookup must be
+    # case-insensitive (the Talan pattern the docstring documents), or a
+    # header change in casing silently drops every row. A mutation making
+    # the lookup case-sensitive fails every assertion below.
+    assert crawler.keep_row({"Maloprodajna_Cijena": "9.99", "Naziv": "X"}) is True
+    assert crawler.keep_row({"MALOPRODAJNA_CIJENA": "9.99"}) is True
+    # The same column in another casing, with no valid price: rejected.
+    assert crawler.keep_row({"Maloprodajna_Cijena": "abc"}) is False
+
+    # End to end: a file whose price header is published in a different
+    # casing still keeps its priced rows (check_columns folds case, so the
+    # file is not abandoned; the row must survive keep_row).
+    header = (
+        "naziv;sifra;marka;neto_kolicina;jedinica_mjere;MALOPRODAJNA_CIJENA;"
+        "poseban_oblik_prodaje;cijena_za_jedinicu_mjere;barkod;ean_barkod;"
+        "bazna_cijena"
+    )
+    text = header + "\n" + "X;C000001;;;;9.99;;;ABC;;9.99\n"
+    products = crawler.parse_csv(text, delimiter=";")
+    assert len(products) == 1
+    assert products[0].price == Decimal("9.99")
 
 
 def test_unit_price_column_is_read_not_fallen_back(crawler):
