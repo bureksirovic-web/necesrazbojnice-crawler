@@ -126,3 +126,7 @@ and 2026-12-11 prices).
    `has_town_offer=True` on a degraded 200.
 3. **S3b — CHANGELOG count:** the electronics file now genuinely has 7
    tests (the fix round added the convention test); the entry lists them.
+4. **CI fallout (head 397df97a):** the #409 flag-off byte-digest pin broke
+   on the additive `national_fallback` key — re-pinned to
+   `8e2d2294...` (verified against a scratch PG at the 33859 test server);
+   `tests/test_search_category_intent_409.py` added to lane ownership.
