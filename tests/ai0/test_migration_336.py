@@ -41,30 +41,44 @@ class _ScratchPg:
     """Throwaway postgres container; postgres is superuser inside, host
     untouched. Mirrors the guide's pg_virtualenv semantics."""
 
-    def __init__(self, name):
+    def __init__(self, name, image=IMAGE, attempts=180, delay=0.5):
         self.name = name
-        subprocess.check_call(
-            [
-                "docker",
-                "run",
-                "-d",
-                "--rm",
-                "--name",
-                name,
-                "-e",
-                "POSTGRES_HOST_AUTH_METHOD=trust",
-                IMAGE,
-            ],
+        try:
+            subprocess.check_call(
+                [
+                    "docker",
+                    "run",
+                    "-d",
+                    "--rm",
+                    "--name",
+                    name,
+                    "-e",
+                    "POSTGRES_HOST_AUTH_METHOD=trust",
+                    image,
+                ],
+                stdout=subprocess.DEVNULL,
+            )
+            for _ in range(attempts):
+                try:
+                    self.sql("SELECT 1")
+                    break
+                except (subprocess.CalledProcessError, OSError):
+                    time.sleep(delay)
+            else:
+                raise RuntimeError(f"container {name} never became ready")
+        except BaseException:
+            # Startup failed before the fixture could ever yield, so the
+            # fixture teardown never runs: remove the container here so a
+            # failed startup never leaks a running (--rm) container.
+            self._remove()
+            raise
+
+    def _remove(self):
+        subprocess.call(
+            ["docker", "rm", "-f", self.name],
             stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
         )
-        for _ in range(60):
-            try:
-                self.sql("SELECT 1")
-                break
-            except subprocess.CalledProcessError:
-                time.sleep(0.5)
-        else:
-            raise RuntimeError(f"container {name} never became ready")
 
     def sql(self, statement):
         return subprocess.check_output(
@@ -251,3 +265,48 @@ def test_rollback_drops_only_new_tables(applied):
     for table in TABLES:
         assert pg.sql(f"SELECT to_regclass('{table}') IS NULL") == "t", table
     assert pg.sql("SELECT to_regclass('cjena.sentinel') IS NOT NULL") == "t"
+
+
+def _docker_ps_filter(name):
+    return subprocess.check_output(
+        ["docker", "ps", "-aq", "--filter", f"name={name}"], text=True
+    ).strip()
+
+
+def test_scratch_startup_failure_leaves_no_container():
+    # (a) Bad image: docker run fails outright; no container may leak and
+    # the constructor must raise cleanly (fixture teardown never ran).
+    name = f"ai0-336-badimg-{uuid.uuid4().hex[:8]}"
+    with pytest.raises(subprocess.CalledProcessError):
+        _ScratchPg(name, image="postgres:336-tag-does-not-exist")
+    assert _docker_ps_filter(name) == ""
+
+    # Readiness never succeeds (alpine has no psql): the failed startup
+    # must remove the started container instead of leaking it.
+    name2 = f"ai0-336-neverready-{uuid.uuid4().hex[:8]}"
+    with pytest.raises(RuntimeError):
+        _ScratchPg(name2, image="alpine:latest", attempts=2, delay=0.1)
+    assert _docker_ps_filter(name2) == ""
+
+
+def test_wrong_shaped_table_fails_loudly(pg):
+    # (b) A pre-existing table with a different shape must fail the
+    # migration loudly, not half-apply it.
+    pg.sql("DROP TABLE IF EXISTS cjena.ai_synonyms")
+    pg.sql("CREATE TABLE cjena.ai_synonyms (id integer PRIMARY KEY, junk text)")
+    with pytest.raises(subprocess.CalledProcessError):
+        pg.apply(MIGRATION)
+    # The whole transaction aborted: no half-applied migration survived...
+    assert pg.sql("SELECT to_regclass('cjena.ai_product_enrichment') IS NULL") == "t"
+    assert pg.sql("SELECT to_regclass('cjena.ai_store_names') IS NULL") == "t"
+    # ...and the wrong-shaped table is untouched (2 columns, not migrated).
+    cols = pg.sql(
+        "SELECT count(*) FROM information_schema.columns "
+        "WHERE table_schema='cjena' AND table_name='ai_synonyms'"
+    )
+    assert cols == "2"
+    # Correct shape: re-apply stays idempotent.
+    pg.sql("DROP TABLE cjena.ai_synonyms")
+    pg.apply(MIGRATION)
+    pg.apply(MIGRATION)
+    assert pg.sql("SELECT to_regclass('cjena.ai_synonyms') IS NOT NULL") == "t"

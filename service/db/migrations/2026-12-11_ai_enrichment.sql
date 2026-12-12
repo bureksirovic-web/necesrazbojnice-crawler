@@ -53,6 +53,35 @@ CREATE TABLE IF NOT EXISTS cjena.ai_product_enrichment (
     reviewed_at timestamptz
 );
 
+-- Guard: CREATE TABLE IF NOT EXISTS silently accepts ANY existing table with
+-- this name. Fail loudly when a pre-existing table is missing required
+-- columns, instead of half-applying the indexes/constraints against it.
+DO $$
+DECLARE
+    required text[] := ARRAY[
+        'id', 'batch_id', 'ean', 'display_name', 'brand', 'category',
+        'pack', 'bucket_tag', 'confidence', 'product_kind_class',
+        'search_exclusions', 'source', 'model_id', 'prompt_version',
+        'validator_version', 'review_status', 'reviewed_by', 'reviewed_at'
+    ];
+    missing text;
+BEGIN
+    SELECT string_agg(col, ', ' ORDER BY col) INTO missing
+    FROM unnest(required) AS col
+    WHERE NOT EXISTS (
+        SELECT 1 FROM information_schema.columns ic
+        WHERE ic.table_schema = 'cjena'
+          AND ic.table_name = 'ai_product_enrichment'
+          AND ic.column_name = col
+    );
+    IF missing IS NOT NULL THEN
+        RAISE EXCEPTION
+            'cjena.ai_product_enrichment exists with an incompatible schema; '
+            'missing columns: %', missing;
+    END IF;
+END
+$$;
+
 CREATE INDEX IF NOT EXISTS ai_product_enrichment_ean_idx
     ON cjena.ai_product_enrichment (ean);
 CREATE INDEX IF NOT EXISTS ai_product_enrichment_batch_idx
@@ -80,6 +109,32 @@ CREATE TABLE IF NOT EXISTS cjena.ai_synonyms (
     reviewed_at timestamptz
 );
 
+-- Guard: fail loudly on a pre-existing wrong-shaped cjena.ai_synonyms.
+DO $$
+DECLARE
+    required text[] := ARRAY[
+        'id', 'batch_id', 'term', 'kind', 'target', 'source',
+        'model_id', 'prompt_version', 'validator_version', 'review_status',
+        'reviewed_by', 'reviewed_at'
+    ];
+    missing text;
+BEGIN
+    SELECT string_agg(col, ', ' ORDER BY col) INTO missing
+    FROM unnest(required) AS col
+    WHERE NOT EXISTS (
+        SELECT 1 FROM information_schema.columns ic
+        WHERE ic.table_schema = 'cjena'
+          AND ic.table_name = 'ai_synonyms'
+          AND ic.column_name = col
+    );
+    IF missing IS NOT NULL THEN
+        RAISE EXCEPTION
+            'cjena.ai_synonyms exists with an incompatible schema; '
+            'missing columns: %', missing;
+    END IF;
+END
+$$;
+
 CREATE INDEX IF NOT EXISTS ai_synonyms_term_idx ON cjena.ai_synonyms (term);
 CREATE INDEX IF NOT EXISTS ai_synonyms_batch_idx
     ON cjena.ai_synonyms (batch_id, review_status);
@@ -104,6 +159,32 @@ CREATE TABLE IF NOT EXISTS cjena.ai_store_names (
     reviewed_by text,
     reviewed_at timestamptz
 );
+
+-- Guard: fail loudly on a pre-existing wrong-shaped cjena.ai_store_names.
+DO $$
+DECLARE
+    required text[] := ARRAY[
+        'id', 'batch_id', 'store_key', 'clean_name', 'source',
+        'model_id', 'prompt_version', 'validator_version', 'review_status',
+        'reviewed_by', 'reviewed_at'
+    ];
+    missing text;
+BEGIN
+    SELECT string_agg(col, ', ' ORDER BY col) INTO missing
+    FROM unnest(required) AS col
+    WHERE NOT EXISTS (
+        SELECT 1 FROM information_schema.columns ic
+        WHERE ic.table_schema = 'cjena'
+          AND ic.table_name = 'ai_store_names'
+          AND ic.column_name = col
+    );
+    IF missing IS NOT NULL THEN
+        RAISE EXCEPTION
+            'cjena.ai_store_names exists with an incompatible schema; '
+            'missing columns: %', missing;
+    END IF;
+END
+$$;
 
 CREATE INDEX IF NOT EXISTS ai_store_names_key_idx ON cjena.ai_store_names (store_key);
 CREATE INDEX IF NOT EXISTS ai_store_names_batch_idx
