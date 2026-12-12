@@ -405,16 +405,21 @@ def test_robots_forward_substring_entry_matches(monkeypatch):
 
 def test_robots_reverse_substring_entry_matches(monkeypatch):
     """Group matching is bidirectional (#510 nit 1). Reverse direction: a
-    group whose user-agent entry CONTAINS our USER_AGENT (e.g. a longer
-    product token "x-cjena-hr-crawler-y") must still match and apply its
-    rules. Pinning this guards against a future refactor that drops the
-    `agent in entry` direction."""
-    # The entry contains our full USER_AGENT as a substring (reverse
-    # direction: `agent in entry`), so the group must still match.
+    group whose user-agent entry CONTAINS our USER_AGENT as a single
+    longer token must still match and apply its rules. Pinning this
+    guards against a future refactor that drops the `agent in entry`
+    direction. The entry is ONE token (`x{ua}y`, Luna FIX on PR #540):
+    a space-separated entry like "{ua} friendly" could, after a refactor
+    that splits entries on whitespace, match via the FORWARD direction
+    (its first fragment equals the UA exactly) and pass without ever
+    exercising the reverse direction."""
+    # The entry is a single token containing our full USER_AGENT as a
+    # substring (reverse direction: `agent in entry`), so the group
+    # must still match; no whitespace fragment can match on its own.
     ua = DiabpharmCrawler.USER_AGENT
     crawler, calls = _csv_crawler(
         monkeypatch,
-        robots_text=(f"User-agent: {ua} friendly\nDisallow: /*sidrena_cijena_file=*\n"),
+        robots_text=(f"User-agent: x{ua}y\nDisallow: /*sidrena_cijena_file=*\n"),
     )
     # Our USER_AGENT is a substring of the entry, so OUR group selection
     # must pick this group and put its Disallow on the raw floor. Assert
