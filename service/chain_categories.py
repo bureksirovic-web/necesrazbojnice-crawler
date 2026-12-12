@@ -137,6 +137,10 @@ CHAIN_CATEGORIES: dict[str, str] = {
     # one shared anchor CSV (sidrena-cijena-robe.csv) for all census
     # branches; no per-branch pricing (the DECISION ruling).
     "bjelovar": "pharmacy",
+    # Ljekarna Kremić (bureksirovic-web/necesrazbojnice-crawler#446):
+    # one shared chain-wide CSV for the three retail outlets; the census's
+    # Zadar V.Novaka 6 record is the sjedište and gets no store row.
+    "kremic": "pharmacy",
     "tokic": "auto",
     "auto_hrvatska": "auto",
     "hocu_knjigu": "books",
