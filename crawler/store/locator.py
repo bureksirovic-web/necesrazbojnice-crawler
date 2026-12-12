@@ -134,12 +134,20 @@ class UnapprovedHostError(LocatorError):
 # No per-crawler ad-hoc URL checks. The guard's complete contract, all
 # enforced BEFORE any socket is opened:
 #
-# 1. Resolve ALL A/AAAA records; reject the URL if ANY resolved address is
-#    non-global (private, loopback, link-local, CGNAT 100.64/16). Fail-
-#    closed on ambiguity (some-public-some-private is rejected).
+# 1. Canonicalize the hostname BEFORE resolution (SOL diagnosis, PR #522):
+#    the DNS query, the pin-cache key and the transport lookup key must be
+#    ONE canonical IDNA-ASCII string. A host that cannot be canonicalized
+#    (IDNAError, e.g. underscores) is REJECTED — it has no stable key, so
+#    it can never be validated for a guarded fetch. Then resolve ALL A/AAAA
+#    records; reject the URL if ANY resolved address is non-global (private,
+#    loopback, link-local, CGNAT 100.64/16). Fail-closed on ambiguity
+#    (some-public-some-private is rejected).
 # 2. Pin the validated IP for the connection (connect to the pinned IP,
 #    not a re-resolved hostname) so DNS cannot change between validation
-#    and fetch (DNS rebinding).
+#    and fetch (DNS rebinding). A guarded request whose transport has no
+#    validated destination FAILS CLOSED (UnapprovedHostError) instead of
+#    falling through to the inner transport; public IP literals are their
+#    own validated addresses.
 # 3. Port: must parse as an integer in 1..65535; reject nonnumeric /
 #    out-of-range ports in the guard — never let parts.port raise at
 #    connect time.
@@ -167,38 +175,68 @@ _VALIDATED_ADDRESSES: dict[str, str] = {}
 _logged_rejection_tokens: set[str] = set()
 
 
+def _encode_idna(host: str) -> str | None:
+    """IDNA 2008 ASCII form of ``host``, or ``None`` when the codec rejects
+    it (e.g. underscores, empty labels).
+
+    ONE implementation shared by URL validation, cache keys and transport
+    lookup: the ``idna`` package is the SAME canonical implementation httpx
+    uses to put a hostname on the wire (``httpx/_urlparse.py``:
+    ``idna.encode(host.lower())``). Luna FIX round 1 (cr#522): Python's
+    builtin ``str.encode("idna")`` is IDNA 2003 and disagrees with httpx on
+    hosts like ``faß.de`` (builtin → ``fass.de``; httpx →
+    ``xn--fa-hia.de``).
+    """
+    try:
+        return idna.encode(host).decode("ascii").lower().rstrip(".")
+    except idna.IDNAError:
+        return None
+
+
+def canonicalize_host(host: str) -> str | None:
+    """Strict canonical hostname form: lowercased, IDNA-ASCII encoded,
+    trailing dot removed; ``None`` when the host CANNOT be canonicalized.
+
+    The fetch guard (:func:`is_fetchable_public_url`) canonicalizes the
+    host BEFORE resolution (SOL diagnosis, PR #522): the DNS query, the
+    pin-cache key and the transport lookup key must be ONE canonical
+    string. A host with no canonical form has no stable key, so the guard
+    REJECTS it instead of resolving a raw hostname that the transport would
+    never look up.
+    """
+    stripped = host.strip().lower().rstrip(".")
+    if not stripped:
+        return None
+    return _encode_idna(stripped)
+
+
 def normalize_host(host: str | None) -> str | None:
     """Canonical hostname form for blocking/caching keys (contract 4).
 
     Lowercased, IDN/punycode-normalized, trailing dot removed; ``None``
     passes through as ``None`` and the empty string as ``""``.
 
-    The IDNA encoding uses the ``idna`` package (IDNA 2008) — the SAME
-    canonical implementation httpx uses to put a hostname on the wire
-    (``httpx/_urlparse.py``: ``idna.encode(host.lower())``). Luna FIX
-    round 1 (cr#522): Python's builtin ``str.encode("idna")`` is IDNA
-    2003 and disagrees with httpx on hosts like ``faß.de`` (builtin →
-    ``fass.de``; httpx → ``xn--fa-hia.de``). A guard cache key built with
-    the builtin codec would miss the transport's lookup key, so the
-    hostname would be re-resolved at connect time and the DNS-rebinding
-    pin (contract 2) would silently not apply. Using one implementation
-    for URL validation, cache keys AND transport lookup closes that gap.
+    Uses the SAME ``idna``-package implementation as
+    :func:`canonicalize_host` (Luna FIX round 1, cr#522): one canonical
+    form for URL validation, cache keys AND transport lookup.
 
     Hosts the codec rejects (e.g. underscores) fall back to the lowercased
-    raw form — pinning degrades to pass-through for them, never to a wrong
-    key. Default ports never reach this function: callers derive the host
-    from ``urlsplit().hostname``, which strips the default port itself.
+    raw form — for BLOCK keys the fallback is safe (a refusal of the raw
+    form still blocks that raw form); the fetch guard REJECTS
+    non-canonicalizable hosts up front (:func:`canonicalize_host`), so a
+    fallback key is never a wrong key for an approved host. Default ports
+    never reach this function: callers derive the host from
+    ``urlsplit().hostname``, which strips the default port itself.
     """
     if host is None:
         return None
     host = host.strip().lower().rstrip(".")
     if not host:
         return ""
-    try:
-        encoded = idna.encode(host.lower()).decode("ascii")
-    except idna.IDNAError:
+    encoded = _encode_idna(host)
+    if encoded is None:
         return host
-    return encoded.lower().rstrip(".")
+    return encoded
 
 
 def _is_global_addr(addr: str) -> bool:
@@ -213,6 +251,16 @@ def _is_global_addr(addr: str) -> bool:
     """
     try:
         return ipaddress.ip_address(addr.split("%", 1)[0]).is_global
+    except ValueError:
+        return False
+
+
+def _is_global_literal(host: str) -> bool:
+    """True when ``host`` IS a globally-routable IP literal (SOL diagnosis,
+    PR #522): public IP literals are their own validated addresses, so the
+    guarded transport accepts them without a pin-cache entry."""
+    try:
+        return ipaddress.ip_address(host).is_global
     except ValueError:
         return False
 
@@ -267,21 +315,31 @@ def is_fetchable_public_url(
       ``parts.port`` never raises at connect time;
     * IP literals must be globally routable (contract 1): loopback, RFC1918
       private, link-local incl. cloud metadata, CGNAT 100.64/16, IPv6
-      unique-local and the other non-global ranges are rejected;
+      unique-local and the other non-global ranges are rejected. A PUBLIC
+      IP literal IS its own validated address (SOL diagnosis, PR #522): no
+      DNS lookup is involved, so it needs no pin-cache entry —
+      :class:`PinnedIPTransport` accepts it directly;
     * numeric-only hostnames that are not valid IP literals (``127.1``):
       resolver shortcuts can point at internal targets — rejected;
-    * plain hostnames (contract 1): ALL resolved addresses must be globally
-      routable. A mixed public+private response is REJECTED (fail-closed on
-      ambiguity): the client could connect to any address in the response.
-      DNS failure rejects too (logged once per distinct token, never
-      retry-with-fallback).
+    * plain hostnames: CANONICALIZED BEFORE RESOLUTION (SOL diagnosis,
+      PR #522): :func:`canonicalize_host` produces the IDNA-ASCII form and
+      the resolver is handed THAT canonical string, so the DNS query and
+      the pin-cache key are one and the same string. A host that cannot be
+      canonicalized (IDNAError, e.g. underscores) is REJECTED — it has no
+      stable key. Then (contract 1): ALL resolved addresses must be
+      globally routable. A mixed public+private response is REJECTED
+      (fail-closed on ambiguity): the client could connect to any address
+      in the response. DNS failure rejects too (logged once per distinct
+      token, never retry-with-fallback).
 
     DNS-rebinding mitigation (contract 2): when a hostname is approved, its
     first resolved (global) address is recorded in
-    :data:`_VALIDATED_ADDRESSES` under the NORMALIZED host key
-    (:func:`normalize_host`), and :class:`PinnedIPTransport` makes the
-    fetch connect to that validated IP instead of re-resolving the
-    hostname. ``resolver`` is injectable for tests
+    :data:`_VALIDATED_ADDRESSES` under the CANONICAL host key
+    (:func:`canonicalize_host` — the same string the resolver received and
+    the same key :class:`PinnedIPTransport` looks up), and that transport
+    makes the fetch connect to the validated IP instead of re-resolving the
+    hostname; a guarded request without a recorded destination fails closed
+    there. ``resolver`` is injectable for tests
     (``Callable[[str], list[str]] | None``); ``None`` uses real DNS
     (:func:`resolve_addresses`).
     """
@@ -305,15 +363,21 @@ def is_fetchable_public_url(
     except ValueError:
         if _NUMERIC_HOST_RE.fullmatch(host):
             return False
+        # Canonicalize BEFORE resolution (SOL diagnosis, PR #522): the
+        # resolver, the pin-cache key and the transport lookup key must be
+        # ONE canonical IDNA-ASCII string.
+        canonical = canonicalize_host(host)
+        if canonical is None:
+            _log_rejection_once(host, "hostname cannot be canonicalized (IDNA)")
+            return False
         resolve = resolver if resolver is not None else resolve_addresses
-        addresses = resolve(host)
+        addresses = resolve(canonical)
         if not addresses:
             return False  # DNS failure: resolve_addresses logged it once
         if not all(_is_global_addr(a) for a in addresses):
-            _log_rejection_once(host, "ambiguous DNS: not all addresses global")
+            _log_rejection_once(canonical, "ambiguous DNS: not all addresses global")
             return False
-        key = normalize_host(host)
-        _VALIDATED_ADDRESSES[key if key else host] = addresses[0]
+        _VALIDATED_ADDRESSES[canonical] = addresses[0]
         return True
     return addr.is_global
 
@@ -324,14 +388,23 @@ class PinnedIPTransport(httpx.BaseTransport):
 
     The fetch guard (:func:`is_fetchable_public_url`) approves a hostname
     only when ALL its resolved addresses are globally routable and records
-    one of them in :data:`_VALIDATED_ADDRESSES` under the normalized host
-    key. This transport rewrites such requests to connect to the validated
-    IP directly, so a hostile resolver cannot swap in an internal address
-    between guard time and connect time (TOCTOU). The original ``Host``
-    header and TLS SNI stay on the original hostname, so the server still
-    sees the right virtual host and the certificate is verified against
-    the hostname, not the IP. Hostnames without a recorded validation
-    (IP literals, unvalidated hosts) pass through unchanged.
+    one of them in :data:`_VALIDATED_ADDRESSES` under the CANONICAL host
+    key (:func:`canonicalize_host` — the same string the resolver received,
+    so cache key and lookup key cannot diverge). This transport rewrites
+    such requests to connect to the validated IP directly, so a hostile
+    resolver cannot swap in an internal address between guard time and
+    connect time (TOCTOU). The original ``Host`` header and TLS SNI stay on
+    the original hostname, so the server still sees the right virtual host
+    and the certificate is verified against the hostname, not the IP.
+
+    Fail closed (SOL diagnosis, PR #522): a request WITHOUT a recorded
+    validated destination is REFUSED (:class:`UnapprovedHostError`) instead
+    of falling through to the inner transport — pass-through would
+    re-resolve the hostname at connect time and reopen the DNS-rebinding
+    window contract 2 closes. The one exception: a PUBLIC IP literal IS its
+    own validated address (no DNS lookup is involved), so it passes through
+    unchanged. Hosts the guard itself rejects (non-canonicalizable, private
+    resolutions) never reach this transport.
     """
 
     def __init__(self, inner: httpx.BaseTransport | None = None) -> None:
@@ -346,12 +419,24 @@ class PinnedIPTransport(httpx.BaseTransport):
         key = normalize_host(host) if host else None
         pinned_ip = _VALIDATED_ADDRESSES.get(key) if key else None
         if pinned_ip is None:
-            return self._inner.handle_request(request)
+            # Fail closed (SOL diagnosis, PR #522): no validated
+            # destination recorded for this request. A public IP literal is
+            # its own validated address and passes through; anything else
+            # (an unvalidated hostname) is refused — never handed to the
+            # inner transport for a blind re-resolution.
+            if host and _is_global_literal(host):
+                return self._inner.handle_request(request)
+            raise UnapprovedHostError(
+                f"{request.url}: no validated destination (fetch guard)"
+            )
         try:
             port = parts.port
         except ValueError:
-            # A port httpx accepts but urlsplit rejects: fall back to
-            # pass-through rather than crash the run.
+            # A port httpx accepts but urlsplit rejects: the validated
+            # destination IS recorded (the pin exists); the guard's contract
+            # 3 rejects such URLs before they reach a transport, so this is
+            # a belt-and-braces path: pass through rather than crash the
+            # run.
             return self._inner.handle_request(request)
         host_literal = f"[{pinned_ip}]" if ":" in pinned_ip else pinned_ip
         netloc = f"{host_literal}:{port}" if port else host_literal

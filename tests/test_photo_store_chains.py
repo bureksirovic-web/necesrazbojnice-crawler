@@ -61,13 +61,22 @@ Coverage map (ticket acceptance criteria):
   mixed public+private DNS response is REJECTED (any non-global address
   fails the hostname) and an approved hostname is PINNED to its validated
   address at connection time (Host + TLS SNI preserved; IDN hosts pinned
-  under one canonical IDNA key; out-of-range ports pass through)
+  under one canonical IDNA key; out-of-range ports pass through; an
+  UNVALIDATED host fails closed at the transport, SOL diagnosis PR #522)
                                   -> test_mixed_public_private_dns_response_is_rejected /
                                      test_mixed_dns_response_never_fetched /
                                      test_guard_records_validated_address_for_pinning /
                                      test_pinned_transport_connects_to_validated_ip /
                                      test_idn_hostname_approved_and_pinned_under_canonical_key /
                                      test_pinned_transport_out_of_range_port_passes_through
+* SOL diagnosis (gpt-6.2-sol, head 03857130, PR #522): the guard
+  canonicalizes the host BEFORE resolution (the resolver receives the IDNA
+  ASCII form), rejects hosts that cannot be canonicalized, treats public
+  IP literals as their own validated addresses, and the guarded transport
+  FAILS CLOSED without a validated destination
+                                  -> test_resolver_receives_canonical_host /
+                                     test_guard_rejects_host_that_cannot_be_canonicalized /
+                                     test_public_ip_literal_is_its_own_validated_address
 * live pages carry NO JSON-LD Product block (Luna finding, PR #473):
   sku + image must come from the live inline shape
                                   -> test_live_fixture_extracts_sku_and_image /
@@ -98,7 +107,7 @@ import httpx
 import pytest
 from PIL import Image
 
-from crawler.store.locator import LocatorBlocked, LocatorHttp
+from crawler.store.locator import LocatorBlocked, LocatorHttp, UnapprovedHostError
 from crawler.store.photo_store import CHAIN_IMAGE_LICENSE, PhotoStore
 
 EAN = "3858881320017"
@@ -1470,7 +1479,9 @@ def test_guard_records_validated_address_for_pinning():
 def test_pinned_transport_connects_to_validated_ip():
     """(d) PinnedIPTransport rewrites a validated request to connect to the
     validated IP while keeping the Host header and TLS SNI on the original
-    hostname; unvalidated hosts pass through untouched."""
+    hostname; an UNVALIDATED host fails closed (SOL diagnosis, PR #522):
+    the request is refused and the inner transport is never touched, so no
+    blind re-resolution can slip past the guard."""
     from scripts import photo_store_chains as chains
 
     recorded: list[httpx.Request] = []
@@ -1487,10 +1498,12 @@ def test_pinned_transport_connects_to_validated_ip():
     client = httpx.Client(transport=transport)
     client.get("https://pinned.example/x")
     client.get("https://v6.example:8443/y")
-    client.get("https://other.example/z")  # not validated -> pass-through
+    # Not validated -> fail closed: refused, inner transport never touched.
+    with pytest.raises(UnapprovedHostError):
+        client.get("https://other.example/z")
     client.close()
 
-    assert len(recorded) == 3
+    assert len(recorded) == 2
     first = recorded[0]
     assert str(first.url).startswith("https://93.184.216.34/x")
     assert first.headers["Host"] == "pinned.example"
@@ -1500,10 +1513,6 @@ def test_pinned_transport_connects_to_validated_ip():
     assert str(second.url).startswith("https://[2001:db8::1]:8443/y")
     assert second.headers["Host"] == "v6.example:8443"
     assert second.extensions["sni_hostname"] == "v6.example"
-
-    third = recorded[2]
-    assert str(third.url) == "https://other.example/z"
-    assert "sni_hostname" not in third.extensions
 
 
 def test_idn_hostname_approved_and_pinned_under_canonical_key():
@@ -2383,3 +2392,84 @@ def test_ruling2_multiple_identities_skip_rather_than_guess(tmp_path):
     # The image was never requested: nothing was paired, nothing stored.
     assert "https://www.zoocity.hr/a.jpg" not in seen
     assert not (tmp_path / "zoocity").exists()
+
+
+# ---------------------------------------------------------------------------
+# SOL DIAGNOSIS (gpt-6.2-sol, head 03857130, PR #522): the guard resolved the
+# RAW hostname BEFORE IDNA normalization, so the resolver saw ``faß.de`` while
+# the transport's cache key is the canonical ``xn--fa-hia.de`` — the pin lookup
+# missed and the hostname was re-resolved at connect time. The fix: canonicalize
+# the host BEFORE resolution, reject hosts that cannot be canonicalized, carry
+# the validated address with each guarded request, treat public IP literals as
+# their own validated addresses, and fail closed if the guarded transport lacks
+# a validated destination.
+# ---------------------------------------------------------------------------
+
+
+def test_resolver_receives_canonical_host():
+    """The resolver is handed the CANONICAL (IDNA ASCII) hostname, not the
+    raw unicode form: the guard canonicalizes BEFORE resolution, so the DNS
+    query and the pin-cache key are one and the same string."""
+    from crawler.store import locator
+
+    seen = []
+    assert locator.is_fetchable_public_url(
+        "https://faß.de", resolver=lambda host: seen.append(host) or ["8.8.8.8"]
+    )
+    assert seen == ["xn--fa-hia.de"]
+
+
+def test_guard_rejects_host_that_cannot_be_canonicalized():
+    """A host with NO canonical form (IDNAError, e.g. underscores) is
+    REJECTED before any resolution (SOL diagnosis, PR #522): it has no
+    stable pin-cache key, so it can never be validated for a guarded
+    fetch. The resolver is never consulted."""
+    from crawler.store import locator
+
+    seen = []
+
+    def resolver(host):
+        seen.append(host)
+        return ["8.8.8.8"]
+
+    assert (
+        locator.is_fetchable_public_url("https://foo_bar.example/x", resolver=resolver)
+        is False
+    )
+    assert seen == []  # no DNS query for an uncanonicalizable host
+    assert (
+        locator.is_fetchable_public_url("https://xn--.example/x", resolver=resolver)
+        is False
+    )
+    assert seen == []
+
+
+def test_public_ip_literal_is_its_own_validated_address():
+    """A PUBLIC IP literal IS its own validated address (SOL diagnosis, PR
+    #522): the guarded transport accepts it without a pin-cache entry (no
+    DNS lookup is involved), while a NON-global literal is still refused —
+    fail closed for everything the guard did not validate."""
+    from crawler.store import locator
+
+    recorded: list[httpx.Request] = []
+
+    def inner_handler(request: httpx.Request) -> httpx.Response:
+        recorded.append(request)
+        return httpx.Response(200, text="ok")
+
+    transport = locator.PinnedIPTransport(inner=httpx.MockTransport(inner_handler))
+    locator._VALIDATED_ADDRESSES.clear()
+
+    client = httpx.Client(transport=transport)
+    # Public literal: its own validated address, passes through untouched.
+    client.get("https://8.8.8.8/dns")
+    # Private literal: refused even without the guard (fail closed).
+    with pytest.raises(UnapprovedHostError):
+        client.get("https://127.0.0.1/x")
+    # Unvalidated hostname: refused (fail closed, no blind re-resolution).
+    with pytest.raises(UnapprovedHostError):
+        client.get("https://unvalidated.example/x")
+    client.close()
+
+    assert len(recorded) == 1
+    assert str(recorded[0].url) == "https://8.8.8.8/dns"

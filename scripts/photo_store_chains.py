@@ -661,6 +661,13 @@ def run_zoocity(
             continue
         try:
             html = http.get_text(url)
+        except UnapprovedHostError:
+            # Fail-closed transport (SOL diagnosis, PR #522): the guarded
+            # transport had no validated destination for this request —
+            # refused, counted as rejected (never a blind re-resolution).
+            result.rejected += 1
+            _report_rejected(url, "product URL")
+            continue
         except LocatorBlocked:
             result.blocked += 1
             continue
@@ -695,6 +702,12 @@ def run_zoocity(
             record = store.fetch(
                 ean, CHAIN_SOURCE, image_url, licence=CHAIN_IMAGE_LICENSE
             )
+        except UnapprovedHostError:
+            # Fail-closed transport (SOL diagnosis, PR #522): no validated
+            # destination for the image host — refused, counted rejected.
+            result.rejected += 1
+            _report_rejected(image_url, f"image URL for {url}")
+            continue
         except LocatorBlocked:
             result.blocked += 1
             continue

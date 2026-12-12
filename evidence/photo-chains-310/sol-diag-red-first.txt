@@ -1,0 +1,24 @@
+F                                                                        [100%]
+=================================== FAILURES ===================================
+____________________ test_resolver_receives_canonical_host _____________________
+
+    def test_resolver_receives_canonical_host():
+        """The resolver is handed the CANONICAL (IDNA ASCII) hostname, not the
+        raw unicode form: the guard canonicalizes BEFORE resolution, so the DNS
+        query and the pin-cache key are one and the same string."""
+        from crawler.store import locator
+    
+        seen = []
+        assert locator.is_fetchable_public_url(
+            "https://faß.de", resolver=lambda host: seen.append(host) or ["8.8.8.8"]
+        )
+>       assert seen == ["xn--fa-hia.de"]
+E       AssertionError: assert ['faß.de'] == ['xn--fa-hia.de']
+E         
+E         At index 0 diff: 'faß.de' != 'xn--fa-hia.de'
+E         Use -v to get more diff
+
+tests/test_photo_store_chains.py:2419: AssertionError
+=========================== short test summary info ============================
+FAILED tests/test_photo_store_chains.py::test_resolver_receives_canonical_host
+1 failed in 0.17s

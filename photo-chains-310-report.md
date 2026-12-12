@@ -1007,3 +1007,67 @@ Evidence: evidence/photo-chains-310/luna-r1-idna-red-first.txt,
 luna-r1-idna-green.txt
 
 Blockers: none.
+
+### Addendum — SOL DIAGNOSIS fix (2026-12-12, gpt-6.2-sol diagnosis, PR #522): canonicalize before resolution, fail closed
+
+The SOL diagnosis (head 03857130) identified the remaining gap after two
+Luna review rejections: the guard resolved the RAW hostname BEFORE IDNA
+normalization (`is_fetchable_public_url` handed the resolver `faß.de` while
+the transport's cache key is `xn--fa-hia.de`), and a missing pin fell through
+to the inner transport — a blind re-resolution at connect time. Implementation
+only; the existing ruling (validated destination for every hop) already
+covered this — no new DECISION needed.
+
+Red-first: the diagnosis's failing test `test_resolver_receives_canonical_host`
+was put in FIRST and confirmed red on 03857130 (`AssertionError:
+['faß.de'] != ['xn--fa-hia.de']`), then the fix was implemented to green.
+
+Fix (crawler/store/locator.py):
+
+* `canonicalize_host` (new): strict canonical IDNA-ASCII form; `None` when
+  the host cannot be canonicalized. `normalize_host` and the guard now share
+  ONE `_encode_idna` helper (the `idna` package, IDNA 2008 — the same
+  implementation httpx puts on the wire).
+* `is_fetchable_public_url` canonicalizes the host BEFORE resolution: the
+  resolver receives the canonical string, the pin-cache key is that same
+  string, and a host that cannot be canonicalized (IDNAError, e.g.
+  underscores) is REJECTED before any DNS query.
+* `PinnedIPTransport` FAILS CLOSED: a request without a recorded validated
+  destination raises `UnapprovedHostError` instead of passing through to the
+  inner transport. Public IP literals are their own validated addresses
+  (`_is_global_literal`) and pass through without a cache entry; Host and
+  TLS SNI stay on the original hostname.
+* The strict-403 blocked-host set still keys on `normalize_host` (hostname,
+  port-insensitive, IDNA-normalized) — unchanged.
+* scripts/photo_store_chains.py: `run_zoocity` counts the fail-closed
+  transport refusal as `rejected` (page fetch and image fetch), consistent
+  with the guard's reject accounting.
+
+Tests (tests/test_photo_store_chains.py):
+
+* `test_resolver_receives_canonical_host` — the diagnosis's test, verbatim.
+* `test_guard_rejects_host_that_cannot_be_canonicalized` — IDNAError hosts
+  are refused and the resolver is never consulted.
+* `test_public_ip_literal_is_its_own_validated_address` — public literal
+  passes the guarded transport; private literal and unvalidated hostname
+  fail closed.
+* `test_pinned_transport_connects_to_validated_ip` (d) updated: the old
+  pass-through assertion for an unvalidated host now asserts fail-closed.
+
+Checks (all green, 2026-12-12):
+
+* Red-first: `pytest tests/test_photo_store_chains.py::test_resolver_receives_canonical_host`
+  → 1 failed (`['faß.de'] != ['xn--fa-hia.de']`) with the fix reverted.
+* Green: the 7 guard/pin/IDN tests → 7 passed.
+* `ruff check` → All checks passed. `ruff format --check` → 478 files
+  already formatted. `ty check` → All checks passed.
+* Locator/photo-store suites: `pytest tests/test_photo_store_chains.py
+  tests/test_locator.py tests/test_photo_store.py` → 162 passed, 1 skipped.
+* Full suite: `pytest -q` → 3965 passed, 473 skipped (baseline 3962 + 3 new
+  tests).
+
+Evidence: evidence/photo-chains-310/sol-diag-red-first.txt,
+sol-diag-green.txt, sol-diag-green-ruff.txt, sol-diag-green-ty.txt,
+sol-diag-green-pytest-full.txt
+
+Blockers: none.

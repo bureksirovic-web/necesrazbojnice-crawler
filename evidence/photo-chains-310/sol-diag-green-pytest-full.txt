@@ -1,0 +1,91 @@
+.................................................sssssss.ssss.ssssssss.. [  1%]
+...........ssss......................................................... [  3%]
+........................................................................ [  4%]
+........................................................................ [  6%]
+........................s................s..........s................... [  8%]
+........................................................................ [  9%]
+......................................................................s. [ 11%]
+........................................................................ [ 12%]
+....s.....................................................s............. [ 14%]
+........................................................................ [ 16%]
+........................................................................ [ 17%]
+........................................................................ [ 19%]
+.....................................................s.......s.......... [ 21%]
+........................................................................ [ 22%]
+...................................sss.................ssss............. [ 24%]
+..........................................s............................. [ 25%]
+................................sss........................sssssssssssss [ 27%]
+ss...............................ss..................................... [ 29%]
+.....................................sssssssss.......sssssssssssssssssss [ 30%]
+ss...................................................................... [ 32%]
+................sssss........................s.......................... [ 34%]
+........................................................................ [ 35%]
+........................................................................ [ 37%]
+........................................sssss..................sssssss.s [ 38%]
+...........sssssssss.................................................... [ 40%]
+........................................................................ [ 42%]
+...................................................................s.sss [ 43%]
+ssssss................................................s....sssssss.sss.. [ 45%]
+.......ssssssss......................................................... [ 47%]
+...........................................s............................ [ 48%]
+........................................................................ [ 50%]
+........................................................................ [ 51%]
+........................................................................ [ 53%]
+........................................................................ [ 55%]
+........................................................................ [ 56%]
+........................................................................ [ 58%]
+........................................................................ [ 60%]
+........................................................................ [ 61%]
+........................................................................ [ 63%]
+........................................................................ [ 64%]
+........................................................................ [ 66%]
+........................................................................ [ 68%]
+....................s................................................... [ 69%]
+........................................................................ [ 71%]
+..........................ssss.......................................... [ 73%]
+............................s.............ssss.......................... [ 74%]
+...................................ss................sss....ssssssssss.. [ 76%]
+...............................................ssssssssssssssssssssss..s [ 77%]
+.......sssssss..........sssss........................................... [ 79%]
+....................................................................ssss [ 81%]
+.ss.ssssssssssssssssssssssssssssss.................................sssss [ 82%]
+ssssssssssssss......ssssss.s........ssssssss.......sss............s..... [ 84%]
+.......s.sss.......ssssssssssssssssssssss.ssss....ssss...s.s.s.sssssssss [ 85%]
+ssssss.......ss.sssssss...s..............sssssssssssssss.sssssssss...... [ 87%]
+........................................................................ [ 89%]
+...........................ssssssssss.......sssssss........sssssss...... [ 90%]
+........................................................................ [ 92%]
+...............................sss.ssss................................. [ 94%]
+..........sssssssss.ssssssssssssssss.....ss............................. [ 95%]
+...........................ssssssss.....ssssssssss.ss...........ssssssss [ 97%]
+..sssssssssssssss.......ssss....s....................................... [ 98%]
+..............................................                           [100%]
+=============================== warnings summary ===============================
+.venv/lib/python3.13/site-packages/fastapi/testclient.py:1
+  /home/tomi/worktrees/necesrazbojnice-crawler/photo-chains-310/.venv/lib/python3.13/site-packages/fastapi/testclient.py:1: StarletteDeprecationWarning: Using `httpx` with `starlette.testclient` is deprecated; install `httpx2` instead.
+    from starlette.testclient import TestClient as TestClient  # noqa
+
+tests/test_ljekarna_fett.py::test_main_block_runs
+  <frozen runpy>:130: RuntimeWarning: 'crawler.store.ljekarna_fett' found in sys.modules after import of package 'crawler.store', but prior to execution of 'crawler.store.ljekarna_fett'; this may result in unpredictable behaviour
+
+tests/test_register_contacts.py::test_validate_email_accepts_shapes_and_rejects_garbage
+  /home/tomi/worktrees/necesrazbojnice-crawler/photo-chains-310/tests/test_register_contacts.py:201: StarletteDeprecationWarning: 'HTTP_422_UNPROCESSABLE_ENTITY' is deprecated. Use 'HTTP_422_UNPROCESSABLE_CONTENT' instead.
+    _validate_email(bad)
+
+tests/test_register_contacts.py::test_validate_email_error_never_quotes_the_input
+  /home/tomi/worktrees/necesrazbojnice-crawler/photo-chains-310/tests/test_register_contacts.py:213: StarletteDeprecationWarning: 'HTTP_422_UNPROCESSABLE_ENTITY' is deprecated. Use 'HTTP_422_UNPROCESSABLE_CONTENT' instead.
+    _validate_email(probe_email.replace("example", "exam#ple"))
+
+tests/test_register_contacts.py::test_validate_phone_counts_digits_not_separators
+  /home/tomi/worktrees/necesrazbojnice-crawler/photo-chains-310/tests/test_register_contacts.py:226: StarletteDeprecationWarning: 'HTTP_422_UNPROCESSABLE_ENTITY' is deprecated. Use 'HTTP_422_UNPROCESSABLE_CONTENT' instead.
+    _validate_phone(bad)
+
+tests/test_register_contacts.py::test_validate_phone_error_never_quotes_the_input
+  /home/tomi/worktrees/necesrazbojnice-crawler/photo-chains-310/tests/test_register_contacts.py:236: StarletteDeprecationWarning: 'HTTP_422_UNPROCESSABLE_ENTITY' is deprecated. Use 'HTTP_422_UNPROCESSABLE_CONTENT' instead.
+    _validate_phone("call-me-maybe")
+
+tests/test_zadar.py::test_main_block_runs
+  <frozen runpy>:130: RuntimeWarning: 'crawler.store.zadar' found in sys.modules after import of package 'crawler.store', but prior to execution of 'crawler.store.zadar'; this may result in unpredictable behaviour
+
+-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html
+3965 passed, 473 skipped, 7 warnings in 341.99s (0:05:41)
