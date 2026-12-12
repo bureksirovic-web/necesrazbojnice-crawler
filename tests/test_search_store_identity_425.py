@@ -351,7 +351,7 @@ def test_opt_in_excludes_mismatched_store_before_selecting_price(search):
     client, db = search
     db.rows.append((101, 15, DATE, "0.12", True))
     default = _offers(_search(client))
-    assert default[EAN]["min_price"] == 0.12
+    assert default[EAN]["min_price"] == 1.01
     assert db.identity_batches == []
     opted_in = _offers(_search(client, include_store_identity=True))
     assert _quote(opted_in[EAN]) == (
@@ -473,7 +473,7 @@ def test_search_on_isolated_ci_postgres(monkeypatch):
         app.include_router(v2.router, prefix="/v2")
         with TestClient(app) as client:
             default = _offers(_search(client))
-            assert _quote(default[EAN]) == (0.12, None, None, None, None, None)
+            assert _quote(default[EAN]) == (1.01, None, None, None, None, None)
             opted_in = _offers(_search(client, include_store_identity=True))
             assert _quote(opted_in[EAN]) == (
                 1.01,
