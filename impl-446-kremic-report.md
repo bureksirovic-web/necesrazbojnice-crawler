@@ -103,6 +103,28 @@ encoded extension discovered, `%2e%2e` traversal rejected, link outside
 /cjenici/ rejected. Proving command after the fix: 44 passed
 (test_kremic.py 31 + registry/categories).
 
+## Luna FIX round 2 (2026-12-12)
+
+SOL DIAGNOSIS (gpt-6.2-sol) named the exact failing test; per the owner's
+standing rule it went in FIRST and failed red at head 9c3c0b5e, then the
+fix landed: `keep_row` now rejects a blank (empty or whitespace-only)
+`sifra` — trimmed with the existing case-insensitive lookup, logged, and
+skipped BEFORE the price check — matching the documented contract. The
+diagnosis also corrected the reviewer: the base parser already rejects
+blank IDs downstream (base.py:914, base.py:1025), so this is an early
+guard in keep_row, not a downstream change.
+
+## Rebase onto gh/main (2026-12-12)
+
+Rebased onto main after PR #523 (Ljekarna Bjelovar) merged. Conflicts in
+three registry files (crawler/crawl.py, service/chain_categories.py,
+crawler/cli/daily.py) resolved by KEEPING BOTH the Bjelovar and Kremic
+entries (append, comments preserved). chain_names.py and
+enrichment/stores.csv merged clean; kremic store IDs 10691–10693 remain
+unique (the Bjelovar PR added no stores.csv rows). Post-rebase checks:
+ruff green, ty green, proving command 45 passed, full suite 4,041 passed /
+473 skipped.
+
 ## Deviations / notes
 
 - Owned-files scope: the brief listed only kremic.py + test_kremic.py +
