@@ -60,7 +60,9 @@ class _ScratchPg:
             )
             for _ in range(attempts):
                 try:
-                    self.sql("SELECT 1")
+                    # The temporary server used by initdb accepts socket
+                    # connections before the final TCP server starts.
+                    self.sql("SELECT 1", host="127.0.0.1")
                     break
                 except (subprocess.CalledProcessError, OSError):
                     time.sleep(delay)
@@ -80,7 +82,7 @@ class _ScratchPg:
             stderr=subprocess.DEVNULL,
         )
 
-    def sql(self, statement):
+    def sql(self, statement, *, host=None):
         return subprocess.check_output(
             [
                 "docker",
@@ -88,6 +90,7 @@ class _ScratchPg:
                 "-i",
                 self.name,
                 "psql",
+                *(["-h", host] if host is not None else []),
                 "-XAt",
                 "-v",
                 "ON_ERROR_STOP=1",
@@ -126,6 +129,58 @@ class _ScratchPg:
 
     def stop(self):
         subprocess.call(["docker", "stop", self.name], stdout=subprocess.DEVNULL)
+
+
+@pytest.mark.parametrize("eventually_ready", [True, False])
+def test_bootstrap_waits_for_container_tcp(monkeypatch, eventually_ready):
+    starts = []
+    probes = []
+    removes = []
+    waits = []
+
+    def output(args, **kwargs):
+        probes.append(args)
+        if "-h" not in args:
+            return "1\n"  # initdb's temporary server accepts a socket probe
+        if not eventually_ready or len(probes) == 1:
+            raise subprocess.CalledProcessError(2, args)
+        return "1\n"
+
+    monkeypatch.setattr(
+        subprocess, "check_call", lambda args, **kw: starts.append(args)
+    )
+    monkeypatch.setattr(subprocess, "check_output", output)
+    monkeypatch.setattr(subprocess, "call", lambda args, **kw: removes.append(args))
+    monkeypatch.setattr(time, "sleep", waits.append)
+
+    if eventually_ready:
+        _ScratchPg("bootstrap-test", attempts=2, delay=0.1)
+    else:
+        with pytest.raises(RuntimeError, match="never became ready"):
+            _ScratchPg("bootstrap-test", attempts=2, delay=0.1)
+
+    assert starts == [
+        [
+            "docker",
+            "run",
+            "-d",
+            "--rm",
+            "--name",
+            "bootstrap-test",
+            "-e",
+            "POSTGRES_HOST_AUTH_METHOD=trust",
+            IMAGE,
+        ]
+    ]
+    assert len(probes) == 2
+    for args in probes:
+        assert args[:5] == ["docker", "exec", "-i", "bootstrap-test", "psql"]
+        assert args[args.index("-h") + 1] == "127.0.0.1"
+        assert args[-2:] == ["-c", "SELECT 1"]
+    assert waits == ([0.1] if eventually_ready else [0.1, 0.1])
+    assert removes == (
+        [] if eventually_ready else [["docker", "rm", "-f", "bootstrap-test"]]
+    )
 
 
 @pytest.fixture(scope="module")
