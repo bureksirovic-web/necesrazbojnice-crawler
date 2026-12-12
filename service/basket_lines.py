@@ -20,7 +20,7 @@ from asyncpg import QueryCanceledError
 from fastapi import HTTPException
 from pydantic import BaseModel, Field
 
-from common.barcodes import normalize_barcode
+from common.barcodes import global_ean_key, normalize_barcode
 from service.chain_names import chain_display_name
 from service.listing_queries import PRODUCE_TERMS
 from service.listing_queries import fold_name as _fold
@@ -290,6 +290,8 @@ _STAPLE_EXCLUSIONS = {
     "kava": "salica bijela napitak",
     "secer": "gastro vanilin vanilija rum",
     "pelene": "tetra visekratne",
+    "caj": "vape vaping",
+    "riza": "pas pse feline meso mesa mesom kas pov gov",
 }
 # Croatian inflections cannot be enumerated word-for-word: "VLAŽANI" slipped
 # past the exact list above and wet wipes won as cheapest for "toaletni
@@ -300,6 +302,34 @@ _STAPLE_EXCLUSIONS = {
 # search side, and never for other queries.
 _STEM_EXCLUSIONS = {
     "toaletni papir": ("vlaz",),
+    "caj": ("kupk", "salic", "nikotin"),
+    "riza": (
+        "krek",
+        "pire",
+        "kasic",
+        "desert",
+        "puding",
+        "pudjing",
+        "keks",
+        "mack",
+        "pilet",
+        "perad",
+        "povrc",
+    ),
+}
+_RICE_CHOCOLATE_NAME = re.compile(r"\b(?:cok|coko|cokolad\w*)\b")
+_RICE_DERIVED_NAME = re.compile(
+    r"\b(?:na\s+mli(?:j\w*)?|"
+    r"(?:riba|losos|tuna|goved(?:ina)?|janjetina|svinjetina|patka)\s*/\s*riz(?:a|e|i|u|om))\b"
+)
+_TEA_ACCOMPANIMENT_NAME = re.compile(r"\buz\s+caj\b")
+_CATEGORY_EXCLUSIONS = {
+    "caj": re.compile(r"\b(?:njega tijela|kozmetik\w*)\b"),
+    "riza": re.compile(
+        r"^\s*(?:dog|cat)\s+(?:dry|wet|snacks?|cooked)\b|"
+        r"\b(?:grickalic\w*|djecj\w* hran\w*|gotov\w* jel\w*|"
+        r"hran\w* za (?:ps\w*|mack\w*|kucn\w* ljubimc\w*))\b"
+    ),
 }
 # These staples have a natural dimension even when a quantity has no unit.
 _STAPLE_FAMILIES = {
@@ -363,7 +393,13 @@ def _passes_word_whitelist(display_name: str, query: str) -> bool:
     )
 
 
-def _passes_accessory_guard(display_name: str, query: str) -> bool:
+def _passes_accessory_guard(
+    display_name: str,
+    query: str,
+    category: str | None = None,
+    *,
+    requested_family: QuantityFamily | None = None,
+) -> bool:
     from service.routers import v2 as v2mod
 
     folded = _fold(display_name)
@@ -374,11 +410,22 @@ def _passes_accessory_guard(display_name: str, query: str) -> bool:
     name_words = _words(folded)
     if set(name_words).intersection(exclusions):
         return False
-    if any(
-        word.startswith(stem)
-        for stem in _STEM_EXCLUSIONS.get(term, ())
-        for word in name_words
+    if term == "riza" and (
+        _RICE_CHOCOLATE_NAME.search(folded) or _RICE_DERIVED_NAME.search(folded)
     ):
+        return False
+    if term == "caj" and _TEA_ACCOMPANIMENT_NAME.search(folded):
+        return False
+    category_exclusion = _CATEGORY_EXCLUSIONS.get(term)
+    if category_exclusion is not None and category_exclusion.search(
+        _fold(category or "")
+    ):
+        return False
+    stems = _STEM_EXCLUSIONS.get(term, ())
+    # A volume on a bare tea line explicitly asks for a beverage.
+    if term == "caj" and requested_family is not QuantityFamily.VOLUME:
+        stems += ("leden",)
+    if any(word.startswith(stem) for stem in stems for word in name_words):
         return False
     return not v2mod._payload_accessory_demoted({"name": folded}, query)
 
@@ -722,17 +769,39 @@ async def _query_line_candidates(
         ids,
         chain_ids,
     )
+    requested_family = _requested_family(line)
+    # Dry tea may be listed by weight or by count. For unitless tea lines,
+    # compare the retail pack prices in either family and keep drinks out.
+    plain_dry_tea = _fold(line.query) == "caj" and requested_family is None
+    # An abbreviated listing can omit the chocolate marker entirely. Use
+    # explicit sibling evidence only under the same globally scoped product.
+    chocolate_ids = (
+        {
+            row["product_id"]
+            for row in cp_rows
+            if _RICE_CHOCOLATE_NAME.search(_fold(row["name"] or ""))
+            and global_ean_key(product_by_id.get(row["product_id"], {}).get("ean"))
+        }
+        if _fold(line.query) == "riza"
+        else set()
+    )
     cp_by_id = {
         row["id"]: dict(row)
         for row in cp_rows
         if row["name"]
+        and row["product_id"] not in chocolate_ids
         and rules.accepts(row["name"], row.get("category"))
         and (
             rules.required_name
             or fuzzy_only
             or _passes_word_whitelist(row["name"], line.query)
         )
-        and _passes_accessory_guard(row["name"], line.query)
+        and _passes_accessory_guard(
+            row["name"],
+            line.query,
+            row.get("category"),
+            requested_family=requested_family,
+        )
     }
     price_rows = await v2mod._latest_prices(list(cp_by_id), today, store_ids)
     staple_family = (
@@ -740,7 +809,6 @@ async def _query_line_candidates(
         if rules.anchor
         else _STAPLE_FAMILIES.get(_fold(line.query))
     )
-    requested_family = _requested_family(line)
     family = requested_family or staple_family
     groups: dict[tuple[Any, ...], tuple[_Candidate | None, list[tuple[int, int]]]] = {}
     for ordinal, row in enumerate(price_rows):
@@ -770,7 +838,10 @@ async def _query_line_candidates(
         if candidate is not None:
             occurrences.append((ordinal, store_id))
     comparable = [
-        (cand, occurrences) for cand, occurrences in groups.values() if cand is not None
+        (cand, occurrences)
+        for cand, occurrences in groups.values()
+        if cand is not None
+        and (not plain_dry_tea or cand.family is not QuantityFamily.VOLUME)
     ]
     if not comparable:
         return {}, []
@@ -797,7 +868,7 @@ async def _query_line_candidates(
             family = QuantityFamily.MASS
         elif QuantityFamily.PIECE in present:
             family = QuantityFamily.PIECE
-    if family is None and comparable:
+    if family is None and comparable and not plain_dry_tea:
         coverage: dict[QuantityFamily, set[int]] = {}
         for cand, occurrences in comparable:
             coverage.setdefault(cand.family, set()).update(
@@ -815,7 +886,7 @@ async def _query_line_candidates(
     priced = [
         (cand, occurrences, _pack_count(line, cand))
         for cand, occurrences in comparable
-        if cand.family == family
+        if plain_dry_tea or cand.family == family
     ]
     # #1689 rule 5: a brand-only line with no size (čokolino, nutella,
     # cedevita) ranks the store's MODAL normalized pack size — counted as
@@ -825,6 +896,7 @@ async def _query_line_candidates(
     brand_only = (
         line.unit is None
         and not produce_line
+        and not plain_dry_tea
         and _fold(line.query) not in _STAPLE_FAMILIES
         and _fold(line.query) not in _RETAIL_PACKS
     )
