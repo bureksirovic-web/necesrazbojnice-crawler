@@ -18,8 +18,11 @@ Coverage (binding decision, issue #307): the denominator counts distinct
 valid Konzum EANs that have ``chain_prices`` rows across >= 2 distinct
 chains (schemas per service/db/psql.sql products/chain_products/
 chain_prices); the numerator requires a STORED Konzum photo for that EAN.
-The measured fraction is printed; any shortfall below 70% is explained per
-EAN (no image on page / fetch failed / not in cache).
+The measured fraction is printed; any shortfall below 70% is explained by
+an exact reason breakdown (``shortfall_by_reason`` / ``shortfall_total``:
+no image on page / fetch failed / stale original / not in cache), with the
+per-EAN map optional and capable via ``--shortfall-limit`` so a
+six-figure shortfall does not bloat the evidence artifact.
 
 Mandatory rules honored:
 - never fetches a product page or the sitemap: reads only the facts cache;
@@ -401,6 +404,7 @@ async def run(
     http: LocatorHttp | None = None,
     force: bool = False,
     allow_tmp_root: bool = False,
+    shortfall_limit: int | None = None,
 ) -> dict[str, object]:
     """Full pipeline; returns the stats dict the report quotes.
 
@@ -504,6 +508,18 @@ async def run(
             else:
                 shortfall[ean] = "not_in_cache_or_unmatched"
 
+    # Always report the shortfall size and its reason breakdown so the report
+    # can explain any coverage below 70% without shipping a per-EAN map that
+    # can reach six figures (issue #483). ``shortfall_limit`` (CLI
+    # --shortfall-limit) caps the per-EAN map for the evidence artifact; the
+    # summary below stays exact regardless.
+    shortfall_total = len(shortfall)
+    shortfall_by_reason: dict[str, int] = {}
+    for reason in shortfall.values():
+        shortfall_by_reason[reason] = shortfall_by_reason.get(reason, 0) + 1
+    if shortfall_limit is not None:
+        shortfall = dict(sorted(shortfall.items())[:shortfall_limit])
+
     stats: dict[str, object] = {
         "pages": coll.pages,
         "with_image_url": coll.with_image_url,
@@ -515,6 +531,8 @@ async def run(
         "coverage_denominator": den,
         "coverage": coverage,
         "failed": [list(f) for f in failed],
+        "shortfall_total": shortfall_total,
+        "shortfall_by_reason": shortfall_by_reason,
         "shortfall": shortfall,
         "warnings": warnings,
     }
@@ -552,6 +570,16 @@ def main() -> None:
         action="store_true",
         help="re-download photos even when the store already has them",
     )
+    ap.add_argument(
+        "--shortfall-limit",
+        type=int,
+        default=None,
+        metavar="N",
+        help="cap the per-EAN shortfall map in the output to the first N "
+        "entries (the exact shortfall_total and shortfall_by_reason summary "
+        "is always reported); use for evidence artifacts so a six-figure "
+        "shortfall does not bloat the file (issue #483)",
+    )
     args = ap.parse_args()
 
     live_dsn = args.live_dsn
@@ -568,6 +596,7 @@ def main() -> None:
                 staging_dsn=args.staging_dsn,
                 live_dsn=live_dsn,
                 force=args.force,
+                shortfall_limit=args.shortfall_limit,
             )
         )
     except Exception as exc:  # noqa: BLE001 - report, never traceback-spam

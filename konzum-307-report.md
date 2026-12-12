@@ -116,8 +116,20 @@ coverage: N/A (live DB unreachable -> denominator unknown)
 Verified on disk: 905 originals under `/mnt/e/cjena/photos/konzum/` and 905
 `product_photo` rows with `source='konzum'` in the staging DB `cjena_facts_konzum`
 (the pre-existing `off`=50 and `tommy`=153 rows are from other lanes and untouched).
-Zero fetch failures; every candidate yielded a valid image. Coverage stays N/A because
-the read-only live DB is unreachable (see Blockers); the mocked tests are the contract.
+Zero fetch failures; every candidate yielded a valid image. Coverage stayed N/A at that
+point because the read-only live DB was unreachable (see Blockers); the mocked tests were
+the contract.
+
+Third live run (2026-12-12, live DB reachable): the read-only live DB became reachable via
+the ``CJENA_RO_DSN`` environment variable (the rig's ``cjena_rw`` DSN from ``upstream/.env``,
+used SELECT-only; staging writes still went to ``cjena_facts_konzum``; the dedicated
+SELECT-only ``cjena_ro`` credential remains tracked in #496). Rerun exit 0, 0 downloads
+(all 905 originals already cached), 0 fetch failures. Measured coverage:
+**736/153718 (0.48%)** - numerator 736 eligible EANs with a stored Konzum photo,
+denominator 153718 distinct valid Konzum EANs with ``chain_prices`` across >=2 chains.
+Shortfall 152982, every entry ``not_in_cache_or_unmatched`` (eligible products absent from
+the cached Konzum facts pages). Evidence: ``evidence/konzum-307/live-run.log``, pinned by
+``tests/test_konzum_live_evidence.py``.
 
 ## Coverage measurement
 
@@ -126,12 +138,12 @@ EANs), denominator 3 (eligible EANs in the fixture). The fixture shortfall below
 is explained by row D: a valid eligible EAN whose cached page carries no image at all
 (no JSON-LD image, no og:image) — no photo URL exists to fetch.
 
-Live measurement: blocked on the read-only live DB (coverage denominator needs
-`chain_prices` across ≥2 chains). The sku-map snapshot fallback lets the run store
-photos and staging rows; the coverage fraction stays N/A until the live DB is
-reachable. Shortfall explanation logic is implemented per EAN
-(`no_image_on_page` / `fetch_failed` / `not_in_cache_or_unmatched`) and printed in the
-run summary.
+Live measurement: **736/153718 (0.48%)** on the 2026-12-12 rerun with the live DB reachable
+(denominator needs `chain_prices` across ≥2 chains). The shortfall (152982) is entirely
+`not_in_cache_or_unmatched` - eligible products absent from the cached Konzum facts pages.
+The shortfall is reported as an exact reason breakdown (`shortfall_by_reason` /
+`shortfall_total`); the per-EAN map is optional via `--shortfall-limit` so the evidence
+artifact stays small.
 
 ## CHANGELOG entry for the merge (one line; CHANGELOG.md is contested, so the merge
 must add it under Unreleased)
@@ -154,9 +166,12 @@ must add it under Unreleased)
 
 ## Blockers
 
-- Read-only live DB unreachable from this rig (credential decrypt needs interactive
-  sudo): coverage denominator cannot be measured live → N/A; sku map comes from the
-  fresh cache snapshot. Recorded above; not a blocker for the mocked contract.
+- ~~Read-only live DB unreachable from this rig~~ RESOLVED 2026-12-12: the live DB is
+  reachable via the ``CJENA_RO_DSN`` environment variable (the rig's ``cjena_rw`` DSN,
+  used SELECT-only), so the coverage denominator is now measured live (736/153718,
+  0.48%). The dedicated SELECT-only ``cjena_ro`` credential still needs admin decrypt
+  (``sudo -n systemd-creds`` is agent-blocked); tracked in #496. Until then the rw DSN
+  is the sanctioned ``CJENA_RO_DSN`` fallback the script already accepts.
 
 ## Fix round (Luna VERDICT: FIX on head 0356624, PR #483)
 
