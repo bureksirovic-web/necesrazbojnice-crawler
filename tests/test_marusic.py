@@ -757,16 +757,23 @@ def test_unknown_branch_marks_incomplete(monkeypatch):
         raise OSError(f"unexpected URL requested: {url}")
 
     monkeypatch.setattr(crawler, "fetch_text", fake_fetch)
-    monkeypatch.setattr(
-        crawler, "fetch_binary", lambda url, fp, **kw: fp.write(xml_doc(ROW_PHOTODERM))
-    )
+    downloaded: list[str] = []
+
+    def fake_fetch_binary(url, fp, **kw):
+        downloaded.append(url)
+        fp.write(xml_doc(ROW_PHOTODERM))
+
+    monkeypatch.setattr(crawler, "fetch_binary", fake_fetch_binary)
     with pytest.raises(CrawlerBlocked):
         list(crawler.iter_stores(datetime.date(2026, 12, 11)))
     assert crawler.blocked is True
     # The unknown branch must stop the run before the S3 robots fetch and
     # before any download; if it were silently skipped the run would
-    # proceed with zero stores and no error.
+    # proceed with zero stores and no error. Luna FIX (PR #538): the
+    # binary downloads are recorded too, so a regression that downloads
+    # the unknown branch fails here — an unrecorded stub would pass.
     assert fetched == [WWW_ROBOTS_URL, INDEX_URL]
+    assert downloaded == []
 
 
 def test_two_stores_yielded_with_distinct_ids(monkeypatch):

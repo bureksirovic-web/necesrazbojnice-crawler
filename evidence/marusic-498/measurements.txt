@@ -28,4 +28,4 @@ Nit 5 — empty-SifraArtikla rows (measured):
   row" for both drops: stale for the second row. The drop-empty-Sifra
   behavior is correct (the base rejects rows without product_id, logged);
   comment-only fix in crawler/cli/daily.py.
-  Suite count at this head: 4173 passed, 473 skipped, 0 failed (full-suite.txt).
+  Suite count at this head: 4180 passed, 473 skipped, 0 failed (full-suite.txt).
