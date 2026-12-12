@@ -1725,3 +1725,78 @@ def test_endpoint_query_chosen_price_date_and_is_special(
     # EAN line chosen keys are exactly ean, name, pack, price, unit_price.
     ean_line = body["stores"][0]["lines"][2]
     assert set(ean_line["chosen"]) == {"ean", "name", "pack", "price", "unit_price"}
+
+
+def test_endpoint_query_chosen_price_date_is_per_store(monkeypatch):
+    """Refuter follow-up (crawler#311): the winning-row metadata is read
+    by ordinal from the same price_rows sequence the winners loop was
+    built from. With two stores carrying DIFFERENT dates and discounts on
+    the same listing, each store's chosen must carry its OWN row's
+    metadata — no leak across stores, no ordinal mix-up."""
+    town = {"id": 1, "slug": "fakestown", "name": "Fakestown", "lat": 45.0, "lon": 18.0}
+    stores = [
+        {
+            "store_id": 1,
+            "chain_code": "lidl",
+            "store_code": "S1",
+            "address": "Ulica 1",
+            "lat": 45.0,
+            "lon": 18.0,
+        },
+        {
+            "store_id": 2,
+            "chain_code": "spar",
+            "store_code": "S2",
+            "address": "Ulica 2",
+            "lat": 45.1,
+            "lon": 18.1,
+        },
+    ]
+    products = [{"id": 10, "ean": "111", "name": None}]
+    chain_products = [
+        {
+            "id": 100,
+            "product_id": 10,
+            "code": "c10",
+            "name": "MLIJEKO 2,4 L",
+            "unit": "L",
+            "quantity": "2,4",
+        }
+    ]
+    # Interleaved rows: store 2 first in row order, each store with a
+    # different date and a different discount state.
+    prices = {
+        100: {
+            2: {
+                "price_date": date(2025, 3, 4),
+                "regular_price": Decimal("3.00"),
+                "special_price": Decimal("2.40"),
+                "eff_price": Decimal("2.40"),
+            },
+            1: {
+                "price_date": date(2025, 1, 2),
+                "regular_price": Decimal("2.40"),
+                "special_price": Decimal("2.40"),
+                "eff_price": Decimal("2.40"),
+            },
+        }
+    }
+    matches = {"mlijeko": [(10, 0.9)]}
+    client = _make_client(
+        monkeypatch, town, stores, products, chain_products, prices, matches
+    )
+
+    r = client.post(
+        "/v2/basket/lines",
+        json={"town": "fakestown", "lines": [{"query": "mlijeko", "amount": 1}]},
+    )
+    assert r.status_code == 200, r.text
+    body = r.json()
+    by_id = {s["store_id"]: s for s in body["stores"]}
+    s1, s2 = by_id[1], by_id[2]
+    # Store 1: regular date, no discount.
+    assert s1["lines"][0]["chosen"]["price_date"] == "2025-01-02"
+    assert s1["lines"][0]["chosen"]["is_special"] is False
+    # Store 2: its own later date and its own discount state.
+    assert s2["lines"][0]["chosen"]["price_date"] == "2025-03-04"
+    assert s2["lines"][0]["chosen"]["is_special"] is True
