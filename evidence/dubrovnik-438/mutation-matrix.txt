@@ -67,3 +67,28 @@ KILLED    M19: case-insensitive price lookup disabled
           tests: tests/test_dubrovnik.py::test_keep_row_case_insensitive_price_lookup
           detail: E       AssertionError: assert False is True
 mutants killed: 21/21
+
+
+=== mutation-run history (#497 nit 1, appended 2026-12-12) ===
+
+The matrix above is the FINAL re-verified state (21/21 killed). The
+earlier run outputs referenced by review-495 were recorded as narrative
+only and their raw logs were not preserved in this evidence file; the
+sequence is reconstructed here from the review-495 narrative
+(/tmp/review-495/review-495-report.md, scratch, no longer present) so
+the trail is complete:
+
+- Run 1 (initial): 4 mutants SURVIVED — M4 (date filter disabled),
+  M6 (robots 403 dropped from fail-closed set), M10 (raw traversal
+  check disabled), M15 (services/USLUGE files accepted). The surviving
+  mutants were not uniquely pinned by the tests at that point.
+- Tests were then strengthened so each of the four is pinned by a
+  dedicated test (test_get_index_page_skips_files_published_after_the_date,
+  test_robots_403_blocks_the_chain, test_raw_traversal_href_rejected_before_folding,
+  test_file_pattern_rejects_services_and_foreign_shapes).
+- Runs 2-3 (re-verification): all four killed; final state is the
+  21/21 matrix above.
+
+Provenance: this note is a labeled reconstruction of the review-495
+narrative (original run outputs not preserved); the 21/21 matrix above
+is the verified current state.
