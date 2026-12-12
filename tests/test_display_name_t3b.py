@@ -12,7 +12,8 @@ from test_api_names_rc7 import catalog, fixture_client  # noqa: F401
 
 
 def test_list_and_filtered_search_share_unfiltered_display_name(
-    fixture_client, catalog
+    fixture_client,  # noqa: F811
+    catalog,  # noqa: F811
 ):
     client = fixture_client
     search = client.get("/v2/search/", params={"q": "apple", "chains": "spar"})
@@ -41,7 +42,7 @@ def test_list_and_filtered_search_share_unfiltered_display_name(
     assert catalog.identity_calls == 2
 
 
-def test_stored_display_name_wins_in_list(catalog, fixture_client):
+def test_stored_display_name_wins_in_list(catalog, fixture_client):  # noqa: F811
     # The stored display_name outranks the canonical listing-derived name,
     # exactly as in _assemble_products.
     catalog.products[0]["display_name"] = "Stored Apple Name"
@@ -53,7 +54,7 @@ def test_stored_display_name_wins_in_list(catalog, fixture_client):
     assert product["raw_name"] is None
 
 
-def test_empty_list_page_skips_identity_lookup(catalog, fixture_client):
+def test_empty_list_page_skips_identity_lookup(catalog, fixture_client):  # noqa: F811
     catalog.products = []
     listing = fixture_client.get("/v2/products/list/", params={"cursor": 0, "limit": 1})
     assert listing.status_code == 200, listing.text
