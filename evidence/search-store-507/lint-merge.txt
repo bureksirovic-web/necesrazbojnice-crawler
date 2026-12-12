@@ -1,0 +1,4 @@
+All checks passed!
+2 files already formatted
+All checks passed!
+EXIT=0
