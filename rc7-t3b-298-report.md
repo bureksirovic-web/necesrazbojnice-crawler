@@ -9,9 +9,9 @@ Lane rc7-t3b-298, branch `lane/rc7-t3b-298`, from main 546a1f37. Data-clearance:
   - `products_list` (`/v2/products/list/`) now calls the same helper and resolves `display_name` with the `_assemble_products` precedence: stored `display_name` wins, then the canonical name from the UNFILTERED EAN listing set, then the legacy product name. ONE batched identity lookup per page.
   - Response keys unchanged (no `name_source`, per the binding IMPLEMENTATION decision); `name` and `raw_name` stay legacy byte-identical (#889/#295); ranking, quantities, prices, barcode normalization, #222 suffixes, basket endpoints, pagination SQL untouched.
 
-## Tests (tests-first, RED alone committed as 8c765759)
+## Tests (tests-first, RED alone committed as ebbd2036)
 
-New `tests/test_display_name_t3b.py` (reuses the T3a `_CatalogFixture` per the guide):
+Moved into the guide proving file `tests/test_api_names_rc7.py` after the T3a tests (reuses its `_CatalogFixture`; per the ENRICHED guide, the guide proving line runs this file):
 
 1. `test_list_and_filtered_search_share_unfiltered_display_name` — `/v2/search/?q=apple&chains=spar` and `/v2/products/list/?cursor=0&limit=1` return the same EAN and `display_name == "Golden apple classic"`; list `name`/`raw_name` are `None`; `next_cursor == 1`, `has_more is True`; `catalog.identity_calls == 2` (one per request). RED before implementation: list returned `display_name=None`.
 2. `test_stored_display_name_wins_in_list` — stored display_name outranks canonical listings.
@@ -20,7 +20,7 @@ New `tests/test_display_name_t3b.py` (reuses the T3a `_CatalogFixture` per the g
 ## Proving commands (run in this worktree)
 
 ```
-uv run --frozen pytest tests/test_display_name_t3b.py            # 3 passed (green); 1 failed at RED head (evidence/rc7-t3b-298/red.txt)
+uv run --frozen pytest tests/test_api_names_rc7.py tests/test_product_names_889.py tests/test_search_relevance_128.py -q   # guide command: 50 passed, 2 skipped (evidence/rc7-t3b-298/green.txt); RED at ebbd2036: list display_name None (evidence/rc7-t3b-298/red.txt)
 uv run --frozen pytest tests/test_api_names_rc7.py tests/test_product_names_889.py tests/test_search_relevance_128.py -k 'not live'   # guide's command: 47 passed, 2 deselected
 uv run --frozen pytest tests/test_display_name_t3b.py tests/test_api_names_rc7.py tests/test_product_names_889.py tests/test_search_relevance_128.py tests/test_product_names_rc7.py tests/test_enrichment_names_rc7.py -k 'not live'   # 81 passed
 uv run --frozen pytest tests/test_v2_public.py tests/test_rowcap188.py tests/test_threat_controls.py -k 'not live'   # 12 passed, 25 skipped (DB-backed skips), list endpoint unaffected
@@ -37,9 +37,9 @@ Lane check (full): `uv run --frozen ruff check` clean; `uv run --frozen pytest -
 
 ## Rollback
 
-`git revert` of 12620601 (impl); the RED test commit 8c765759 stays valid documentation. No DB migration, no config, no prod units touched.
+`git revert` of 175ed8d2 (impl, post-rebase); the RED test commit ebbd2036 stays valid documentation. Branch head after this report update: the commit carrying it (cited in the lane report to the orchestrator). No DB migration, no config, no prod units touched.
 
 ## Evidence
 
 - `evidence/rc7-t3b-298/red.txt` — RED at 8c765759 (list `display_name None`).
-- `evidence/rc7-t3b-298/green.txt` — guide's prove set + T3b: 50 passed, 2 deselected.
+- `evidence/rc7-t3b-298/green.txt` — guide proving command, final head: 50 passed, 2 skipped.
