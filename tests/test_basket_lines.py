@@ -1655,7 +1655,9 @@ def test_nearby_suggestions_live_in_a_dedicated_per_line_structure(offers_api):
         ({"eff_price": Decimal("2.40")}, False),
     ],
 )
-def test_endpoint_query_chosen_price_date_and_is_special(monkeypatch, row, expected_special):
+def test_endpoint_query_chosen_price_date_and_is_special(
+    monkeypatch, row, expected_special
+):
     """crawler#311 (A1-BUCKETS#4): the chosen payload carries the winning
     price row's observation date (ISO) and the strict discount flag
     (special_price is not None and < regular_price). EAN lines, ranking and
