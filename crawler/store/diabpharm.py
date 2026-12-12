@@ -204,7 +204,15 @@ class DiabpharmCrawler(BaseCrawler):
         # every User-agent block would block this crawler even though its
         # user agent is allowed. A group matches when one of its
         # user-agent entries equals, contains or is contained in
-        # USER_AGENT (case-insensitive); when no specific group matches,
+        # USER_AGENT (case-insensitive; the exact match is the substring
+        # case in both directions). Both substring directions are pinned
+        # by tests (#510 nit 1): the forward direction (entry is a
+        # substring of USER_AGENT, e.g. the product token
+        # "cjena-hr-crawler") and the reverse direction (USER_AGENT is a
+        # substring of the entry) are each covered; a bare word like
+        # "crawler" that appears in both directions is intentionally
+        # matched — conservative, and it can only ever apply MORE rules,
+        # never fewer. When no specific group matches,
         # the "*" group applies; when neither exists the file publishes no
         # rules for this crawler (the RFC 9309 group selection).
         groups: list[tuple[list[str], list[str], list[str]]] = []
@@ -251,9 +259,22 @@ class DiabpharmCrawler(BaseCrawler):
 
         raw_disallows: list[str] = []
         raw_allows: list[str] = []
+        seen_disallows: set[str] = set()
+        seen_allows: set[str] = set()
         for _uas, allows, disallows in selected:
-            raw_allows.extend(allows)
-            raw_disallows.extend(disallows)
+            # Dedup by rule text across the selected groups (#510): a
+            # repeated rule (within one group or across groups) applied
+            # twice was idempotent — the identical pattern always scores
+            # the same length — but noisy. First occurrence wins, order
+            # kept.
+            for rule in allows:
+                if rule not in seen_allows:
+                    seen_allows.add(rule)
+                    raw_allows.append(rule)
+            for rule in disallows:
+                if rule not in seen_disallows:
+                    seen_disallows.add(rule)
+                    raw_disallows.append(rule)
 
         # State complete only now: mark loaded last, so a failure above
         # leaves the next crawl eligible to retry.
