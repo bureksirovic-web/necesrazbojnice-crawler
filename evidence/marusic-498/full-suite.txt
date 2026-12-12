@@ -1,0 +1,2 @@
+4180 passed, 473 skipped, 7 warnings in 356.35s (0:05:56)
+# full suite on the Luna-FIX-round-3 head (merge of gh/main c7ea4a77 + recorded-download assert)
