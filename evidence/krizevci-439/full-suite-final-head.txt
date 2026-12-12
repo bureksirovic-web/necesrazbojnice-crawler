@@ -1,0 +1,13 @@
+# Full-suite gate log at the final head of this debt lane (#491 nit 4)
+# Command: uv run --frozen pytest -q
+# Head: b86f4725 (the lane's committed bytes; +1 test vs the pre-lane head)
+# Date: 2026-12-12
+#
+# This completes the trail from the historical evidence in this directory
+# (pytest-full.log 3445 passed and gate-full-postmerge.log 3478 passed,
+# both at older heads). The delta over the pre-lane gate log is this
+# lane's single new test (test_keep_row_guard_directly_pins_the_price_gate)
+# plus main's later lanes; the docstring fix adds no test.
+
+  4170 passed, 473 skipped, 7 warnings in 371.02s (0:06:11)
+EXIT=0
