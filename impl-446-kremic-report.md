@@ -125,6 +125,38 @@ unique (the Bjelovar PR added no stores.csv rows). Post-rebase checks:
 ruff green, ty green, proving command 45 passed, full suite 4,041 passed /
 473 skipped.
 
+## SOL DIAGNOSIS fix — zero unit price (2026-12-12, cr#525)
+
+A second SOL DIAGNOSIS (posted after the blank-sifra round) named the
+failing behaviour: the parser returned `Decimal('0.00')` for a row with a
+zero `cijena_za_jedinicu_mjere`. The base parser preserves numeric zero
+and falls back to the retail price only for `None` (base.py:747,
+872-873), so a published zero never fell back.
+
+Red-first (per the workflow rule): the failing test
+`test_zero_unit_price_falls_back_to_retail_price` went in FIRST (ea69b5d1)
+and failed red at head c9be630c:
+
+    >       assert [p.unit_price for p in products] == [Decimal("5.00")]
+    E       AssertionError: assert [Decimal('0.00')] == [Decimal('5.00')]
+    E         At index 0 diff: Decimal('0.00') != Decimal('5.00')
+    FAILED tests/test_kremic.py::test_zero_unit_price_falls_back_to_retail_price
+    1 failed in 0.32s
+
+(evidence/impl-446-kremic/red-first-zero-unit-price.log). The fix
+(ac40fc95) clears a nonpositive or nonfinite `unit_price` to `None` in
+`fix_product_data` BEFORE `super()`, so the base unit_price = price
+fallback covers the row; `is_finite()` is checked first because
+`Decimal('NaN') <= 0` raises `InvalidOperation`. 7 of 8,197 live rows
+were affected. A refuter follow-up (43e7441c) parametrizes the
+nonfinite/negative cases (NaN, ±Inf, -1.00) — all fall back to 5.00.
+
+Green at the final head (70acd57b): test_kremic.py 37 passed; `ruff
+check`, `ruff format --check` and `ty check` green (the one-line guard
+form landed with 70acd57b after CI's `ruff format --check --diff`
+flagged the multi-line shape). Full-suite re-run at the final head:
+4,046 passed / 473 skipped (exit 0).
+
 ## Deviations / notes
 
 - Owned-files scope: the brief listed only kremic.py + test_kremic.py +
