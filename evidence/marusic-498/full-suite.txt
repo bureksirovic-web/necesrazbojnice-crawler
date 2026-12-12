@@ -1,12 +1,12 @@
 # Full-suite summary at lane head (nit 4, #498)
 # Command: uv run --frozen pytest -q
 # Date: 2026-12-12
-# Pushed head: d9df28d3 (lane changes + gh/main merged)
+# Pushed head: merge of the lane into gh/main 84c8a7cc (docs-only follow-up on top)
 # Note: the merged PR #494 body says 3439; the paused run recorded head 3569.
-# Measured at the pushed head d9df28d3: below. The merged PR body is NOT edited.
+# Measured at the pushed head (docs-only, suite count unchanged): below. The merged PR body is NOT edited.
 
   <frozen runpy>:130: RuntimeWarning: 'crawler.store.zadar' found in sys.modules after import of package 'crawler.store', but prior to execution of 'crawler.store.zadar'; this may result in unpredictable behaviour
 
 -- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html
-4162 passed, 473 skipped, 7 warnings in 359.54s (0:05:59)
+4173 passed, 473 skipped, 7 warnings in 368.55s (0:06:08)
 EXIT=0
