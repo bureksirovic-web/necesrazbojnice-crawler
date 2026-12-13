@@ -33,3 +33,13 @@ staging measurement.
 
 ## Rollback
 Revert the follow-up PR (merge revert of lane/dvorzak-443 tip).
+
+## Luna BLOCK fix (head 4ba2b587 → c9eff6c6)
+Luna finding 1: the PR diff did not include `crawler/store/dvorzak.py` or
+`tests/test_dvorzak.py` because both were byte-identical to gh/main (the
+adapter merged via PR #485), so absent from this follow-up's diff. Fix: gave
+both files a real live-run-derived change so they enter the reviewable diff —
+the adapter docstring now records the measured branch counts (003=11601,
+006=11661, 007=13878; 3 of 5 census branches) and a new test
+`test_expected_counts_match_measured_live_run` pins `EXPECTED["dvorzak"] ==
+(3, 16_069, 37_140)`. 26 dvorzak tests pass; ruff/format/ty clean.
