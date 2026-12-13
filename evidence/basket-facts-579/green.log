@@ -1,0 +1,16 @@
+== tests/test_basket_facts_579.py ==
+-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html
+7 passed, 1 warning in 0.76s
+
+== oracle (fixture mode, verify) ==
+PASS dakovo_owner
+PASS dakovo_sized
+PASS zagreb_owner
+PASS zagreb_sized
+PASS drenje_owner
+PASS drenje_sized
+oracle PASS
+oracle exit=0
+
+== full suite ==
+4426 passed, 475 skipped, 7 warnings in 383.61s (0:06:23)

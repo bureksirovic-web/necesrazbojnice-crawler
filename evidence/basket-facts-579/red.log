@@ -1,0 +1,856 @@
+Using CPython 3.13.15
+Creating virtual environment at: .venv
+Installed 86 packages in 441ms
+FFFFFFF                                                                  [100%]
+=================================== FAILURES ===================================
+_________________ test_tikvice_ineligible_line_excludes_winner _________________
+
+monkeypatch = <_pytest.monkeypatch.MonkeyPatch object at 0x7f9409c2cd60>
+
+    def test_tikvice_ineligible_line_excludes_winner(monkeypatch):
+        monkeypatch.setenv("BASKET_FACTS", "1")
+>       client = _tikvice_fixture(monkeypatch)
+                 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+tests/test_basket_facts_579.py:213: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+tests/test_basket_facts_579.py:193: in _tikvice_fixture
+    _make_client(
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+monkeypatch = <_pytest.monkeypatch.MonkeyPatch object at 0x7f9409c2cd60>
+town_row = {'id': 1, 'slug': 'fakestown', 'name': 'Fakestown', 'lat': 45.0, ...}
+stores = [{'store_id': 1, 'chain_code': 'lidl', 'store_code': 'S1', 'city': 'Fakestown'}, {'store_id': 2, 'chain_code': 'spar', 'store_code': 'S2', 'city': 'Fakestown'}]
+products = [{'id': 10, 'ean': '111', 'name': None}, {'id': 20, 'ean': '222', 'name': None}]
+chain_products = [{'id': 100, 'product_id': 10, 'code': 'c10', 'name': 'TIKVICA KRASTAVAC', ...}, {'id': 200, 'product_id': 20, 'code': 'c20', 'name': 'KRASTAVAC TIKVICA', ...}]
+prices = {100: [{'store_id': 1, 'eff_price': Decimal('1.50')}], 200: [{'store_id': 2, 'eff_price': Decimal('2.00')}]}
+matches = {'tikvice': [(10, 0.9), (20, 0.8)], 'krastavci': [(20, 0.9), (10, 0.8)]}
+lemmas_by_cp = {100: ['krastavac'], 200: ['tikvica']}
+facts_by_pid = {10: ProductFacts(product_id=10, leaf_id='povrce.krastavci', commodity=None, variant=None, brand=None, clean_name=None..., variant=None, brand=None, clean_name=None, confidence=1.0, source='rule', review_status='published', input_hash='h')}
+packs_by_cid = {100: OfferPack(chain_product_id=100, family=None, inner_qty=1, pack_count=1, size=1, wholesale_case=False, evidence='..._count=1, size=1, wholesale_case=False, evidence='rule', price_dependent=False, price_basis_date=None, input_hash='h')}
+query_lemmas = {'tikvice': ['tikvica'], 'krastavci': ['krastavac']}
+
+    def _make_client(
+        monkeypatch,
+        *,
+        town_row,
+        stores,
+        products,
+        chain_products,
+        prices,
+        matches,
+        lemmas_by_cp,
+        facts_by_pid,
+        packs_by_cid,
+        query_lemmas,
+    ):
+        """Wire a FakeV2Db + helper stubs onto the v2 router and return a client.
+    
+        ``prices`` maps chain_product_id -> list of price-row dicts
+        (``store_id`` + ``eff_price`` + optional row fields); ``matches`` maps
+        query -> [(product_id, score)]; ``lemmas_by_cp`` maps chain_product_id
+        -> lemma list (the public.product_name_lemmas rows); ``facts_by_pid``
+        and ``packs_by_cid`` back the bulk facts_for / pack_for readers.
+        """
+    
+        class FakeV2Db:
+            async def fetchrow(self, sql, *args):
+                if "cjena.towns" in sql:
+                    return town_row if args[0] == town_row["slug"] else None
+                return None
+    
+            async def fetch(self, sql, *args):
+                if "cjena.store_town" in sql:
+                    return stores
+                if "public.product_name_lemmas" in sql:
+                    ids = set(args[0])
+                    return [
+                        {"chain_product_id": cid, "lemma": lem}
+                        for cid, lems in lemmas_by_cp.items()
+                        if cid in ids
+                        for lem in lems
+                    ]
+                if "public.products" in sql:
+                    ids = set(args[0])
+                    return [p for p in products if p["id"] in ids]
+                if "public.chain_products" in sql:
+                    pids = set(args[0])
+                    return [cp for cp in chain_products if cp["product_id"] in pids]
+                return []
+    
+        async def fake_matched(q, limit, chain_ids, fuzzy, **kwargs):
+            return matches.get((q, fuzzy), matches.get(q, []))[:limit]
+    
+        async def fake_latest(cp_ids, date, store_ids, include_unavailable=False):
+            rows = []
+            for cp_id in cp_ids:
+                for row in prices.get(cp_id, []):
+                    if store_ids is None or row["store_id"] in store_ids:
+                        rows.append({"chain_product_id": cp_id, **row})
+            return rows
+    
+        async def fake_facts(ids):
+            return [facts_by_pid.get(int(i)) for i in ids]
+    
+        async def fake_packs(ids):
+            return [packs_by_cid.get(int(i)) for i in ids]
+    
+        async def fake_lemma_lookup(db):
+            return dict(query_lemmas)
+    
+        monkeypatch.setattr(v2mod, "_v2db", lambda: FakeV2Db())
+        monkeypatch.setattr(v2mod, "_search_matched_product_ids", fake_matched)
+        monkeypatch.setattr(v2mod, "_latest_prices", fake_latest)
+>       monkeypatch.setattr(bl, "facts_for", fake_facts)
+E       AttributeError: <module 'service.basket_lines' from '/home/tomi/worktrees/necesrazbojnice-crawler/basket-facts-579/service/basket_lines.py'> has no attribute 'facts_for'
+
+tests/test_basket_facts_579.py:136: AttributeError
+____________________ test_flag_off_keeps_today_text_ranking ____________________
+
+monkeypatch = <_pytest.monkeypatch.MonkeyPatch object at 0x7f9409c2c050>
+
+    def test_flag_off_keeps_today_text_ranking(monkeypatch):
+        monkeypatch.delenv("BASKET_FACTS", raising=False)
+>       client = _tikvice_fixture(monkeypatch)
+                 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+tests/test_basket_facts_579.py:248: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+tests/test_basket_facts_579.py:193: in _tikvice_fixture
+    _make_client(
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+monkeypatch = <_pytest.monkeypatch.MonkeyPatch object at 0x7f9409c2c050>
+town_row = {'id': 1, 'slug': 'fakestown', 'name': 'Fakestown', 'lat': 45.0, ...}
+stores = [{'store_id': 1, 'chain_code': 'lidl', 'store_code': 'S1', 'city': 'Fakestown'}, {'store_id': 2, 'chain_code': 'spar', 'store_code': 'S2', 'city': 'Fakestown'}]
+products = [{'id': 10, 'ean': '111', 'name': None}, {'id': 20, 'ean': '222', 'name': None}]
+chain_products = [{'id': 100, 'product_id': 10, 'code': 'c10', 'name': 'TIKVICA KRASTAVAC', ...}, {'id': 200, 'product_id': 20, 'code': 'c20', 'name': 'KRASTAVAC TIKVICA', ...}]
+prices = {100: [{'store_id': 1, 'eff_price': Decimal('1.50')}], 200: [{'store_id': 2, 'eff_price': Decimal('2.00')}]}
+matches = {'tikvice': [(10, 0.9), (20, 0.8)], 'krastavci': [(20, 0.9), (10, 0.8)]}
+lemmas_by_cp = {100: ['krastavac'], 200: ['tikvica']}
+facts_by_pid = {10: ProductFacts(product_id=10, leaf_id='povrce.krastavci', commodity=None, variant=None, brand=None, clean_name=None..., variant=None, brand=None, clean_name=None, confidence=1.0, source='rule', review_status='published', input_hash='h')}
+packs_by_cid = {100: OfferPack(chain_product_id=100, family=None, inner_qty=1, pack_count=1, size=1, wholesale_case=False, evidence='..._count=1, size=1, wholesale_case=False, evidence='rule', price_dependent=False, price_basis_date=None, input_hash='h')}
+query_lemmas = {'tikvice': ['tikvica'], 'krastavci': ['krastavac']}
+
+    def _make_client(
+        monkeypatch,
+        *,
+        town_row,
+        stores,
+        products,
+        chain_products,
+        prices,
+        matches,
+        lemmas_by_cp,
+        facts_by_pid,
+        packs_by_cid,
+        query_lemmas,
+    ):
+        """Wire a FakeV2Db + helper stubs onto the v2 router and return a client.
+    
+        ``prices`` maps chain_product_id -> list of price-row dicts
+        (``store_id`` + ``eff_price`` + optional row fields); ``matches`` maps
+        query -> [(product_id, score)]; ``lemmas_by_cp`` maps chain_product_id
+        -> lemma list (the public.product_name_lemmas rows); ``facts_by_pid``
+        and ``packs_by_cid`` back the bulk facts_for / pack_for readers.
+        """
+    
+        class FakeV2Db:
+            async def fetchrow(self, sql, *args):
+                if "cjena.towns" in sql:
+                    return town_row if args[0] == town_row["slug"] else None
+                return None
+    
+            async def fetch(self, sql, *args):
+                if "cjena.store_town" in sql:
+                    return stores
+                if "public.product_name_lemmas" in sql:
+                    ids = set(args[0])
+                    return [
+                        {"chain_product_id": cid, "lemma": lem}
+                        for cid, lems in lemmas_by_cp.items()
+                        if cid in ids
+                        for lem in lems
+                    ]
+                if "public.products" in sql:
+                    ids = set(args[0])
+                    return [p for p in products if p["id"] in ids]
+                if "public.chain_products" in sql:
+                    pids = set(args[0])
+                    return [cp for cp in chain_products if cp["product_id"] in pids]
+                return []
+    
+        async def fake_matched(q, limit, chain_ids, fuzzy, **kwargs):
+            return matches.get((q, fuzzy), matches.get(q, []))[:limit]
+    
+        async def fake_latest(cp_ids, date, store_ids, include_unavailable=False):
+            rows = []
+            for cp_id in cp_ids:
+                for row in prices.get(cp_id, []):
+                    if store_ids is None or row["store_id"] in store_ids:
+                        rows.append({"chain_product_id": cp_id, **row})
+            return rows
+    
+        async def fake_facts(ids):
+            return [facts_by_pid.get(int(i)) for i in ids]
+    
+        async def fake_packs(ids):
+            return [packs_by_cid.get(int(i)) for i in ids]
+    
+        async def fake_lemma_lookup(db):
+            return dict(query_lemmas)
+    
+        monkeypatch.setattr(v2mod, "_v2db", lambda: FakeV2Db())
+        monkeypatch.setattr(v2mod, "_search_matched_product_ids", fake_matched)
+        monkeypatch.setattr(v2mod, "_latest_prices", fake_latest)
+>       monkeypatch.setattr(bl, "facts_for", fake_facts)
+E       AttributeError: <module 'service.basket_lines' from '/home/tomi/worktrees/necesrazbojnice-crawler/basket-facts-579/service/basket_lines.py'> has no attribute 'facts_for'
+
+tests/test_basket_facts_579.py:136: AttributeError
+__________________ test_conditional_and_wholesale_cannot_win ___________________
+
+monkeypatch = <_pytest.monkeypatch.MonkeyPatch object at 0x7f9409c11d90>
+
+    def test_conditional_and_wholesale_cannot_win(monkeypatch):
+        monkeypatch.setenv("BASKET_FACTS", "1")
+        products = [
+            {"id": 10, "ean": "111", "name": None},
+            {"id": 20, "ean": "222", "name": None},
+        ]
+        chain_products = [
+            {
+                "id": 100,
+                "product_id": 10,
+                "code": "c10",
+                "name": "KRASTAVAC",
+                "category": "POVRCE",
+                "unit": "kg",
+                "quantity": "1",
+            },
+            {
+                "id": 200,
+                "product_id": 20,
+                "code": "c20",
+                "name": "KRASTAVAC VEZA 10 KG",
+                "category": "POVRCE",
+                "unit": "kg",
+                "quantity": "10",
+            },
+        ]
+        prices = {
+            # Store 1: a plain 2,00 offer AND a cheaper loyalty-card 1,00 offer
+            # of the same listing — the ordinary one must win.
+            100: [
+                {"store_id": 1, "eff_price": Decimal("2.00")},
+                {
+                    "store_id": 1,
+                    "eff_price": Decimal("1.00"),
+                    "special_sale_type": "KARTICA VJERNOSTI",
+                },
+            ],
+            # Store 2: only a wholesale case — it wins its store carrying the flag.
+            200: [{"store_id": 2, "eff_price": Decimal("1.00")}],
+        }
+        matches = {"krastavci": [(10, 0.9), (20, 0.8)]}
+    
+        def _fake_offer_pack(name, cp, row, chain_code):
+            from service.pack_size import QuantityFamily
+    
+            return QuantityFamily.MASS, Decimal("1"), "VEZA" in name
+    
+        monkeypatch.setattr(bl, "_offer_pack", _fake_offer_pack)
+>       _make_client(
+            monkeypatch,
+            town_row=_town(),
+            stores=_stores(),
+            products=products,
+            chain_products=chain_products,
+            prices=prices,
+            matches=matches,
+            lemmas_by_cp={100: ["krastavac"], 200: ["krastavac"]},
+            facts_by_pid={10: _facts(10, "povrce.krastavci"), 20: _facts(20, "povrce.krastavci")},
+            packs_by_cid={100: _pack(100), 200: _pack(200, wholesale=True)},
+            query_lemmas={"krastavci": ["krastavac"]},
+        )
+
+tests/test_basket_facts_579.py:320: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+monkeypatch = <_pytest.monkeypatch.MonkeyPatch object at 0x7f9409c11d90>
+town_row = {'id': 1, 'slug': 'fakestown', 'name': 'Fakestown', 'lat': 45.0, ...}
+stores = [{'store_id': 1, 'chain_code': 'lidl', 'store_code': 'S1', 'city': 'Fakestown'}, {'store_id': 2, 'chain_code': 'spar', 'store_code': 'S2', 'city': 'Fakestown'}]
+products = [{'id': 10, 'ean': '111', 'name': None}, {'id': 20, 'ean': '222', 'name': None}]
+chain_products = [{'id': 100, 'product_id': 10, 'code': 'c10', 'name': 'KRASTAVAC', ...}, {'id': 200, 'product_id': 20, 'code': 'c20', 'name': 'KRASTAVAC VEZA 10 KG', ...}]
+prices = {100: [{'store_id': 1, 'eff_price': Decimal('2.00')}, {'store_id': 1, 'eff_price': Decimal('1.00'), 'special_sale_type': 'KARTICA VJERNOSTI'}], 200: [{'store_id': 2, 'eff_price': Decimal('1.00')}]}
+matches = {'krastavci': [(10, 0.9), (20, 0.8)]}
+lemmas_by_cp = {100: ['krastavac'], 200: ['krastavac']}
+facts_by_pid = {10: ProductFacts(product_id=10, leaf_id='povrce.krastavci', commodity=None, variant=None, brand=None, clean_name=None..., variant=None, brand=None, clean_name=None, confidence=1.0, source='rule', review_status='published', input_hash='h')}
+packs_by_cid = {100: OfferPack(chain_product_id=100, family=None, inner_qty=1, pack_count=1, size=1, wholesale_case=False, evidence='...k_count=1, size=1, wholesale_case=True, evidence='rule', price_dependent=False, price_basis_date=None, input_hash='h')}
+query_lemmas = {'krastavci': ['krastavac']}
+
+    def _make_client(
+        monkeypatch,
+        *,
+        town_row,
+        stores,
+        products,
+        chain_products,
+        prices,
+        matches,
+        lemmas_by_cp,
+        facts_by_pid,
+        packs_by_cid,
+        query_lemmas,
+    ):
+        """Wire a FakeV2Db + helper stubs onto the v2 router and return a client.
+    
+        ``prices`` maps chain_product_id -> list of price-row dicts
+        (``store_id`` + ``eff_price`` + optional row fields); ``matches`` maps
+        query -> [(product_id, score)]; ``lemmas_by_cp`` maps chain_product_id
+        -> lemma list (the public.product_name_lemmas rows); ``facts_by_pid``
+        and ``packs_by_cid`` back the bulk facts_for / pack_for readers.
+        """
+    
+        class FakeV2Db:
+            async def fetchrow(self, sql, *args):
+                if "cjena.towns" in sql:
+                    return town_row if args[0] == town_row["slug"] else None
+                return None
+    
+            async def fetch(self, sql, *args):
+                if "cjena.store_town" in sql:
+                    return stores
+                if "public.product_name_lemmas" in sql:
+                    ids = set(args[0])
+                    return [
+                        {"chain_product_id": cid, "lemma": lem}
+                        for cid, lems in lemmas_by_cp.items()
+                        if cid in ids
+                        for lem in lems
+                    ]
+                if "public.products" in sql:
+                    ids = set(args[0])
+                    return [p for p in products if p["id"] in ids]
+                if "public.chain_products" in sql:
+                    pids = set(args[0])
+                    return [cp for cp in chain_products if cp["product_id"] in pids]
+                return []
+    
+        async def fake_matched(q, limit, chain_ids, fuzzy, **kwargs):
+            return matches.get((q, fuzzy), matches.get(q, []))[:limit]
+    
+        async def fake_latest(cp_ids, date, store_ids, include_unavailable=False):
+            rows = []
+            for cp_id in cp_ids:
+                for row in prices.get(cp_id, []):
+                    if store_ids is None or row["store_id"] in store_ids:
+                        rows.append({"chain_product_id": cp_id, **row})
+            return rows
+    
+        async def fake_facts(ids):
+            return [facts_by_pid.get(int(i)) for i in ids]
+    
+        async def fake_packs(ids):
+            return [packs_by_cid.get(int(i)) for i in ids]
+    
+        async def fake_lemma_lookup(db):
+            return dict(query_lemmas)
+    
+        monkeypatch.setattr(v2mod, "_v2db", lambda: FakeV2Db())
+        monkeypatch.setattr(v2mod, "_search_matched_product_ids", fake_matched)
+        monkeypatch.setattr(v2mod, "_latest_prices", fake_latest)
+>       monkeypatch.setattr(bl, "facts_for", fake_facts)
+E       AttributeError: <module 'service.basket_lines' from '/home/tomi/worktrees/necesrazbojnice-crawler/basket-facts-579/service/basket_lines.py'> has no attribute 'facts_for'
+
+tests/test_basket_facts_579.py:136: AttributeError
+_ test_unit_rule_bare_amount_uses_leaf_default_unit[mlijeko-2-mlijeko.trajno-l-333-MLIJEKO CIEDE 1 L-L-1-1.20-lemmas0-2-2.4] _
+
+monkeypatch = <_pytest.monkeypatch.MonkeyPatch object at 0x7f9409bdaad0>
+query = 'mlijeko', amount = 2, leaf = 'mlijeko.trajno', leaf_unit = 'l'
+ean = '333', cp_name = 'MLIJEKO CIEDE 1 L', cp_unit = 'L', cp_quantity = '1'
+price = '1.20', lemmas = ['mlijeko'], expected_pack_count = 2
+expected_price = 2.4
+
+    @pytest.mark.parametrize(
+        ("query", "amount", "leaf", "leaf_unit", "ean", "cp_name", "cp_unit",
+         "cp_quantity", "price", "lemmas", "expected_pack_count", "expected_price"),
+        [
+            # bare N milk -> 1 l packs (leaf default unit l)
+            ("mlijeko", 2, "mlijeko.trajno", "l", "333", "MLIJEKO CIEDE 1 L", "L", "1",
+             "1.20", ["mlijeko"], 2, 2.4),
+            # bare N produce -> kg (leaf default unit kg)
+            ("krastavci", 3, "povrce.krastavci", "kg", "111", "KRASTAVAC", "kg", "1",
+             "1.50", ["krastavac"], 3, 4.5),
+            # bare N eggs -> pieces (leaf default unit kom)
+            ("jaja", 6, "jaja", "kom", "444", "JAJA L", "kom", "1",
+             "0.30", ["jaja"], 6, 1.8),
+        ],
+    )
+    def test_unit_rule_bare_amount_uses_leaf_default_unit(
+        monkeypatch, query, amount, leaf, leaf_unit, ean, cp_name, cp_unit,
+        cp_quantity, price, lemmas, expected_pack_count, expected_price
+    ):
+        monkeypatch.setenv("BASKET_FACTS", "1")
+>       body = _unit_client(
+            monkeypatch, query, amount, leaf, leaf_unit, ean, cp_name, cp_unit,
+            cp_quantity, price, lemmas
+        )
+
+tests/test_basket_facts_579.py:418: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+tests/test_basket_facts_579.py:376: in _unit_client
+    _make_client(
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+monkeypatch = <_pytest.monkeypatch.MonkeyPatch object at 0x7f9409bdaad0>
+town_row = {'id': 1, 'slug': 'fakestown', 'name': 'Fakestown', 'lat': 45.0, ...}
+stores = [{'store_id': 1, 'chain_code': 'lidl', 'store_code': 'S1', 'city': 'Fakestown'}, {'store_id': 2, 'chain_code': 'spar', 'store_code': 'S2', 'city': 'Fakestown'}]
+products = [{'id': 10, 'ean': '333', 'name': None}]
+chain_products = [{'id': 100, 'product_id': 10, 'code': 'c10', 'name': 'MLIJEKO CIEDE 1 L', ...}]
+prices = {100: [{'store_id': 1, 'eff_price': Decimal('1.20')}]}
+matches = {'mlijeko': [(10, 0.9)]}, lemmas_by_cp = {100: ['mlijeko']}
+facts_by_pid = {10: ProductFacts(product_id=10, leaf_id='mlijeko.trajno', commodity=None, variant=None, brand=None, clean_name=None, confidence=1.0, source='rule', review_status='published', input_hash='h')}
+packs_by_cid = {100: OfferPack(chain_product_id=100, family=None, inner_qty=1, pack_count=1, size=1, wholesale_case=False, evidence='rule', price_dependent=False, price_basis_date=None, input_hash='h')}
+query_lemmas = {'mlijeko': ['mlijeko']}
+
+    def _make_client(
+        monkeypatch,
+        *,
+        town_row,
+        stores,
+        products,
+        chain_products,
+        prices,
+        matches,
+        lemmas_by_cp,
+        facts_by_pid,
+        packs_by_cid,
+        query_lemmas,
+    ):
+        """Wire a FakeV2Db + helper stubs onto the v2 router and return a client.
+    
+        ``prices`` maps chain_product_id -> list of price-row dicts
+        (``store_id`` + ``eff_price`` + optional row fields); ``matches`` maps
+        query -> [(product_id, score)]; ``lemmas_by_cp`` maps chain_product_id
+        -> lemma list (the public.product_name_lemmas rows); ``facts_by_pid``
+        and ``packs_by_cid`` back the bulk facts_for / pack_for readers.
+        """
+    
+        class FakeV2Db:
+            async def fetchrow(self, sql, *args):
+                if "cjena.towns" in sql:
+                    return town_row if args[0] == town_row["slug"] else None
+                return None
+    
+            async def fetch(self, sql, *args):
+                if "cjena.store_town" in sql:
+                    return stores
+                if "public.product_name_lemmas" in sql:
+                    ids = set(args[0])
+                    return [
+                        {"chain_product_id": cid, "lemma": lem}
+                        for cid, lems in lemmas_by_cp.items()
+                        if cid in ids
+                        for lem in lems
+                    ]
+                if "public.products" in sql:
+                    ids = set(args[0])
+                    return [p for p in products if p["id"] in ids]
+                if "public.chain_products" in sql:
+                    pids = set(args[0])
+                    return [cp for cp in chain_products if cp["product_id"] in pids]
+                return []
+    
+        async def fake_matched(q, limit, chain_ids, fuzzy, **kwargs):
+            return matches.get((q, fuzzy), matches.get(q, []))[:limit]
+    
+        async def fake_latest(cp_ids, date, store_ids, include_unavailable=False):
+            rows = []
+            for cp_id in cp_ids:
+                for row in prices.get(cp_id, []):
+                    if store_ids is None or row["store_id"] in store_ids:
+                        rows.append({"chain_product_id": cp_id, **row})
+            return rows
+    
+        async def fake_facts(ids):
+            return [facts_by_pid.get(int(i)) for i in ids]
+    
+        async def fake_packs(ids):
+            return [packs_by_cid.get(int(i)) for i in ids]
+    
+        async def fake_lemma_lookup(db):
+            return dict(query_lemmas)
+    
+        monkeypatch.setattr(v2mod, "_v2db", lambda: FakeV2Db())
+        monkeypatch.setattr(v2mod, "_search_matched_product_ids", fake_matched)
+        monkeypatch.setattr(v2mod, "_latest_prices", fake_latest)
+>       monkeypatch.setattr(bl, "facts_for", fake_facts)
+E       AttributeError: <module 'service.basket_lines' from '/home/tomi/worktrees/necesrazbojnice-crawler/basket-facts-579/service/basket_lines.py'> has no attribute 'facts_for'
+
+tests/test_basket_facts_579.py:136: AttributeError
+_ test_unit_rule_bare_amount_uses_leaf_default_unit[krastavci-3-povrce.krastavci-kg-111-KRASTAVAC-kg-1-1.50-lemmas1-3-4.5] _
+
+monkeypatch = <_pytest.monkeypatch.MonkeyPatch object at 0x7f9409bda9c0>
+query = 'krastavci', amount = 3, leaf = 'povrce.krastavci', leaf_unit = 'kg'
+ean = '111', cp_name = 'KRASTAVAC', cp_unit = 'kg', cp_quantity = '1'
+price = '1.50', lemmas = ['krastavac'], expected_pack_count = 3
+expected_price = 4.5
+
+    @pytest.mark.parametrize(
+        ("query", "amount", "leaf", "leaf_unit", "ean", "cp_name", "cp_unit",
+         "cp_quantity", "price", "lemmas", "expected_pack_count", "expected_price"),
+        [
+            # bare N milk -> 1 l packs (leaf default unit l)
+            ("mlijeko", 2, "mlijeko.trajno", "l", "333", "MLIJEKO CIEDE 1 L", "L", "1",
+             "1.20", ["mlijeko"], 2, 2.4),
+            # bare N produce -> kg (leaf default unit kg)
+            ("krastavci", 3, "povrce.krastavci", "kg", "111", "KRASTAVAC", "kg", "1",
+             "1.50", ["krastavac"], 3, 4.5),
+            # bare N eggs -> pieces (leaf default unit kom)
+            ("jaja", 6, "jaja", "kom", "444", "JAJA L", "kom", "1",
+             "0.30", ["jaja"], 6, 1.8),
+        ],
+    )
+    def test_unit_rule_bare_amount_uses_leaf_default_unit(
+        monkeypatch, query, amount, leaf, leaf_unit, ean, cp_name, cp_unit,
+        cp_quantity, price, lemmas, expected_pack_count, expected_price
+    ):
+        monkeypatch.setenv("BASKET_FACTS", "1")
+>       body = _unit_client(
+            monkeypatch, query, amount, leaf, leaf_unit, ean, cp_name, cp_unit,
+            cp_quantity, price, lemmas
+        )
+
+tests/test_basket_facts_579.py:418: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+tests/test_basket_facts_579.py:376: in _unit_client
+    _make_client(
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+monkeypatch = <_pytest.monkeypatch.MonkeyPatch object at 0x7f9409bda9c0>
+town_row = {'id': 1, 'slug': 'fakestown', 'name': 'Fakestown', 'lat': 45.0, ...}
+stores = [{'store_id': 1, 'chain_code': 'lidl', 'store_code': 'S1', 'city': 'Fakestown'}, {'store_id': 2, 'chain_code': 'spar', 'store_code': 'S2', 'city': 'Fakestown'}]
+products = [{'id': 10, 'ean': '111', 'name': None}]
+chain_products = [{'id': 100, 'product_id': 10, 'code': 'c10', 'name': 'KRASTAVAC', ...}]
+prices = {100: [{'store_id': 1, 'eff_price': Decimal('1.50')}]}
+matches = {'krastavci': [(10, 0.9)]}, lemmas_by_cp = {100: ['krastavac']}
+facts_by_pid = {10: ProductFacts(product_id=10, leaf_id='povrce.krastavci', commodity=None, variant=None, brand=None, clean_name=None, confidence=1.0, source='rule', review_status='published', input_hash='h')}
+packs_by_cid = {100: OfferPack(chain_product_id=100, family=None, inner_qty=1, pack_count=1, size=1, wholesale_case=False, evidence='rule', price_dependent=False, price_basis_date=None, input_hash='h')}
+query_lemmas = {'krastavci': ['krastavac']}
+
+    def _make_client(
+        monkeypatch,
+        *,
+        town_row,
+        stores,
+        products,
+        chain_products,
+        prices,
+        matches,
+        lemmas_by_cp,
+        facts_by_pid,
+        packs_by_cid,
+        query_lemmas,
+    ):
+        """Wire a FakeV2Db + helper stubs onto the v2 router and return a client.
+    
+        ``prices`` maps chain_product_id -> list of price-row dicts
+        (``store_id`` + ``eff_price`` + optional row fields); ``matches`` maps
+        query -> [(product_id, score)]; ``lemmas_by_cp`` maps chain_product_id
+        -> lemma list (the public.product_name_lemmas rows); ``facts_by_pid``
+        and ``packs_by_cid`` back the bulk facts_for / pack_for readers.
+        """
+    
+        class FakeV2Db:
+            async def fetchrow(self, sql, *args):
+                if "cjena.towns" in sql:
+                    return town_row if args[0] == town_row["slug"] else None
+                return None
+    
+            async def fetch(self, sql, *args):
+                if "cjena.store_town" in sql:
+                    return stores
+                if "public.product_name_lemmas" in sql:
+                    ids = set(args[0])
+                    return [
+                        {"chain_product_id": cid, "lemma": lem}
+                        for cid, lems in lemmas_by_cp.items()
+                        if cid in ids
+                        for lem in lems
+                    ]
+                if "public.products" in sql:
+                    ids = set(args[0])
+                    return [p for p in products if p["id"] in ids]
+                if "public.chain_products" in sql:
+                    pids = set(args[0])
+                    return [cp for cp in chain_products if cp["product_id"] in pids]
+                return []
+    
+        async def fake_matched(q, limit, chain_ids, fuzzy, **kwargs):
+            return matches.get((q, fuzzy), matches.get(q, []))[:limit]
+    
+        async def fake_latest(cp_ids, date, store_ids, include_unavailable=False):
+            rows = []
+            for cp_id in cp_ids:
+                for row in prices.get(cp_id, []):
+                    if store_ids is None or row["store_id"] in store_ids:
+                        rows.append({"chain_product_id": cp_id, **row})
+            return rows
+    
+        async def fake_facts(ids):
+            return [facts_by_pid.get(int(i)) for i in ids]
+    
+        async def fake_packs(ids):
+            return [packs_by_cid.get(int(i)) for i in ids]
+    
+        async def fake_lemma_lookup(db):
+            return dict(query_lemmas)
+    
+        monkeypatch.setattr(v2mod, "_v2db", lambda: FakeV2Db())
+        monkeypatch.setattr(v2mod, "_search_matched_product_ids", fake_matched)
+        monkeypatch.setattr(v2mod, "_latest_prices", fake_latest)
+>       monkeypatch.setattr(bl, "facts_for", fake_facts)
+E       AttributeError: <module 'service.basket_lines' from '/home/tomi/worktrees/necesrazbojnice-crawler/basket-facts-579/service/basket_lines.py'> has no attribute 'facts_for'
+
+tests/test_basket_facts_579.py:136: AttributeError
+_ test_unit_rule_bare_amount_uses_leaf_default_unit[jaja-6-jaja-kom-444-JAJA L-kom-1-0.30-lemmas2-6-1.8] _
+
+monkeypatch = <_pytest.monkeypatch.MonkeyPatch object at 0x7f9409c03750>
+query = 'jaja', amount = 6, leaf = 'jaja', leaf_unit = 'kom', ean = '444'
+cp_name = 'JAJA L', cp_unit = 'kom', cp_quantity = '1', price = '0.30'
+lemmas = ['jaja'], expected_pack_count = 6, expected_price = 1.8
+
+    @pytest.mark.parametrize(
+        ("query", "amount", "leaf", "leaf_unit", "ean", "cp_name", "cp_unit",
+         "cp_quantity", "price", "lemmas", "expected_pack_count", "expected_price"),
+        [
+            # bare N milk -> 1 l packs (leaf default unit l)
+            ("mlijeko", 2, "mlijeko.trajno", "l", "333", "MLIJEKO CIEDE 1 L", "L", "1",
+             "1.20", ["mlijeko"], 2, 2.4),
+            # bare N produce -> kg (leaf default unit kg)
+            ("krastavci", 3, "povrce.krastavci", "kg", "111", "KRASTAVAC", "kg", "1",
+             "1.50", ["krastavac"], 3, 4.5),
+            # bare N eggs -> pieces (leaf default unit kom)
+            ("jaja", 6, "jaja", "kom", "444", "JAJA L", "kom", "1",
+             "0.30", ["jaja"], 6, 1.8),
+        ],
+    )
+    def test_unit_rule_bare_amount_uses_leaf_default_unit(
+        monkeypatch, query, amount, leaf, leaf_unit, ean, cp_name, cp_unit,
+        cp_quantity, price, lemmas, expected_pack_count, expected_price
+    ):
+        monkeypatch.setenv("BASKET_FACTS", "1")
+>       body = _unit_client(
+            monkeypatch, query, amount, leaf, leaf_unit, ean, cp_name, cp_unit,
+            cp_quantity, price, lemmas
+        )
+
+tests/test_basket_facts_579.py:418: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+tests/test_basket_facts_579.py:376: in _unit_client
+    _make_client(
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+monkeypatch = <_pytest.monkeypatch.MonkeyPatch object at 0x7f9409c03750>
+town_row = {'id': 1, 'slug': 'fakestown', 'name': 'Fakestown', 'lat': 45.0, ...}
+stores = [{'store_id': 1, 'chain_code': 'lidl', 'store_code': 'S1', 'city': 'Fakestown'}, {'store_id': 2, 'chain_code': 'spar', 'store_code': 'S2', 'city': 'Fakestown'}]
+products = [{'id': 10, 'ean': '444', 'name': None}]
+chain_products = [{'id': 100, 'product_id': 10, 'code': 'c10', 'name': 'JAJA L', ...}]
+prices = {100: [{'store_id': 1, 'eff_price': Decimal('0.30')}]}
+matches = {'jaja': [(10, 0.9)]}, lemmas_by_cp = {100: ['jaja']}
+facts_by_pid = {10: ProductFacts(product_id=10, leaf_id='jaja', commodity=None, variant=None, brand=None, clean_name=None, confidence=1.0, source='rule', review_status='published', input_hash='h')}
+packs_by_cid = {100: OfferPack(chain_product_id=100, family=None, inner_qty=1, pack_count=1, size=1, wholesale_case=False, evidence='rule', price_dependent=False, price_basis_date=None, input_hash='h')}
+query_lemmas = {'jaja': ['jaja']}
+
+    def _make_client(
+        monkeypatch,
+        *,
+        town_row,
+        stores,
+        products,
+        chain_products,
+        prices,
+        matches,
+        lemmas_by_cp,
+        facts_by_pid,
+        packs_by_cid,
+        query_lemmas,
+    ):
+        """Wire a FakeV2Db + helper stubs onto the v2 router and return a client.
+    
+        ``prices`` maps chain_product_id -> list of price-row dicts
+        (``store_id`` + ``eff_price`` + optional row fields); ``matches`` maps
+        query -> [(product_id, score)]; ``lemmas_by_cp`` maps chain_product_id
+        -> lemma list (the public.product_name_lemmas rows); ``facts_by_pid``
+        and ``packs_by_cid`` back the bulk facts_for / pack_for readers.
+        """
+    
+        class FakeV2Db:
+            async def fetchrow(self, sql, *args):
+                if "cjena.towns" in sql:
+                    return town_row if args[0] == town_row["slug"] else None
+                return None
+    
+            async def fetch(self, sql, *args):
+                if "cjena.store_town" in sql:
+                    return stores
+                if "public.product_name_lemmas" in sql:
+                    ids = set(args[0])
+                    return [
+                        {"chain_product_id": cid, "lemma": lem}
+                        for cid, lems in lemmas_by_cp.items()
+                        if cid in ids
+                        for lem in lems
+                    ]
+                if "public.products" in sql:
+                    ids = set(args[0])
+                    return [p for p in products if p["id"] in ids]
+                if "public.chain_products" in sql:
+                    pids = set(args[0])
+                    return [cp for cp in chain_products if cp["product_id"] in pids]
+                return []
+    
+        async def fake_matched(q, limit, chain_ids, fuzzy, **kwargs):
+            return matches.get((q, fuzzy), matches.get(q, []))[:limit]
+    
+        async def fake_latest(cp_ids, date, store_ids, include_unavailable=False):
+            rows = []
+            for cp_id in cp_ids:
+                for row in prices.get(cp_id, []):
+                    if store_ids is None or row["store_id"] in store_ids:
+                        rows.append({"chain_product_id": cp_id, **row})
+            return rows
+    
+        async def fake_facts(ids):
+            return [facts_by_pid.get(int(i)) for i in ids]
+    
+        async def fake_packs(ids):
+            return [packs_by_cid.get(int(i)) for i in ids]
+    
+        async def fake_lemma_lookup(db):
+            return dict(query_lemmas)
+    
+        monkeypatch.setattr(v2mod, "_v2db", lambda: FakeV2Db())
+        monkeypatch.setattr(v2mod, "_search_matched_product_ids", fake_matched)
+        monkeypatch.setattr(v2mod, "_latest_prices", fake_latest)
+>       monkeypatch.setattr(bl, "facts_for", fake_facts)
+E       AttributeError: <module 'service.basket_lines' from '/home/tomi/worktrees/necesrazbojnice-crawler/basket-facts-579/service/basket_lines.py'> has no attribute 'facts_for'
+
+tests/test_basket_facts_579.py:136: AttributeError
+___________ test_unit_rule_explicit_incompatible_size_excludes_line ____________
+
+monkeypatch = <_pytest.monkeypatch.MonkeyPatch object at 0x7f9409c03c50>
+
+    def test_unit_rule_explicit_incompatible_size_excludes_line(monkeypatch):
+        monkeypatch.setenv("BASKET_FACTS", "1")
+>       client = _tikvice_fixture(monkeypatch)
+                 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+tests/test_basket_facts_579.py:430: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+tests/test_basket_facts_579.py:193: in _tikvice_fixture
+    _make_client(
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+monkeypatch = <_pytest.monkeypatch.MonkeyPatch object at 0x7f9409c03c50>
+town_row = {'id': 1, 'slug': 'fakestown', 'name': 'Fakestown', 'lat': 45.0, ...}
+stores = [{'store_id': 1, 'chain_code': 'lidl', 'store_code': 'S1', 'city': 'Fakestown'}, {'store_id': 2, 'chain_code': 'spar', 'store_code': 'S2', 'city': 'Fakestown'}]
+products = [{'id': 10, 'ean': '111', 'name': None}, {'id': 20, 'ean': '222', 'name': None}]
+chain_products = [{'id': 100, 'product_id': 10, 'code': 'c10', 'name': 'TIKVICA KRASTAVAC', ...}, {'id': 200, 'product_id': 20, 'code': 'c20', 'name': 'KRASTAVAC TIKVICA', ...}]
+prices = {100: [{'store_id': 1, 'eff_price': Decimal('1.50')}], 200: [{'store_id': 2, 'eff_price': Decimal('2.00')}]}
+matches = {'tikvice': [(10, 0.9), (20, 0.8)], 'krastavci': [(20, 0.9), (10, 0.8)]}
+lemmas_by_cp = {100: ['krastavac'], 200: ['tikvica']}
+facts_by_pid = {10: ProductFacts(product_id=10, leaf_id='povrce.krastavci', commodity=None, variant=None, brand=None, clean_name=None..., variant=None, brand=None, clean_name=None, confidence=1.0, source='rule', review_status='published', input_hash='h')}
+packs_by_cid = {100: OfferPack(chain_product_id=100, family=None, inner_qty=1, pack_count=1, size=1, wholesale_case=False, evidence='..._count=1, size=1, wholesale_case=False, evidence='rule', price_dependent=False, price_basis_date=None, input_hash='h')}
+query_lemmas = {'tikvice': ['tikvica'], 'krastavci': ['krastavac']}
+
+    def _make_client(
+        monkeypatch,
+        *,
+        town_row,
+        stores,
+        products,
+        chain_products,
+        prices,
+        matches,
+        lemmas_by_cp,
+        facts_by_pid,
+        packs_by_cid,
+        query_lemmas,
+    ):
+        """Wire a FakeV2Db + helper stubs onto the v2 router and return a client.
+    
+        ``prices`` maps chain_product_id -> list of price-row dicts
+        (``store_id`` + ``eff_price`` + optional row fields); ``matches`` maps
+        query -> [(product_id, score)]; ``lemmas_by_cp`` maps chain_product_id
+        -> lemma list (the public.product_name_lemmas rows); ``facts_by_pid``
+        and ``packs_by_cid`` back the bulk facts_for / pack_for readers.
+        """
+    
+        class FakeV2Db:
+            async def fetchrow(self, sql, *args):
+                if "cjena.towns" in sql:
+                    return town_row if args[0] == town_row["slug"] else None
+                return None
+    
+            async def fetch(self, sql, *args):
+                if "cjena.store_town" in sql:
+                    return stores
+                if "public.product_name_lemmas" in sql:
+                    ids = set(args[0])
+                    return [
+                        {"chain_product_id": cid, "lemma": lem}
+                        for cid, lems in lemmas_by_cp.items()
+                        if cid in ids
+                        for lem in lems
+                    ]
+                if "public.products" in sql:
+                    ids = set(args[0])
+                    return [p for p in products if p["id"] in ids]
+                if "public.chain_products" in sql:
+                    pids = set(args[0])
+                    return [cp for cp in chain_products if cp["product_id"] in pids]
+                return []
+    
+        async def fake_matched(q, limit, chain_ids, fuzzy, **kwargs):
+            return matches.get((q, fuzzy), matches.get(q, []))[:limit]
+    
+        async def fake_latest(cp_ids, date, store_ids, include_unavailable=False):
+            rows = []
+            for cp_id in cp_ids:
+                for row in prices.get(cp_id, []):
+                    if store_ids is None or row["store_id"] in store_ids:
+                        rows.append({"chain_product_id": cp_id, **row})
+            return rows
+    
+        async def fake_facts(ids):
+            return [facts_by_pid.get(int(i)) for i in ids]
+    
+        async def fake_packs(ids):
+            return [packs_by_cid.get(int(i)) for i in ids]
+    
+        async def fake_lemma_lookup(db):
+            return dict(query_lemmas)
+    
+        monkeypatch.setattr(v2mod, "_v2db", lambda: FakeV2Db())
+        monkeypatch.setattr(v2mod, "_search_matched_product_ids", fake_matched)
+        monkeypatch.setattr(v2mod, "_latest_prices", fake_latest)
+>       monkeypatch.setattr(bl, "facts_for", fake_facts)
+E       AttributeError: <module 'service.basket_lines' from '/home/tomi/worktrees/necesrazbojnice-crawler/basket-facts-579/service/basket_lines.py'> has no attribute 'facts_for'
+
+tests/test_basket_facts_579.py:136: AttributeError
+=============================== warnings summary ===============================
+.venv/lib/python3.13/site-packages/fastapi/testclient.py:1
+  /home/tomi/worktrees/necesrazbojnice-crawler/basket-facts-579/.venv/lib/python3.13/site-packages/fastapi/testclient.py:1: StarletteDeprecationWarning: Using `httpx` with `starlette.testclient` is deprecated; install `httpx2` instead.
+    from starlette.testclient import TestClient as TestClient  # noqa
+
+-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html
+=========================== short test summary info ============================
+FAILED tests/test_basket_facts_579.py::test_tikvice_ineligible_line_excludes_winner
+FAILED tests/test_basket_facts_579.py::test_flag_off_keeps_today_text_ranking
+FAILED tests/test_basket_facts_579.py::test_conditional_and_wholesale_cannot_win
+FAILED tests/test_basket_facts_579.py::test_unit_rule_bare_amount_uses_leaf_default_unit[mlijeko-2-mlijeko.trajno-l-333-MLIJEKO CIEDE 1 L-L-1-1.20-lemmas0-2-2.4]
+FAILED tests/test_basket_facts_579.py::test_unit_rule_bare_amount_uses_leaf_default_unit[krastavci-3-povrce.krastavci-kg-111-KRASTAVAC-kg-1-1.50-lemmas1-3-4.5]
+FAILED tests/test_basket_facts_579.py::test_unit_rule_bare_amount_uses_leaf_default_unit[jaja-6-jaja-kom-444-JAJA L-kom-1-0.30-lemmas2-6-1.8]
+FAILED tests/test_basket_facts_579.py::test_unit_rule_explicit_incompatible_size_excludes_line
+7 failed, 1 warning in 1.25s
