@@ -62,7 +62,9 @@ EXPECTED = {
     4: ("Tikvica", "1 kg", 2, "2.49"),  # fresh, never 'nema'
     5: ("Paprika babura", "1 kg", 2, "2.49"),  # fresh, not the spice
     6: ("kruh", "0,4 kg", 1, "0.59"),  # control: unchanged
-    7: ("KLC.Tortilje pšenične 6/1 370 g vg.", "2,22 kg", 1, "1.39"),
+    # GROCERY F2 (#581): the tortilla is a 370 g retail pack (a 6/1 case),
+    # not the 2.22 kg case total; the response now shows the retail pack.
+    7: ("KLC.Tortilje pšenične 6/1 370 g vg.", "0,37 kg", 1, "1.39"),
 }
 EXPECTED_TOTAL = Decimal("22.99")  # sum of the eight chosen pack prices
 FROZEN_TODAY = dt.date(2026, 12, 11)  # pilot DB publication date
