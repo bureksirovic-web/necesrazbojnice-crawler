@@ -1017,6 +1017,57 @@ def test_fetch_price_file_rejects_unvalidated_urls(monkeypatch):
         )
 
 
+# The eight verified census branch records (enrichment/stores.csv 10704–10711;
+# census / Nominatim values, evidence/salus-436/geocoding.md). Single source of
+# truth shared by the iter_stores test and the stores.csv consistency test
+# (Luna PR #602 round 2: keep the expected tuple consistent with the row).
+EXPECTED_BRANCHES = {
+    "001": ("Kolodvorska bb", "Turčin", "42204", None, None),
+    "002": ("Trg hrvatskih branitelja 1", "Beretinec", "42201", None, None),
+    "003": ("Miroslava Krleže 48", "Varaždin", "42000", 46.296918, 16.328197),
+    "004": ("Varaždinska 87", "Sračinec", "42209", 46.327845, 16.283556),
+    "005": (
+        "Hrvatskih branitelja 11",
+        "Varaždin",
+        "42000",
+        46.2983249,
+        16.3283449,
+    ),
+    "006": ("Mate Vlašića 26/47", "Poreč", "52440", 45.230280, 13.612349),
+    "007": ("Varaždinska 118", "Gornji Kućan", "42000", 46.2800256, 16.3754915),
+    "100": (
+        "Ulica grada Lipika",
+        "Gornji Kneginec",
+        "42204",
+        46.264146,
+        16.379185,
+    ),
+}
+
+
+def test_expected_branches_match_stores_csv():
+    """Luna PR #602 round 2: the expected tuples must agree with the actual
+    enrichment/stores.csv rows for the salus branches 10704–10711."""
+    import csv
+
+    rows = {}
+    with (REPO / "enrichment" / "stores.csv").open(encoding="utf-8") as fh:
+        for row in csv.DictReader(fh):
+            if row["chain_code"] == "salus" and row["code"] in EXPECTED_BRANCHES:
+                rows[row["code"]] = row
+    assert set(rows) == set(EXPECTED_BRANCHES), sorted(rows)
+    for code, (street, city, zipcode, lat, lon) in EXPECTED_BRANCHES.items():
+        row = rows[code]
+        assert row["address"] == street, code
+        assert row["city"] == city, code
+        assert row["zipcode"] == zipcode, code
+        if lat is None:
+            assert row["lat"] == "" and row["lon"] == "", code
+        else:
+            assert float(row["lat"]) == pytest.approx(lat), code
+            assert float(row["lon"]) == pytest.approx(lon), code
+
+
 # --- iter_stores (fail-closed crawl, provenance) ----------------------------
 
 
@@ -1050,28 +1101,7 @@ def test_iter_stores_yields_stores_with_provenance(monkeypatch):
     # The eight verified census branch records (enrichment/stores.csv
     # 10704–10711); 001/002 have no OSM building, so their coords stay
     # blank (the #464 exact-only convention, the lepes Tuhelj precedent).
-    expected = {
-        "001": ("Kolodvorska bb", "Turčin", "42204", None, None),
-        "002": ("Trg hrvatskih branitelja 1", "Beretinec", "42201", None, None),
-        "003": ("Miroslava Krleže 48", "Varaždin", "42000", 46.296918, 16.328197),
-        "004": ("Varaždinska 87", "Sračinec", "42209", 46.327845, 16.283556),
-        "005": (
-            "Hrvatskih branitelja 11",
-            "Varaždin",
-            "42000",
-            46.2983249,
-            16.3283449,
-        ),
-        "006": ("Mate Vlašića 26/47", "Poreč", "52440", 45.230280, 13.612349),
-        "007": ("Varaždinska 118", "Gornji Kućan", "42000", 46.2800256, 16.3754915),
-        "100": (
-            "Ulica grada Lipika",
-            "Gornji Kneginec",
-            "42204",
-            46.264146,
-            16.379185,
-        ),
-    }
+    expected = EXPECTED_BRANCHES
     for s in stores:
         assert s.chain == "salus"
         assert s.store_type == "pharmacy"
