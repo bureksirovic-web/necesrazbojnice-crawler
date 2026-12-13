@@ -5,6 +5,7 @@ product. It delegates 100% to service/pack_size.py (canonicalise_pack);
 no pack maths lives here.
 """
 
+import pytest
 from decimal import Decimal
 
 from service.pack_facts import PackFacts, compute_pack_facts
@@ -45,12 +46,10 @@ def test_unknown_stays_unknown():
 
 
 def test_pack_facts_is_a_plain_record():
+    import dataclasses
+
     facts = compute_pack_facts("Čokolino 1 KG")
     assert isinstance(facts, PackFacts)
     # frozen: the importer writes it once, nothing mutates it later
-    try:
-        facts.pack_qty = Decimal(2)
-    except Exception:
-        pass
-    else:
-        raise AssertionError("PackFacts must be frozen")
+    with pytest.raises(dataclasses.FrozenInstanceError):
+        setattr(facts, "pack_qty", Decimal(2))
