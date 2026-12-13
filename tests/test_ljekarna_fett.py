@@ -150,9 +150,14 @@ def test_barcode_synthesized_from_chain_id(real_products):
     """Barkod/EAN barkod are empty on every measured row: each product
     carries the synthesized fett:<Šifra> code (the base strips quotes from
     the barcode, so the 4 rows whose Šifra contains an apostrophe lose it
-    — the base contract, not a guess)."""
+    — the base contract, not a guess). crawler#562: a Šifra long enough to
+    push ``fett:<Šifra>`` past products.ean VARCHAR(50) is truncated to fit
+    with a hash suffix, exactly as common.barcodes.synthesize_chain_code does."""
+    from common.barcodes import synthesize_chain_code
+
     for p in real_products:
-        assert p.barcode == "fett:" + p.product_id.replace("'", "").replace('"', "")
+        raw = synthesize_chain_code("fett", p.product_id)
+        assert p.barcode == raw.replace("'", "").replace('"', "").strip()
 
 
 def test_anchor_price_and_date_from_published_columns(real_products):
