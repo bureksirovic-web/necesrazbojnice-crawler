@@ -451,6 +451,27 @@ def test_robots_duplicate_rules_are_deduplicated(monkeypatch):
     # The duplicated Disallow appears exactly once after dedup.
     assert crawler._raw_disallows == ["/nonexistent"]
 
+    # Guide fixture (mixed Allow/Disallow duplicates + a unique middle rule):
+    # the shared pattern survives ONCE in each list, first-seen order kept,
+    # and the CSV path (no matching rule) stays allowed. On the pre-dedup
+    # parent 69978feb _raw_disallows carries an extra trailing
+    # "/nonexistent" and _raw_allows two copies.
+    crawler2, _ = _csv_crawler(
+        monkeypatch,
+        robots_text=(
+            "User-agent: CJENA-HR-CRAWLER\n"
+            "Disallow: /nonexistent\n"
+            "Disallow: /wp-admin/\n"
+            "Disallow: /nonexistent\n"
+            "Allow: /nonexistent\n"
+            "Allow: /nonexistent\n"
+        ),
+    )
+    crawler2._ensure_robots()
+    assert crawler2._raw_disallows == ["/nonexistent", "/wp-admin/"]
+    assert crawler2._raw_allows == ["/nonexistent"]
+    assert crawler2._robots_allow(crawler2.CSV_URL) is True
+
 
 def test_robots_equal_specificity_tie_keeps_disallow(monkeypatch):
     """Equal-specificity tie keeps the DISALLOW (#510 nit 2). RFC 9309 says
