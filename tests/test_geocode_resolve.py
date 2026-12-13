@@ -136,7 +136,9 @@ def test_street_hit_without_house_number_rejected():
     ]
     accepted, rejected = resolve_branches(rows, geo)
     assert [b.chain_code for b in accepted] == ["talan"]
-    assert len(rejected) == 1 and rejected[0]["reason"].startswith("street-hit-housenumber-mismatch")
+    assert len(rejected) == 1 and rejected[0]["reason"].startswith(
+        "street-hit-housenumber-mismatch"
+    )
 
 
 def test_house_number_compared_as_tokens():
@@ -206,7 +208,11 @@ def test_street_or_locality_mismatch_rejected():
     accepted, rejected = resolve_branches(rows, geo)
     assert accepted == []
     reasons = {r["reason"].split(":")[0] for r in rejected}
-    assert reasons == {"street-mismatch", "city-mismatch", "street-quality-not-branch-exact"}
+    assert reasons == {
+        "street-mismatch",
+        "city-mismatch",
+        "street-quality-not-branch-exact",
+    }
 
 
 def test_existing_code_collision_suffixed():

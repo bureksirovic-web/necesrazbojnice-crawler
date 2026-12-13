@@ -8,7 +8,7 @@
    "zipcode": "42000",
    "lat": 46.2969423,
    "lon": 16.3281719,
-   "source": "street",
+   "source": "exact",
    "display_name": "48, Ulica Miroslava Krleže, Jalkovečka, Grabanice, Biškupec, Varaždin, Grad Varaždin, Varaždinska županija, 42000, Hrvatska"
   },
   {
@@ -19,7 +19,7 @@
    "zipcode": "42000",
    "lat": 46.3259087,
    "lon": 16.2978069,
-   "source": "street",
+   "source": "exact",
    "display_name": "11, Ulica hrvatskih branitelja, Hrašćica, Grad Varaždin, Varaždinska županija, 42209, Hrvatska"
   },
   {
@@ -30,7 +30,7 @@
    "zipcode": "42000",
    "lat": 46.3034067,
    "lon": 16.3382761,
-   "source": "street",
+   "source": "exact",
    "display_name": "13, Zagrebačka ulica, Vidovski konec, Đurek, Centar, Varaždin, Grad Varaždin, Varaždinska županija, 42000, Hrvatska"
   },
   {
@@ -41,19 +41,8 @@
    "zipcode": "42000",
    "lat": 46.3058964,
    "lon": 16.3363914,
-   "source": "street",
+   "source": "exact",
    "display_name": "1, Trg slobode, Vidovski konec, Đurek, Centar, Varaždin, Grad Varaždin, Varaždinska županija, 42000, Hrvatska"
-  },
-  {
-   "chain_code": "dvorzak",
-   "code": "zagreb",
-   "address": "Slavenskog 6",
-   "city": "Zagreb",
-   "zipcode": "10000",
-   "lat": 45.7955636,
-   "lon": 15.8993809,
-   "source": "street",
-   "display_name": "6, Slavenskoga ulica, Mjesni odbor Prečko, Gradska četvrt Trešnjevka - jug, Zagreb, Grad Zagreb, 10134, Hrvatska"
   }
  ],
  "rejected": [
@@ -96,6 +85,11 @@
    "chain": "skupnjak",
    "address": "Šemovec, Koprivnička 78/A",
    "reason": "no-hit"
+  },
+  {
+   "chain": "dvorzak",
+   "address": "Slavenskog 6",
+   "reason": "street-quality-not-branch-exact"
   },
   {
    "chain": "dvorzak",

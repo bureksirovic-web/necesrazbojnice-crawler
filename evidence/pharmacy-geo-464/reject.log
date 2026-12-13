@@ -4,4 +4,4 @@ geocoder: no candidate in Croatia bbox for 'Gajeva 4, Tuhelj'
 geocoder: no candidate in Croatia bbox for 'Trg hrvatskih branitelja 1, Beretinec'
 geocoder: no candidate in Croatia bbox for 'Šemovec, Koprivnička 78/A, Trnovec'
 geocoder: no candidate in Croatia bbox for 'Gandhijeva 1-3, Zagreb'
-# 5 accepted, 9 rejected -> evidence/pharmacy-geo-464/sidecar.json
+# 4 accepted, 10 rejected -> evidence/pharmacy-geo-464/sidecar.json

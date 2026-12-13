@@ -157,36 +157,36 @@ def resolve_branches(
                 }
             )
             continue
-        # Luna round 2 on PR #570: a "street" hit whose display_name lacks the
-        # house number (e.g. skupnjak "Koprivnička 78/A" resolving to just
-        # "Koprivnička ulica") is an unverified point on the street — reject it
-        # rather than place the branch at a guessed spot.
         house = _house_number(address)
         display = getattr(result, "display_name", "") or ""
-        # Luna round 6 on PR #570: a "bb" address (no numeric house number, e.g.
-        # salus turcin "Kolodvorska bb") geocodes to the street with no way to
-        # verify WHICH branch point — reject unless the hit carries a number.
-        if quality == "street" and not house:
-            rejected.append(
-                {
-                    "chain": chain,
-                    "address": address,
-                    "reason": "street-hit-no-house-number-address",
-                }
-            )
-            continue
-        if quality == "street" and house:
-            # Luna round 7 on PR #570: compare house-number TOKENS, not
-            # substrings — "1-3" must not validate a hit whose number is "1".
-            # Nominatim leads street hits with the house number ("13, ...");
-            # accept when the leading token equals the requested number, or the
-            # requested number is a component of a leading range ("1-3").
+        street = _street_token(address)
+        display_folded = _fold(display)
+        street_ok = (not street) or (_fold(street) in display_folded)
+        city_ok = (not city) or (_fold(city) in display_folded)
+        if quality == "street":
+            # Luna round 6: a "bb" address (no numeric house number) geocodes to
+            # the street with no way to verify WHICH branch point.
+            if not house:
+                rejected.append(
+                    {
+                        "chain": chain,
+                        "address": address,
+                        "reason": "street-hit-no-house-number-address",
+                    }
+                )
+                continue
+            # Luna round 7: compare house-number TOKENS, not substrings — "1-3"
+            # must not validate a hit whose leading number is "1". Nominatim
+            # leads street hits with the house number; accept the token when the
+            # leading number equals the requested one or the requested number is
+            # a component of the leading range.
             lead = _leading_house_number(display)
-            ok = lead is not None and (
-                lead == house
-                or house in [p for p in re.split(r"[./-]", lead) if p]
-            )
-            if not ok:
+            if not (
+                lead is not None
+                and (
+                    lead == house or house in [p for p in re.split(r"[./-]", lead) if p]
+                )
+            ):
                 rejected.append(
                     {
                         "chain": chain,
@@ -195,12 +195,37 @@ def resolve_branches(
                     }
                 )
                 continue
-        # Luna round 5 on PR #570: the house number alone can appear in a hit
-        # for a DIFFERENT street or locality; verify the street name and the
-        # city are present in the hit's display_name before accepting.
-        street = _street_token(address)
-        display_folded = _fold(display)
-        if street and _fold(street) not in display_folded:
+            # Luna round 5: the number can belong to a different street/locality.
+            if not street_ok:
+                rejected.append(
+                    {
+                        "chain": chain,
+                        "address": address,
+                        "reason": f"street-mismatch:{street}",
+                    }
+                )
+                continue
+            if not city_ok:
+                rejected.append(
+                    {
+                        "chain": chain,
+                        "address": address,
+                        "reason": f"city-mismatch:{city}",
+                    }
+                )
+                continue
+            # Luna round 8: a street-level hit does not establish the branch's
+            # exact position; only a house/building-level (exact) hit does.
+            rejected.append(
+                {
+                    "chain": chain,
+                    "address": address,
+                    "reason": "street-quality-not-branch-exact",
+                }
+            )
+            continue
+        # quality == "exact" (Nominatim house/building): verify street + city.
+        if not street_ok:
             rejected.append(
                 {
                     "chain": chain,
@@ -209,22 +234,9 @@ def resolve_branches(
                 }
             )
             continue
-        if city and _fold(city) not in display_folded:
+        if not city_ok:
             rejected.append(
                 {"chain": chain, "address": address, "reason": f"city-mismatch:{city}"}
-            )
-            continue
-        # Luna round 8 on PR #570: a street-level point does not establish the
-        # branch's exact position (talan "Trg slobode 1" measured as a street
-        # hit only). Exact hits only are accepted for the branch coordinate; a
-        # street hit is rejected with the reason logged.
-        if quality == "street":
-            rejected.append(
-                {
-                    "chain": chain,
-                    "address": address,
-                    "reason": "street-quality-not-branch-exact",
-                }
             )
             continue
         seen_addresses.add(key)
