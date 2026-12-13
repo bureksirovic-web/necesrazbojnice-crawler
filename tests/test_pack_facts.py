@@ -6,13 +6,15 @@ no pack maths lives here.
 """
 
 import csv
+import os
 from decimal import Decimal
 from pathlib import Path
 
 import pytest
 
 from scripts.pack_facts import classify_offer
-from service.pack_facts import PackFacts, compute_pack_facts
+from service.pack_facts import PackFacts, compute_offer_pack, compute_pack_facts
+from service.routers.v2 import _pack_parity_fields
 
 
 def test_cokolino_one_kg_is_one_kg():
@@ -116,3 +118,104 @@ def test_unknown_stays_unknown_in_exporter():
     facts = classify_offer("Tablete za str. pr. posuđa 80x12g", "0,96", "g (1kg)")
     # the canonical pass cannot resolve 80x12g against the gram quantity
     assert facts["confidence"] == "unknown"
+
+
+# --- GROCERY F2 (crawler#581): differential vs the live search path + coffee ---
+
+SNAPSHOT_DSN = "postgresql:///cjena_scratchdb_pilot_20261212?host=/var/run/postgresql"
+
+DIFF_QUERY = """
+SELECT DISTINCT ON (cp.id)
+       cp.id, c.code AS chain, cp.name, cp.quantity, cp.unit,
+       p.name AS product_name,
+       pr.regular_price, pr.special_price, pr.unit_price
+FROM chain_products cp
+JOIN chains c ON c.id = cp.chain_id
+LEFT JOIN products p ON p.id = cp.product_id
+JOIN prices pr ON pr.chain_product_id = cp.id
+WHERE c.code = ANY($1)
+ORDER BY cp.id, pr.price_date DESC, pr.regular_price ASC, pr.id
+LIMIT 5000
+"""
+
+
+def _eff(regular, special):
+    if special is not None and regular is not None and special < regular:
+        return special
+    return regular
+
+
+def test_differential_matches_search_path_5000():
+    """compute_offer_pack's base_quantity equals the search path's on 5,000 offers."""
+    import asyncio
+
+    dsn = os.environ.get("CJENA_V2_TEST_DSN") or SNAPSHOT_DSN
+
+    async def rows():
+        import asyncpg
+
+        conn = await asyncpg.connect(dsn)
+        try:
+            return await conn.fetch(
+                DIFF_QUERY,
+                [
+                    "konzum",
+                    "lidl",
+                    "spar",
+                    "plodine",
+                    "studenac",
+                    "tommy",
+                    "kaufland",
+                    "eurospin",
+                ],
+            )
+        finally:
+            await conn.close()
+
+    try:
+        data = asyncio.run(rows())
+    except Exception as exc:  # DB absent in this environment -> skip, never false fail
+        pytest.skip(f"snapshot unavailable: {exc}")
+    assert len(data) >= 1000, len(data)
+    mismatches = 0
+    for r in data:
+        cp = {"name": r["name"], "quantity": r["quantity"], "unit": r["unit"]}
+        price_row = {
+            "eff_price": _eff(r["regular_price"], r["special_price"]),
+            "regular_price": r["regular_price"],
+            "unit_price": r["unit_price"],
+        }
+        facts = compute_offer_pack(cp, price_row, r["chain"], r["product_name"])
+        parity = _pack_parity_fields(
+            cp,
+            chain_code=r["chain"],
+            price_row=price_row,
+            product_name=r["product_name"],
+        )
+        got = None if facts.base_quantity is None else float(facts.base_quantity)
+        if got != parity["base_quantity"]:
+            mismatches += 1
+    assert mismatches == 0, f"{mismatches}/{len(data)} base_quantity mismatches"
+
+
+def test_coffee_7613287379306_is_030_kg():
+    """The canonical Konzum listing of the coffee is 0.30 kg (crawler#581)."""
+    # The snapshot's Konzum listing of EAN 7613287379306 (cp 116911,
+    # pub 2026-12-11): regular 12.87, unit_price 42.90. The unit-price
+    # evidence resolves the "16/1" name against the 0.30 kg quantity.
+    facts = compute_offer_pack(
+        {
+            "name": "KAVA DOLCE GUS CORTADO 16/1 3PACK",
+            "quantity": "0.30 kg",
+            "unit": "ko",
+        },
+        {
+            "eff_price": Decimal("12.87"),
+            "regular_price": Decimal("12.87"),
+            "unit_price": Decimal("42.90"),
+        },
+        "konzum",
+        None,
+    )
+    assert facts.base_quantity == Decimal("0.30")
+    assert facts.pack_unit == "kg"

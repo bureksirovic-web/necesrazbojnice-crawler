@@ -69,3 +69,62 @@ def compute_pack_facts(
         confidence="low",
         source="rule",
     )
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class OfferPack:
+    """Per-listing pack facts keyed by chain_product_id (crawler#581)."""
+
+    pack_qty: Decimal | None  # inner_quantity (the retail per-pack size)
+    pack_unit: str | None
+    pack_count: int
+    base_quantity: Decimal | None  # canonical.size (total = qty × count)
+    confidence: str  # high / low / unknown
+    rule: str  # the canonical evidence source token
+
+
+def compute_offer_pack(
+    cp: dict,
+    price_row: dict | None,
+    chain_code: str | None,
+    product_name: str | None,
+) -> OfferPack:
+    """Canonical pack projection for one priced chain_product listing.
+
+    Mirrors the search/basket parity projection (v2._pack_parity_fields):
+    the SAME canonicalise_pack inputs — the listing name/quantity/unit, the
+    chain code, the quoted price row (for the unit-price fallback signature)
+    and the product title — so the facts table agrees with what /v2/search
+    and /v2/basket publish.
+
+    pack_qty is the retail per-pack quantity (inner_quantity); base_quantity
+    is the canonical total (qty × count). Confidence: "unknown" when the
+    canonical pass resolves no size, "low" on a name/quantity disagreement,
+    otherwise "high".
+    """
+    name = cp.get("name") if cp else None
+    pack = canonicalise_pack(
+        name=name,
+        quantity=cp.get("quantity") if cp else None,
+        unit=cp.get("unit") if cp else None,
+        chain_code=chain_code,
+        price_row=price_row,
+        product_name=product_name,
+    )
+    if not pack.trusted:
+        return OfferPack(
+            pack_qty=None,
+            pack_unit=pack.unit_base,
+            pack_count=pack.pack_count,
+            base_quantity=None,
+            confidence="unknown",
+            rule=pack.source or "",
+        )
+    return OfferPack(
+        pack_qty=pack.inner_quantity,
+        pack_unit=pack.unit_base,
+        pack_count=pack.pack_count,
+        base_quantity=pack.size,
+        confidence="low" if pack.disagreement else "high",
+        rule=pack.source or "",
+    )
