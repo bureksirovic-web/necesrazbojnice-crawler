@@ -35,7 +35,7 @@ takes 10704–10711 — no collisions.
 | 10708 | salus | 005 | Hrvatskih branitelja 11 | Varaždin | 42000 | 46.2983249 | 16.3283449 | Nominatim node 2701157458 |
 | 10709 | salus | 006 | Mate Vlašića 26/47 | Poreč | 52440 | 45.230280 | 13.612349 | census, OSM node n9678049388 |
 | 10710 | salus | 007 | Varaždinska 118 | Gornji Kućan | 42000 | 46.2800256 | 16.3754915 | Nominatim way 295988648 |
-| 10711 | salus | 100 | Ulica grada Lipika 10 | Gornji Kneginec | 42204 | 46.264146 | 16.379185 | census, OSM node n12565836045 |
+| 10711 | salus | 100 | Ulica grada Lipika | Gornji Kneginec | 42204 | 46.264146 | 16.379185 | census, OSM node n12565836045 |
 
 ## Per-store evidence
 
@@ -83,13 +83,26 @@ takes 10704–10711 — no collisions.
   županija, 42020", lat 46.2800256, lon 16.3754915. Exact → used. OSM
   postcode 42020 vs census/publisher 42000: census kept.
 
-### 100 — Ulica grada Lipika 10, 42204 Gornji Kneginec (Salus pharma / SPECIJALIZIRANA TRG GREEN PARK)
+### 100 — Ulica grada Lipika, 42204 Gornji Kneginec (Salus pharma / SPECIJALIZIRANA TRG GREEN PARK)
 - Census: "Ulica grada Lipika" (no house number), town Gornji Kneginec,
   coords 46.264146 / 16.379185 (osm, node n12565836045). Publisher file
   name: ULICA-GRADA-LIPIKA-10-42204-DONJI-KNEGINEC (house number 10,
-  settlement Donji Kneginec). House number 10 taken from the publisher
-  (census carries none); town kept as the census has it (Gornji Kneginec),
-  the publisher variant recorded here only. Census coords used.
+  settlement Donji Kneginec).
+- Luna PR #602 finding (round 2): the house number 10 was taken from the
+  publisher while the census carries none, and the coords are the census
+  location. Re-verified 2026-12-13 on public Nominatim: node n12565836045
+  is the pharmacy itself — `amenity=pharmacy`, name "Salus pharma",
+  display_name "Salus pharma, Ulica grada Lipika, Poduzetnička zona
+  Kneginec-Jug, Donji Kneginec, Općina Gornji Kneginec, Varaždinska
+  županija, 42204", lat 46.2641459, lon 16.3791847 — matching the census
+  coords to 7 decimals. OSM carries NO house number on the node, and the
+  existing "Ulica grada Lipika 10" point in stores.csv (zoocity 28,
+  46.2642352/16.3761859) is ~250 m west of the pharmacy node, so the
+  publisher's house number is not corroborated by OSM.
+- Resolution: census address kept verbatim ("Ulica grada Lipika", no
+  house number); census coords kept (they are the pharmacy node's own
+  coords, verified live). The publisher variant (house 10, Donji
+  Kneginec) is recorded here only.
 
 ## Verification after append
 

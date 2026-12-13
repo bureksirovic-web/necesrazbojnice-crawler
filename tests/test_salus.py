@@ -1065,7 +1065,7 @@ def test_iter_stores_yields_stores_with_provenance(monkeypatch):
         "006": ("Mate Vlašića 26/47", "Poreč", "52440", 45.230280, 13.612349),
         "007": ("Varaždinska 118", "Gornji Kućan", "42000", 46.2800256, 16.3754915),
         "100": (
-            "Ulica grada Lipika 10",
+            "Ulica grada Lipika",
             "Gornji Kneginec",
             "42204",
             46.264146,
