@@ -1089,21 +1089,25 @@ async def _query_line_candidates(
     if winners_allowed:
         winners: dict[int, tuple[tuple[int | Decimal, ...], int, _Candidate]] = {}
         for cand, occurrences, count in priced:
-            # crawler#596 edge: conditional (loyalty/coupon) and wholesale
-            # offers cannot win a retail comparison — an ordinary offer of
-            # the same store wins regardless of price; when only a flagged
-            # offer exists it wins and carries its flags.
-            rank: tuple[Any, ...] = (
-                (int(cand.conditional), int(cand.wholesale_case)),
-                (0 if cand.pack_base in modal_sizes.get(store_id, ()) else 1)
-                if brand_only
-                else 0,
-                head_ranks[cand.cp_id],
-                count * cand.eff_price,
-                cand.unit_price,
-                cand.cp_id,
-            )
             for ordinal, store_id in occurrences:
+                # crawler#595: rank each occurrence with its OWN store's modal
+                # sizes. The old code read a stale store_id left over from the
+                # price-row grouping loop, so a quote group's modal preference
+                # depended on whichever store owned the last price row.
+                # crawler#596 edge: conditional (loyalty/coupon) and wholesale
+                # offers cannot win a retail comparison — an ordinary offer of
+                # the same store wins regardless of price; when only a flagged
+                # offer exists it wins and carries its flags.
+                rank: tuple[Any, ...] = (
+                    (int(cand.conditional), int(cand.wholesale_case)),
+                    (0 if cand.pack_base in modal_sizes.get(store_id, ()) else 1)
+                    if brand_only
+                    else 0,
+                    head_ranks[cand.cp_id],
+                    count * cand.eff_price,
+                    cand.unit_price,
+                    cand.cp_id,
+                )
                 incumbent = winners.get(store_id)
                 # The original stable sort breaks equal ranks by input order,
                 # even when rows for different quote groups were interleaved.
