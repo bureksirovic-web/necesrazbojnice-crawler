@@ -451,7 +451,7 @@ async def health_check():
         if isinstance(row, date):
             data_date = row.isoformat()
     except Exception as exc:
-        logging.warning("Health data-date probe failed", exc_info=True)
+        logging.warning("Health data-date probe failed: %s", exc)
     return {"status": "healthy", "sha": sha, "data_date": data_date}
 
 
