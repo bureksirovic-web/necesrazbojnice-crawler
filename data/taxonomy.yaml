@@ -94,6 +94,8 @@ leaves:
   - {id: kruh.peciva, name: Peciva i lisnato, parent: kruh, unit: kom, inc: [pecivo, kifla, kroasan, croissant, burek, pita sa, strudla, lisnato tijesto, perec], exc: [smrznuto tijesto]}
   - {id: kruh.mrvice, name: Krušne mrvice i dvopek, parent: kruh, unit: kg, inc: [krusne mrvice, prezle, dvopek, prepeceni kruh], exc: []}
   # --- Osnovne namirnice
+  # still wins over bare "tortilja" by match length (A7 kava-fix rule).
+  - {id: kruh.tortilje, name: Tortilje, parent: kruh, unit: kom, inc: [tortilja, tortilje, tortilla], exc: [cips, cipsi, nachos, slana]}
   - {id: osn.brasno, name: Brašno, parent: osnovne, unit: kg, inc: [brasno, psenicno brasno, glatko brasno, ostro brasno, krupica, griz], exc: [mjesavina za kolac, pizza smjesa, palacinke smjesa]}
   - {id: osn.secer, name: Šećer, parent: osnovne, unit: kg, inc: [secer, kristal secer, smedi secer, secer u prahu, vanilin secer], exc: [bez secera, kocka bombon, sladilo, secerac]}
   - {id: osn.sol, name: Sol, parent: osnovne, unit: kg, inc: [sol morska, kuhinjska sol, sol jodirana, morska sol, mlinac za sol], exc: [za perilicu, za pranje, za kupanje, kupka, sapun, solarij, solju, bez soli, slani, soljen]}
