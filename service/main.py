@@ -313,15 +313,23 @@ def _build_sha() -> str:
     global _build_sha_cache
     if _build_sha_cache is None:
         import subprocess
+
         try:
-            _build_sha_cache = subprocess.run(
-                ["git", "rev-parse", "--short", "HEAD"],
-                capture_output=True, text=True, timeout=5,
-                cwd=os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
-            ).stdout.strip() or "unknown"
+            _build_sha_cache = (
+                subprocess.run(
+                    ["git", "rev-parse", "--short", "HEAD"],
+                    capture_output=True,
+                    text=True,
+                    timeout=5,
+                    cwd=os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+                ).stdout.strip()
+                or "unknown"
+            )
         except Exception:
             _build_sha_cache = "unknown"
     return _build_sha_cache
+
+
 # Registration pool (issue #66): built here, connected in the lifespan only
 # when REG_DB_DSN is set. The object is never pinned by the router — the
 # endpoint resolves settings.get_reg_db() per request, so tests can rebind.
