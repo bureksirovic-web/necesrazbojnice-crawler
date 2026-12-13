@@ -54,4 +54,23 @@ Changes to `tests/test_ai_enrichment.py` (fixture only — no test logic/asserti
 
 ## PR
 
-(see appended section below)
+https://github.com/bureksirovic-web/necesrazbojnice-crawler/pull/563 — branch
+`lane/ai0-readers-mainfix` @ a8d3d25 → main. Checks result appended below after the
+single `gh pr checks 563` call (~10 min after open).
+
+## CI result (single `gh pr checks 563` call, ~10 min after open)
+
+All checks **pass**, exit 0:
+
+- `build (3.13, ubuntu-24.04)` — pass, 9m26s
+- `gitleaks (secret scan of full git history)` — pass, 11s
+- `pip-audit (Python advisories, uv.lock)` — pass, 49s
+
+The CI-green build on the PR head (which includes the e3602f35 main state) proves the
+readers DB tests' SETUP race is fixed: the full CI suite, including
+`test_db_precedence_and_visibility`, ran green.
+
+## Verdict
+
+GREEN. Fixture-only fix on lane/ai0-readers-mainfix (a8d3d25), PR #563 open to main,
+CI green. Blockers: none.
