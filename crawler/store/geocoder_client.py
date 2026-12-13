@@ -73,13 +73,14 @@ def _quality(item: dict[str, Any]) -> str:
     that only house-number-level matches claim ``exact``.
     """
     addresstype = str(item.get("addresstype") or "").lower()
-    if addresstype == "house":
+    # Nominatim "house" is a house-number point and "building" is a building
+    # footprint; both are house-number-level locations (cr#464: a pharmacy
+    # branch geocodes to its building, e.g. addresstype=building type=house at
+    # "Trg slobode 1"), so both claim exact. "road"/"street" are street-level.
+    if addresstype in ("house", "building"):
         return QUALITY_EXACT
     rank = item.get("place_rank")
-    # Nominatim emits "road" (not "street") as the addresstype for street
-    # results; "building" covers building-level hits. Both mean street-level,
-    # not house-number-level.
-    if addresstype in ("road", "street", "building") or (
+    if addresstype in ("road", "street") or (
         isinstance(rank, (int, float)) and rank >= 15
     ):
         return QUALITY_STREET

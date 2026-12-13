@@ -85,12 +85,12 @@
   {
    "chain": "salus",
    "address": "Gornji Kućan, Varaždinska 118",
-   "reason": "street-hit-no-housenumber:118"
+   "reason": "street-hit-housenumber-mismatch:118:None"
   },
   {
    "chain": "skupnjak",
    "address": "Frana Supila 50",
-   "reason": "street-hit-no-housenumber:50"
+   "reason": "street-hit-housenumber-mismatch:50:None"
   },
   {
    "chain": "skupnjak",

@@ -314,7 +314,7 @@ def test_quality_mapping_edge_cases():
     from crawler.store.geocoder_client import _quality
 
     assert _quality({"addresstype": "house"}) == QUALITY_EXACT
-    assert _quality({"addresstype": "building"}) == QUALITY_STREET
+    assert _quality({"addresstype": "building"}) == QUALITY_EXACT
     assert (
         _quality({"addresstype": "road"}) == QUALITY_STREET
     )  # Nominatim's street type

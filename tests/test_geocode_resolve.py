@@ -50,7 +50,7 @@ def test_chain_code_mapping():
     assert chain_code_for("Konzum", "Konzum") is None
 
 
-def test_street_hit_accepted_town_centroid_rejected():
+def test_street_hit_rejected_town_centroid_rejected():
     hits = {
         ("Trg slobode 1, Varaždin", None): Hit(
             46.30, 16.33, "street", "1, Trg slobode, Varaždin"
@@ -70,9 +70,9 @@ def test_street_hit_accepted_town_centroid_rejected():
         ),
     ]
     accepted, rejected = resolve_branches(rows, geo)
-    assert len(accepted) == 1
-    assert accepted[0].chain_code == "talan" and accepted[0].source == "street"
-    assert len(rejected) == 1 and "centroid" in rejected[0]["reason"]
+    assert accepted == []
+    reasons = {r["reason"].split(":")[0] for r in rejected}
+    assert reasons == {"street-quality-not-branch-exact", "centroid-quality"}
 
 
 def test_already_geocoded_rows_skipped():
@@ -110,7 +110,7 @@ def test_duplicate_address_deduped_and_codes_unique():
         _row(owner="Ljekarne Skupnjak", address="Frana Supila 50", town="Varaždin"),
     ]
     hits[("Frana Supila 50, Varaždin", None)] = Hit(
-        46.30, 16.33, "street", "50, Frana Supila, Varaždin"
+        46.30, 16.33, "exact", "50, Frana Supila, Varaždin"
     )
     accepted, _ = resolve_branches(rows, geo)
     codes = [b.code for b in accepted]
@@ -126,7 +126,7 @@ def test_street_hit_without_house_number_rejected():
             46.30, 16.47, "street", "Koprivnička ulica, Šemovec, Trnovec"
         ),
         ("Trg slobode 1, Varaždin", None): Hit(
-            46.30, 16.33, "street", "1, Trg slobode, Varaždin"
+            46.30, 16.33, "exact", "1, Trg slobode, Varaždin"
         ),
     }
     geo = FakeGeo(hits)
@@ -136,7 +136,28 @@ def test_street_hit_without_house_number_rejected():
     ]
     accepted, rejected = resolve_branches(rows, geo)
     assert [b.chain_code for b in accepted] == ["talan"]
-    assert len(rejected) == 1 and "no-housenumber" in rejected[0]["reason"]
+    assert len(rejected) == 1 and rejected[0]["reason"].startswith("street-hit-housenumber-mismatch")
+
+
+def test_house_number_compared_as_tokens():
+    """Luna round 7 on PR #570: '1-3' must not validate a hit whose leading
+    number is '1' (substring match); a matching range component does."""
+    hits = {
+        ("Gandhijeva 1-3, Zagreb", None): Hit(
+            45.80, 15.98, "street", "1, Gandhijeva ulica, Zagreb"
+        ),
+        ("Slavenskog 6, Zagreb", None): Hit(
+            45.79, 15.90, "exact", "6, Slavenskoga ulica, Zagreb"
+        ),
+    }
+    geo = FakeGeo(hits)
+    rows = [
+        _row(owner='Ljekarne "DVORŽAK"', address="Gandhijeva 1-3", town="Zagreb"),
+        _row(owner='Ljekarne "DVORŽAK"', address="Slavenskog 6", town="Zagreb"),
+    ]
+    accepted, rejected = resolve_branches(rows, geo)
+    assert [b.address for b in accepted] == ["Slavenskog 6"]
+    assert any("housenumber-mismatch" in r["reason"] for r in rejected)
 
 
 def test_bb_address_street_hit_rejected():
@@ -160,22 +181,32 @@ def test_street_or_locality_mismatch_rejected():
     hits = {
         # right number, wrong street (Zagrekačka vs requested Trg slobode)
         ("Trg slobode 1, Varaždin", None): Hit(
-            46.30, 16.33, "street", "1, Zagrebačka ulica, Varaždin"
+            46.30, 16.33, "exact", "1, Zagrebačka ulica, Varaždin"
         ),
         # right street, wrong city
         ("Slavenskog 6, Zagreb", None): Hit(
             45.80, 15.90, "street", "6, Slavenskoga ulica, Osijek"
+        ),
+        # right street AND city, street quality only (round 8)
+        ("Zagrebačka 13, Varaždin", None): Hit(
+            46.29, 16.34, "street", "13, Zagrebačka ulica, Varaždin"
         ),
     }
     geo = FakeGeo(hits)
     rows = [
         _row(owner="Ljekarne Talan", address="Trg slobode 1", town="Varaždin"),
         _row(owner='Ljekarne "DVORŽAK"', address="Slavenskog 6", town="Zagreb"),
+        _row(
+            name="Ljekarna Avicenna",
+            owner="Ljekarne Skupnjak",
+            address="Zagrebačka 13",
+            town="Varaždin",
+        ),
     ]
     accepted, rejected = resolve_branches(rows, geo)
     assert accepted == []
     reasons = {r["reason"].split(":")[0] for r in rejected}
-    assert reasons == {"street-mismatch", "city-mismatch"}
+    assert reasons == {"street-mismatch", "city-mismatch", "street-quality-not-branch-exact"}
 
 
 def test_existing_code_collision_suffixed():
@@ -183,7 +214,7 @@ def test_existing_code_collision_suffixed():
     (chain_code, code) pair in stores.csv must be suffixed, not reused."""
     hits = {
         ("Trg slobode 1, Varaždin", None): Hit(
-            46.30, 16.33, "street", "1, Trg slobode, Varaždin"
+            46.30, 16.33, "exact", "1, Trg slobode, Varaždin"
         )
     }
     geo = FakeGeo(hits)
