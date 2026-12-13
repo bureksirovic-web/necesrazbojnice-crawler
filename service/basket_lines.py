@@ -10,6 +10,7 @@ from __future__ import annotations
 import asyncio
 import datetime as dt
 import math
+import os
 import re
 from dataclasses import dataclass, replace
 from decimal import Decimal, ROUND_HALF_UP
@@ -21,10 +22,14 @@ from fastapi import HTTPException
 from pydantic import BaseModel, Field, model_validator
 
 from common.barcodes import global_ean_key, normalize_barcode
+from service import lemma_lookup as _lemma_lookup
 from service.chain_names import chain_display_name
+from service.leaf_units import leaf_default_unit
 from service.listing_queries import PRODUCE_TERMS
 from service.listing_queries import fold_name as _fold
 from service.listing_queries import listing_rules
+from service.product_facts import OfferPack, ProductFacts, facts_for, pack_for
+from service.query_intent import resolve_query
 from service.pack_size import (
     QuantityFamily,
     _normalise_unit,
@@ -717,6 +722,9 @@ class _Candidate:
     # ``wholesale_case`` is a listing property computed with the pack.
     conditional: bool = False
     wholesale_case: bool = False
+    #: cr#579 (BASKET_FACTS): a packaged staple whose offer has no
+    #: pack_for row — shown as unknown, cannot win a sized comparison.
+    facts_no_pack: bool = False
 
 
 def _requested_family(line: QueryLine) -> QuantityFamily | None:
@@ -872,13 +880,16 @@ def _evaluate_candidate(
     )
 
 
-async def _query_line_candidates(
+async def _line_listing_data(
     line: QueryLine,
     store_ids: list[int],
     chain_ids: list[int],
     today: dt.date,
-    chain_by_store: dict[int, str],
-) -> tuple[dict[int, _Candidate], list[dict[str, Any]]]:
+    want_lemmas: bool = False,
+) -> dict[str, Any] | None:
+    """Match + listing + price reads for one query line (cr#579 split: the
+    bulk facts reads happen once per request between this and the evaluation).
+    """
     from service.routers import v2 as v2mod
 
     rules = listing_rules(line.query, basket=True)
@@ -900,7 +911,7 @@ async def _query_line_candidates(
                 "^" + "".join(r"(?=.*\m" + word + r"\M)" for word in words)
             )
     if not store_ids or not anchors:
-        return {}, []
+        return None
     db = v2mod._v2db()
     matched = await v2mod._search_matched_product_ids(
         line.query,
@@ -946,7 +957,7 @@ async def _query_line_candidates(
                     price_date=today,
                 )
         if not matched:
-            return {}, []
+            return None
 
     ids = [pid for pid, _ in matched]
     product_rows = await db.fetch(
@@ -964,9 +975,6 @@ async def _query_line_candidates(
         chain_ids,
     )
     requested_family = _requested_family(line)
-    # Dry tea may be listed by weight or by count. For unitless tea lines,
-    # compare the retail pack prices in either family and keep drinks out.
-    plain_dry_tea = _fold(line.query) == "caj" and requested_family is None
     # An abbreviated listing can omit the chocolate marker entirely. Use
     # explicit sibling evidence only under the same globally scoped product.
     chocolate_ids = (
@@ -998,6 +1006,183 @@ async def _query_line_candidates(
         )
     }
     price_rows = await v2mod._latest_prices(list(cp_by_id), today, store_ids)
+    lemmas_by_cp: dict[int, set[str]] = {}
+    if want_lemmas:
+        lemma_rows = await db.fetch(
+            "SELECT chain_product_id, lemma FROM public.product_name_lemmas "
+            "WHERE chain_product_id = ANY($1::int[])",
+            list(cp_by_id),
+        )
+        for r in lemma_rows:
+            lemmas_by_cp.setdefault(int(r["chain_product_id"]), set()).add(
+                _fold(r["lemma"])
+            )
+    return {
+        "rules": rules,
+        "fuzzy_only": fuzzy_only,
+        "product_by_id": product_by_id,
+        "cp_by_id": cp_by_id,
+        "price_rows": price_rows,
+        "matched_scores": dict(matched),
+        "lemmas_by_cp": lemmas_by_cp,
+    }
+
+
+def _facts_enabled() -> bool:
+    """BASKET_FACTS=1 opt-in (cr#579). Default OFF keeps today's response
+    byte-for-byte — the rollback guarantee for the facts path."""
+    return os.environ.get("BASKET_FACTS", "") == "1"
+
+
+_FAMILY_OF_LEAF_UNIT = {
+    "kg": QuantityFamily.MASS,
+    "l": QuantityFamily.VOLUME,
+    "kom": QuantityFamily.PIECE,
+}
+
+
+@dataclass(frozen=True)
+class _FactsContext:
+    """The request-scoped facts reads (cr#579: ONE facts_for + ONE pack_for).
+
+    ``expected[line.index]`` is the unit-rule expectation ``(family, base)``:
+    a bare amount means N x the leaf's default unit (base 1); an explicit
+    amount means N x the requested unit. ``None`` = no unit rule for the
+    line (no query intent, or no leaf default unit).
+    """
+
+    facts_by_pid: dict[int, ProductFacts]
+    packs_by_cp: dict[int, OfferPack]
+    query_lemmas: dict[str, list[str]]
+    expected: dict[int, tuple[QuantityFamily, Decimal] | None]
+
+
+def _facts_expected_base(
+    line: QueryLine, facts_by_pid: dict[int, ProductFacts]
+) -> tuple[QuantityFamily, Decimal] | None:
+    intent = resolve_query(line.query)
+    if intent is None:
+        return None
+    leaf_ids = intent.get("leaf_ids") or []
+    if line.unit is None:
+        # Bare N: N x the leaf default unit; the first intent leaf with a
+        # known default unit decides (produce kg, eggs kom, milk packs 1 l).
+        for leaf in leaf_ids:
+            family = _FAMILY_OF_LEAF_UNIT.get(leaf_default_unit(leaf))
+            if family is not None:
+                return family, Decimal(1)
+        return None
+    # Explicit size: the requested dimension; incompatible offers are
+    # excluded per store below (an explicit litre line cannot buy kg
+    # cucumbers).
+    if line.family is None:
+        return None
+    base = line.amount * line.multiplier
+    return line.family, base
+
+
+async def _bulk_facts_context(
+    query_lines: list[QueryLine],
+    data_by_key: dict[tuple[Any, ...], dict[str, Any]],
+    db: Any,
+) -> _FactsContext:
+    """ONE facts_for + ONE pack_for + ONE lemma-lookup read per request."""
+    pids: set[int] = set()
+    cids: set[int] = set()
+    for data in data_by_key.values():
+        for cp in data["cp_by_id"].values():
+            pids.add(int(cp["product_id"]))
+            cids.add(int(cp["id"]))
+    fact_rows = await facts_for(sorted(pids)) if pids else []
+    pack_rows = await pack_for(sorted(cids)) if cids else []
+    try:
+        lemma_map = await _lemma_lookup.ensure_loaded(db)
+    except Exception:
+        lemma_map = {}
+    query_lemmas: dict[str, list[str]] = {}
+    for line in query_lines:
+        folded = _fold(line.query)
+        if folded in lemma_map:
+            query_lemmas[folded] = lemma_map[folded]
+        elif line.query.lower() in lemma_map:
+            query_lemmas[line.query.lower()] = lemma_map[line.query.lower()]
+    return _FactsContext(
+        facts_by_pid={f.product_id: f for f in fact_rows if f is not None},
+        packs_by_cp={p.chain_product_id: p for p in pack_rows if p is not None},
+        query_lemmas=query_lemmas,
+        expected={line.index: _facts_expected_base(line, {}) for line in query_lines},
+    )
+
+
+def _facts_eligible_cp_ids(
+    line: QueryLine,
+    cp_by_id: dict[int, dict[str, Any]],
+    lemmas_by_cp: dict[int, set[str]],
+    ctx: _FactsContext,
+) -> dict[int, dict[str, Any]]:
+    """Ruling 3: a candidate is eligible iff the facts intent leaf matches
+    the query leaf AND the query lemma appears in the listing's
+    product_name_lemmas ("tikvice" cannot buy cucumbers). Facts unknown for
+    a product -> unknown never wins: the line keeps today's text ranking."""
+    intent = resolve_query(line.query)
+    keep: dict[int, dict[str, Any]] = {}
+    if intent is None:
+        return dict(cp_by_id)
+    leaf_ids = set(intent.get("leaf_ids") or [])
+    q_lemmas = set(ctx.query_lemmas.get(_fold(line.query)) or [])
+    for cp_id, cp in cp_by_id.items():
+        facts = ctx.facts_by_pid.get(int(cp["product_id"]))
+        if facts is None:
+            keep[cp_id] = cp
+            continue
+        if facts.leaf_id not in leaf_ids:
+            continue
+        if q_lemmas and not (q_lemmas & lemmas_by_cp.get(cp_id, set())):
+            continue
+        keep[cp_id] = cp
+    return keep
+
+
+async def _query_line_candidates(
+    line: QueryLine,
+    store_ids: list[int],
+    chain_ids: list[int],
+    today: dt.date,
+    chain_by_store: dict[int, str],
+) -> tuple[dict[int, _Candidate], list[dict[str, Any]]]:
+    """Fetch + evaluate one query line (cr#579 split kept as one call)."""
+    data = await _line_listing_data(line, store_ids, chain_ids, today)
+    if data is None:
+        return {}, []
+    return _evaluate_line_candidates(line, store_ids, chain_by_store, data)
+
+
+def _evaluate_line_candidates(
+    line: QueryLine,
+    store_ids: list[int],
+    chain_by_store: dict[int, str],
+    data: dict[str, Any],
+) -> tuple[dict[int, _Candidate], list[dict[str, Any]]]:
+    """Evaluate one query line's listing data into per-store winners."""
+    rules = data["rules"]
+    fuzzy_only = data["fuzzy_only"]
+    product_by_id = data["product_by_id"]
+    cp_by_id = data["cp_by_id"]
+    price_rows = data["price_rows"]
+    facts_ctx: _FactsContext | None = data.get("facts_ctx")
+    if facts_ctx is not None:
+        # Ruling 3 eligibility: intent-leaf match + query lemma in the
+        # listing's product_name_lemmas; unknown facts keep today's ranking.
+        cp_by_id = _facts_eligible_cp_ids(
+            line, cp_by_id, data["lemmas_by_cp"], facts_ctx
+        )
+        if not cp_by_id:
+            return {}, []
+    scores = data["matched_scores"]
+    requested_family = _requested_family(line)
+    # Dry tea may be listed by weight or by count. For unitless tea lines,
+    # compare the retail pack prices in either family and keep drinks out.
+    plain_dry_tea = _fold(line.query) == "caj" and requested_family is None
     staple_family = (
         QuantityFamily.VOLUME
         if rules.anchor
@@ -1024,10 +1209,16 @@ async def _query_line_candidates(
                 *((type(value), str(value)) for value in quote),
             )
         if key not in groups:
-            groups[key] = (
-                _evaluate_candidate(row, cp_by_id, product_by_id, family, chain),
-                [],
-            )
+            candidate = _evaluate_candidate(row, cp_by_id, product_by_id, family, chain)
+            if candidate is not None and facts_ctx is not None:
+                # Ruling 2: a packaged staple answers with the store's
+                # modal pack via pack_for; a listing whose weight is
+                # unknown (no pack_for row) is shown but cannot win.
+                candidate.facts_no_pack = (
+                    candidate.product_id in facts_ctx.facts_by_pid
+                    and candidate.cp_id not in facts_ctx.packs_by_cp
+                )
+            groups[key] = (candidate, [])
         candidate, occurrences = groups[key]
         if candidate is not None:
             occurrences.append((ordinal, store_id))
@@ -1039,7 +1230,6 @@ async def _query_line_candidates(
     ]
     if not comparable:
         return {}, []
-    scores = dict(matched)
     head_ranks = {
         cp_id: rules.head_rank(cp["name"], cp.get("category"))
         for cp_id, cp in cp_by_id.items()
@@ -1082,6 +1272,26 @@ async def _query_line_candidates(
         for cand, occurrences in comparable
         if plain_dry_tea or cand.family == family
     ]
+    if facts_ctx is not None:
+        expected = facts_ctx.expected.get(line.index)
+        if expected is not None:
+            exp_family, exp_base = expected
+            # Ruling 2: bare N = N x leaf default unit (only the leaf's
+            # natural pack dimension answers); an explicit size must be
+            # compatible — a pack larger than the requested amount, or of
+            # another dimension, excludes the offer from this line.
+            priced = [
+                (cand, occurrences, count)
+                for cand, occurrences, count in priced
+                if cand.family is exp_family
+                and (
+                    cand.pack_base == exp_base
+                    if line.unit is None
+                    else cand.pack_base <= exp_base
+                )
+            ]
+        if not priced:
+            return {}, []
     # #1689 rule 5: a brand-only line with no size (čokolino, nutella,
     # cedevita) ranks the store's MODAL normalized pack size — counted as
     # distinct available listings per size — above the cheapest pack; ties
@@ -1109,6 +1319,8 @@ async def _query_line_candidates(
     if winners_allowed:
         winners: dict[int, tuple[tuple[int | Decimal, ...], int, _Candidate]] = {}
         for cand, occurrences, count in priced:
+            if facts_ctx is not None and cand.facts_no_pack:
+                continue
             for ordinal, store_id in occurrences:
                 # crawler#595: rank each occurrence with its OWN store's modal
                 # sizes. The old code read a stale store_id left over from the
@@ -1479,10 +1691,12 @@ async def basket_lines_response(
     query_keys = [(line.query, line.amount, line.unit) for line in query_lines]
     ean_keys = [(line.ean, line.qty) for line in ean_lines]
 
+    facts_on = _facts_enabled()
+
     async def query_result(line: QueryLine):
         async with slots:
-            return await _query_line_candidates(
-                line, store_ids, chain_ids, today, chain_by_store
+            return await _line_listing_data(
+                line, store_ids, chain_ids, today, want_lemmas=facts_on
             )
 
     async def ean_result(line: EanLine):
@@ -1507,12 +1721,26 @@ async def basket_lines_response(
             ) from exc
         raise
 
+    data_by_key: dict[tuple[Any, ...], dict[str, Any]] = {
+        key: query_tasks[key].result() for key in query_keys
+    }
+    if facts_on and query_lines:
+        # cr#579: ONE facts_for + ONE pack_for + ONE lemma read per request,
+        # between the concurrent listing reads and the per-line evaluation.
+        facts_ctx = await _bulk_facts_context(query_lines, data_by_key, v2mod._v2db())
+        for data in data_by_key.values():
+            data["facts_ctx"] = facts_ctx
     candidates_by_line: dict[int, dict[int, _Candidate]] = {}
     suggestions_by_line: dict[int, list[dict[str, Any]]] = {}
     for line, key in zip(query_lines, query_keys):
-        candidates_by_line[line.index], suggestions_by_line[line.index] = query_tasks[
-            key
-        ].result()
+        data = data_by_key[key]
+        if data is None:
+            candidates_by_line[line.index] = {}
+            suggestions_by_line[line.index] = []
+            continue
+        candidates_by_line[line.index], suggestions_by_line[line.index] = (
+            _evaluate_line_candidates(line, store_ids, chain_by_store, data)
+        )
 
     ean_by_line: dict[int, dict[int, dict[str, Any]]] = {}
     unknown_eans: list[str] = []
