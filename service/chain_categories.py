@@ -118,9 +118,40 @@ CHAIN_CATEGORIES: dict[str, str] = {
     "zadar": "pharmacy",
     "jagatic": "pharmacy",
     "ljekarna_rijeka": "pharmacy",
+    "ljekarna_sb": "pharmacy",
+    "fett": "pharmacy",
     "vukovic": "pharmacy",
+    "shibenik": "pharmacy",
+    "marusic": "pharmacy",
     "krapina": "pharmacy",
     "krizevci": "pharmacy",
+    "salus": "pharmacy",
+    "dubrovnik": "pharmacy",
+    # Nine single-site pharmacies batched in one shared module
+    # (bureksirovic-web/necesrazbojnice-crawler#453).
+    "biofarm": "pharmacy",
+    "dajkovic": "pharmacy",
+    "plantak": "pharmacy",
+    "galesic": "pharmacy",
+    "kemig4u": "pharmacy",
+    "elbi_medikal": "pharmacy",
+    "natura": "pharmacy",
+    "gradjevinska_apoteka": "pharmacy",
+    "karlovac_svarca": "pharmacy",
+    "aromatica": "pharmacy",
+    # Ljekarne Diabpharm (bureksirovic-web/necesrazbojnice-crawler#452):
+    # one shared CSV for all retail units; the census's third Zagreb row
+    # (Hodlova 2) is the company's registered office and fails closed.
+    "diabpharm": "pharmacy",
+    "pharmad": "pharmacy",
+    # Ljekarna Bjelovar (bureksirovic-web/necesrazbojnice-crawler#437):
+    # one shared anchor CSV (sidrena-cijena-robe.csv) for all census
+    # branches; no per-branch pricing (the DECISION ruling).
+    "bjelovar": "pharmacy",
+    # Ljekarna Kremić (bureksirovic-web/necesrazbojnice-crawler#446):
+    # one shared chain-wide CSV for the three retail outlets; the census's
+    # Zadar V.Novaka 6 record is the sjedište and gets no store row.
+    "kremic": "pharmacy",
     "tokic": "auto",
     "auto_hrvatska": "auto",
     "hocu_knjigu": "books",

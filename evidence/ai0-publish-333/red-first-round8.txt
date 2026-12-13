@@ -1,0 +1,17 @@
+RED-FIRST at ea6b4132 (Luna FIX round 8, PR #558): change ONLY the store on
+a validated COPY (untouched original evidence, same identity/proposal),
+publish against the scratch pg — the branch row landed under the CHANGED
+store_key (konzum:ilica-99), store_names=1, wrote=True.
+
+$ .venv/bin/pytest tests/ai0/test_publish.py -q -k "store_voids_batch or unchanged_store"
+...
+>       assert result.wrote is False
+E       assert True is False
+E        +  where True = PublishResult(published=0, synonyms=0, store_names=1, fallback_rows=0, pack_conflicts=0, wrote=True, reasons=()).wrote
+
+tests/ai0/test_publish.py:1687: AssertionError
+=========================== short test summary info ============================
+FAILED tests/ai0/test_publish.py::test_revised_copy_store_voids_batch - asser...
+1 failed, 1 passed, 34 deselected in 11.70s
+(control test_unchanged_store_copy_publishes_under_original_store_key passed:
+the honest copy wrote under konzum:ilica-77.)

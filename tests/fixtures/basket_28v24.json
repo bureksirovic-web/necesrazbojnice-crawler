@@ -1,0 +1,121 @@
+{
+  "town": {
+    "id": 1,
+    "slug": "fake-town",
+    "name": "Fake Town",
+    "municipality": "",
+    "county": "",
+    "lat": 45.0,
+    "lon": 18.0,
+    "town_has_mapping": true
+  },
+  "chains": [
+    {
+      "id": 1,
+      "code": "spar"
+    },
+    {
+      "id": 2,
+      "code": "lidl"
+    }
+  ],
+  "stores": [
+    {
+      "store_id": 2,
+      "chain_id": 2,
+      "chain_code": "lidl",
+      "store_code": "B",
+      "address": "Test 2",
+      "store_type": null,
+      "town_name": "Fake Town",
+      "city": "Fake Town",
+      "nearby": false,
+      "distance_m": 0.0,
+      "lat": 45.0,
+      "lon": 18.0
+    },
+    {
+      "store_id": 1,
+      "chain_id": 1,
+      "chain_code": "spar",
+      "store_code": "A",
+      "address": "Test 1",
+      "store_type": null,
+      "town_name": "Fake Town",
+      "city": "Fake Town",
+      "nearby": false,
+      "distance_m": 0.0,
+      "lat": 45.0,
+      "lon": 18.0
+    }
+  ],
+  "prices": {
+    "1": {
+      "eff": "2.00",
+      "eans": [
+        1,
+        2,
+        3,
+        4,
+        5,
+        6,
+        7,
+        8,
+        9,
+        10,
+        11,
+        12,
+        13,
+        14,
+        15,
+        16,
+        17,
+        18,
+        19,
+        20,
+        21,
+        22,
+        23,
+        24,
+        25,
+        26,
+        27,
+        28
+      ]
+    },
+    "2": {
+      "eff": "1.00",
+      "eans": [
+        1,
+        2,
+        3,
+        4,
+        5,
+        6,
+        7,
+        8,
+        9,
+        10,
+        11,
+        12,
+        13,
+        14,
+        15,
+        16,
+        17,
+        18,
+        19,
+        20,
+        21,
+        22,
+        23,
+        24
+      ]
+    }
+  },
+  "rules": {
+    "get": "Incomplete stores (missing_count > 0) never enter the ranking; total is null.",
+    "lines": "Per store per line: the cheapest product matching the query under the F3 relevance guard (search match set + accessory demotion + whole-word containment; 'mlijeko' never matches 'čokolada s mlijekom'). Price = pack price × whole packs required. Requests by weight, volume or piece round up to cover the amount. Unitless requests count packs, except 'jaja', which counts eggs. Missing stores carry missing:true. Ranking = complete stores only, total asc (F7). Split = F8 familiarity threshold (#147): offered only when it saves >= max(€2.00, 5 % of the best single total), else null. Ambiguous and unknown queries carry up to three suggestions. Exact EAN lines with no in-scope price carry one separate 'nearby' suggestion per line in the top-level nearby_suggestions list (addressed by line index; duplicate lines of the same EAN each get their own entry, priced at pack price × that line's qty — nearest offer within 20 km); the same object is mirrored on the line's first unresolved store cell for inline rendering. The store set, totals and ranking are unchanged by it (#275). Query-line prices include the observation date.",
+    "plan": "F7: only stores stocking EVERY item compete for 'single' — a store missing items is never cheapest. F8/#147: a two-store visit is recommended only when it saves >= max(€2.00, 5 % of the best single-store total) (min_saving_required_eur); below that the answer stays 'single'. A three-store visit is recommended only when it beats the best two-store visit by the same threshold. Completion claims (no single store finishes the basket) are exempt from the threshold."
+  }
+}

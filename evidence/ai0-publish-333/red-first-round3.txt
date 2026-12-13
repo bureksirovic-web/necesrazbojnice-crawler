@@ -1,0 +1,108 @@
+F.F                                                                      [100%]
+=================================== FAILURES ===================================
+___________ test_post_approval_rebind_voided_by_original_digest_gate ___________
+
+tmp_path = PosixPath('/home/tomi/.local/state/dsh-tmp/cjena-crawler-pytest-pa0buvaq/test_post_approval_rebind_void0')
+
+    def test_post_approval_rebind_voided_by_original_digest_gate(tmp_path: Path) -> None:
+        """RED at bacccb8d: two same-EAN approved entries bound to the
+        APPROVED artifact digest D; the collapse changes the artifact digest
+        (D → D'). The current code rebinds the decisions to D' and the gate
+        passes on the rebinding. Here the decisions are bound ONLY to the
+        collapsed batch's digest D' — never to the approved D — so the
+        original-digest gate must void the batch: zero writes."""
+        first = make_entry(
+            work_key="a" * 64,
+            raw_name="PRVI ODOBREN Naziv",
+            brand="PrviMarka",
+        )
+        second = make_entry(
+            work_key="b" * 64,
+            raw_name="DRUGI ODOBREN Naziv",
+            brand="DrugaMarka",
+        )
+        packet = make_packet([first, second], rate=1.0, seed=43)
+        # The collapsed batch's own artifact: ONE identity (the survivor of
+        # the same-EAN collapse) — its digest differs from the approved D.
+        collapsed_jsonl = (
+            json.dumps(
+                {"stratum": stratum_of(first), "identity": first["work_key"]},
+                ensure_ascii=False,
+                separators=(",", ":"),
+            )
+            + "\n"
+        )
+        collapsed_digest = batch_sha256(collapsed_jsonl)
+        assert collapsed_digest != packet.sha256  # the collapse changes the digest
+        decisions = [
+            {
+                "stratum": stratum_of(first),
+                "identity": first["work_key"],
+                "accepted": True,
+                "bound_sha256": collapsed_digest,
+            },
+            {
+                "stratum": stratum_of(second),
+                "identity": second["work_key"],
+                "accepted": True,
+                "bound_sha256": collapsed_digest,
+            },
+            make_evidence(packet),
+        ]
+    
+        result = run_publish([first, second], decisions, tmp_path)
+    
+        # The decisions were never bound to the approved artifact digest:
+        # the original-digest gate voids the batch, zero writes.
+>       assert result.wrote is False
+E       assert True is False
+E        +  where True = PublishResult(published=1, synonyms=0, store_names=0, fallback_rows=1, pack_conflicts=0, wrote=True, reasons=()).wrote
+
+tests/ai0/test_publish.py:1090: AssertionError
+_____________ test_same_identity_conflicting_data_records_conflict _____________
+
+tmp_path = PosixPath('/home/tomi/.local/state/dsh-tmp/cjena-crawler-pytest-pa0buvaq/test_same_identity_conflicting0')
+
+    def test_same_identity_conflicting_data_records_conflict(
+        tmp_path: Path,
+    ) -> None:
+        """NEGATIVE duplicate (parent directive, round 3): the SAME identity
+        (same work_key, same EAN) with CONFLICTING item data (different
+        raw name/brand) in two strata. Deterministic handling: the first
+        APPROVED occurrence wins the barcode row, and the conflict is
+        RECORDED in pack_conflicts.csv (reason 'same_ean_conflict') — not
+        silently dropped."""
+        first = make_entry(
+            work_key="k" * 64,
+            raw_name="PRVI KONFLIKT Naziv",
+            brand="PrviMarka",
+        )
+        second = make_entry(
+            work_key="k" * 64,  # SAME identity/work_key ...
+            chain="lidl",  # ... in a DIFFERENT stratum (gate allows it)
+            category="kava",
+            raw_name="DRUGI KONFLIKT Naziv",
+            brand="DrugaMarka",
+        )
+        packet = make_packet([first, second], rate=1.0, seed=53)
+        decisions = make_decisions([first, second], packet.sha256) + [make_evidence(packet)]
+    
+        result = run_publish([first, second], decisions, tmp_path)
+    
+        # The first APPROVED occurrence wins the single barcode row.
+        rows = list(
+            csv.reader((tmp_path / "products.csv").read_text(encoding="utf-8").splitlines())
+        )
+        ean_rows = [row for row in rows[1:] if row[0] == VALID_EAN]
+        assert ean_rows == [[VALID_EAN, "PrviMarka", "PRVI KONFLIKT Naziv", "l", "1"]]
+        assert result.published == 1
+        # The conflicting occurrence is RECORDED, not silently dropped.
+>       assert result.pack_conflicts == 1
+E       assert 0 == 1
+E        +  where 0 = PublishResult(published=1, synonyms=0, store_names=0, fallback_rows=1, pack_conflicts=0, wrote=True, reasons=()).pack_conflicts
+
+tests/ai0/test_publish.py:1159: AssertionError
+=========================== short test summary info ============================
+FAILED tests/ai0/test_publish.py::test_post_approval_rebind_voided_by_original_digest_gate
+FAILED tests/ai0/test_publish.py::test_same_identity_conflicting_data_records_conflict
+2 failed, 1 passed, 20 deselected in 0.11s

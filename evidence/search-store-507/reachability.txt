@@ -1,0 +1,13 @@
+# Reachability gate — cr#507
+fixture revision: 1916c9a7029fcece40f9d4008ebd536e4163e0e4 (main)
+CI postgres: docker cjena-507-pg, postgres:16-alpine, 127.0.0.1:55441
+fixture: identical INSERT block to tests/test_search_store_identity_425.py::test_search_on_isolated_ci_postgres (stores 11-15, chains speed169/other, prices incl. store 15 @ 0.12 on the speed169 listing)
+
+## Count SQL (negation of the existing store-chain membership predicate in _latest_prices validate_store_chain)
+SELECT COUNT(*) AS inconsistent_store_references FROM public.prices p WHERE NOT EXISTS (SELECT 1 FROM public.chain_products listing JOIN public.stores s ON s.chain_id = listing.chain_id WHERE listing.id = p.chain_product_id AND s.id = p.store_id);
+
+## Result (executed 2026-12-12)
+inconsistent_store_references = 1
+row: chain_product_id=101, store_id=15 (chain 'other'), regular_price=0.12
+
+VERDICT: REACHABLE — the schema does not rule the inconsistent reference out; proceed with the correctness fix per parent decision step 2.

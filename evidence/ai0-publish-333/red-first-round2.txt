@@ -1,0 +1,97 @@
+FF                                                                       [100%]
+=================================== FAILURES ===================================
+___________ test_same_ean_first_unapproved_later_approved_publishes ____________
+
+tmp_path = PosixPath('/home/tomi/.local/state/dsh-tmp/cjena-crawler-pytest-vvnevixb/test_same_ean_first_unapproved0')
+
+    def test_same_ean_first_unapproved_later_approved_publishes(
+        tmp_path: Path,
+    ) -> None:
+        """Two validated entries with the SAME EAN: the FIRST is unapproved
+        (rejected decision), a LATER one is approved. The approved occurrence
+        must publish — products.csv carries its raw name/brand, not nothing
+        and not the unapproved first entry's data."""
+        first = make_entry(
+            work_key="a" * 64,
+            raw_name="PRVI SIROVI Naziv",
+            brand="PrviMarka",
+        )
+        second = make_entry(
+            work_key="b" * 64,
+            raw_name="DRUGI ODOBREN Naziv",
+            brand="DrugaMarka",
+        )
+        packet = make_packet([first, second], rate=1.0, seed=31)
+        decisions = [
+            {
+                "stratum": stratum_of(first),
+                "identity": first["work_key"],
+                "accepted": False,
+                "bound_sha256": packet.sha256,
+            },
+            *make_decisions([second], packet.sha256),
+            make_evidence(packet),
+        ]
+    
+        result = run_publish([first, second], decisions, tmp_path)
+    
+        rows = list(
+            csv.reader((tmp_path / "products.csv").read_text(encoding="utf-8").splitlines())
+        )
+        ean_rows = [row for row in rows[1:] if row[0] == VALID_EAN]
+        # The approved later occurrence is published with ITS raw fields.
+>       assert ean_rows == [[VALID_EAN, "DrugaMarka", "DRUGI ODOBREN Naziv", "l", "1"]]
+E       AssertionError: assert [] == [['3850171710...v', 'l', '1']]
+E         
+E         Right contains one more item: ['3850171710119', 'DrugaMarka', 'DRUGI ODOBREN Naziv', 'l', '1']
+E         Use -v to get more diff
+
+tests/ai0/test_publish.py:947: AssertionError
+___________ test_same_ean_first_unapproved_later_approved_db_insert ____________
+
+tmp_path = PosixPath('/home/tomi/.local/state/dsh-tmp/cjena-crawler-pytest-vvnevixb/test_same_ean_first_unapproved1')
+
+    def test_same_ean_first_unapproved_later_approved_db_insert(
+        tmp_path: Path,
+    ) -> None:
+        """DB boundary (fake conn, no docker): the unapproved first same-EAN
+        entry does not block the approved later occurrence — exactly ONE
+        enrichment insert reaches the transaction, carrying the approved
+        entry's values."""
+        first = make_entry(
+            work_key="a" * 64,
+            raw_name="PRVI SIROVI Naziv",
+            brand="PrviMarka",
+        )
+        second = make_entry(
+            work_key="b" * 64,
+            raw_name="DRUGI ODOBREN Naziv",
+            brand="DrugaMarka",
+        )
+        packet = make_packet([first, second], rate=1.0, seed=37)
+        decisions = [
+            {
+                "stratum": stratum_of(first),
+                "identity": first["work_key"],
+                "accepted": False,
+                "bound_sha256": packet.sha256,
+            },
+            *make_decisions([second], packet.sha256),
+            make_evidence(packet),
+        ]
+        conn = _FakeConn()
+    
+        result = run_publish([first, second], decisions, tmp_path, conn=conn)
+    
+        inserts = [
+            sql for sql in conn.executes if "INSERT INTO cjena.ai_product_enrichment" in sql
+        ]
+>       assert len(inserts) == 1
+E       assert 0 == 1
+E        +  where 0 = len([])
+
+tests/ai0/test_publish.py:987: AssertionError
+=========================== short test summary info ============================
+FAILED tests/ai0/test_publish.py::test_same_ean_first_unapproved_later_approved_publishes
+FAILED tests/ai0/test_publish.py::test_same_ean_first_unapproved_later_approved_db_insert
+2 failed, 17 deselected in 0.11s

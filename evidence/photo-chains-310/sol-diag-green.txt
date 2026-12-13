@@ -1,0 +1,17 @@
+============================= test session starts ==============================
+platform linux -- Python 3.13.15, pytest-9.1.1, pluggy-1.6.0 -- /home/tomi/worktrees/necesrazbojnice-crawler/photo-chains-310/.venv/bin/python
+cachedir: .pytest_cache
+rootdir: /home/tomi/worktrees/necesrazbojnice-crawler/photo-chains-310
+configfile: pyproject.toml
+plugins: platformdirs-4.14.9, anyio-4.14.2
+collecting ... collected 7 items
+
+tests/test_photo_store_chains.py::test_resolver_receives_canonical_host PASSED [ 14%]
+tests/test_photo_store_chains.py::test_guard_rejects_host_that_cannot_be_canonicalized PASSED [ 28%]
+tests/test_photo_store_chains.py::test_public_ip_literal_is_its_own_validated_address PASSED [ 42%]
+tests/test_photo_store_chains.py::test_pinned_transport_connects_to_validated_ip PASSED [ 57%]
+tests/test_photo_store_chains.py::test_idn_hostname_approved_and_pinned_under_canonical_key PASSED [ 71%]
+tests/test_photo_store_chains.py::test_contract2_idna_host_pin_key_matches_transport PASSED [ 85%]
+tests/test_photo_store_chains.py::test_contract2_pinned_ip_is_used_for_the_connection PASSED [100%]
+
+============================== 7 passed in 0.16s ===============================

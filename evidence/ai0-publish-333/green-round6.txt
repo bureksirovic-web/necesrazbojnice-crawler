@@ -1,0 +1,19 @@
+GREEN after fix (unit added to sample_review _parse_entry + packet
+review_context + publish _SOURCE_ONLY_FIELDS):
+
+$ .venv/bin/pytest tests/ai0/test_publish.py -q
+32 passed in 13.36s
+
+$ .venv/bin/pytest tests/ai0 -q
+253 passed, 23 skipped in 43.94s
+
+$ .venv/bin/ruff check scripts/ai0/publish.py scripts/ai0/sample_review.py tests/ai0/test_publish.py
+All checks passed!
+$ .venv/bin/ruff format --check ...
+3 files already formatted
+$ .venv/bin/ty check scripts/ai0/publish.py scripts/ai0/sample_review.py
+All checks passed!
+
+Round-5 controls all green: raw_name/barcode/quantity voids, combined
+void, unchanged positive control (1 row), both EAN orders, conflicting-
+strata same_ean_conflict, post-gate rebind void.
