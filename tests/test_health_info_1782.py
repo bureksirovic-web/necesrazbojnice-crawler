@@ -20,6 +20,8 @@ def _run(
     script: str, env_extra: dict[str, str] | None = None
 ) -> subprocess.CompletedProcess:
     env = {**os.environ, "PUBLIC_MODE": "1", "REG_DB_DSN": ""}
+    # Tests that exercise the git fallback must not inherit an override.
+    env.pop("CJENA_BUILD_SHA", None)
     if env_extra:
         env.update(env_extra)
     return subprocess.run(
@@ -90,6 +92,8 @@ def test_health_info_git_fallback_matches_short_head_and_is_cached():
     process = _run(
         _BASE
         + f"""
+import os
+assert "CJENA_BUILD_SHA" not in os.environ, os.environ.get("CJENA_BUILD_SHA")
 import subprocess as sp
 expected = {expected_head!r}
 main.v2_db.fetchval.return_value = dt.date(2026, 12, 13)
