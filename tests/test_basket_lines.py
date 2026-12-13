@@ -1597,6 +1597,11 @@ def test_typo_gets_priced_swap_suggestion_but_stays_missing(monkeypatch):
             "pack_quantity": 0.5,
             "pack_count": 1,
             "unit": "kg",
+            "store_id": 1,
+            "chain_product_id": 100,
+            "price": 1.40,
+            "conditional": False,
+            "wholesale_case": False,
         }
     ]
 
@@ -1826,7 +1831,10 @@ def offers_api(offers_db, monkeypatch):  # noqa: F811
         yield client
 
 
-def test_drenje_oil_line_carries_separate_nearby_object(offers_api):
+def test_drenje_oil_line_carries_separate_nearby_object(
+    offers_api,
+    offers_db,  # noqa: F811
+):
     """Drenje OIL → Punitovci 1.99 nearby (ticket fixture assertion).
 
     Drenje's own Spar store carries OIL only as an unavailable row, so the
@@ -1854,6 +1862,26 @@ def test_drenje_oil_line_carries_separate_nearby_object(offers_api):
         "distance_km": pytest.approx(4.45, abs=0.15),
         "price": 1.99,
         "offer_scope": "nearby",
+        # crawler#596: the nearby offer carries the same listing identity
+        # and offer flags as an in-scope chosen offer. Series ids depend on
+        # the provisioned scratch DB, so look them up instead of hardcoding.
+        "store_id": int(
+            _pg(
+                "SELECT id FROM public.stores WHERE code = 'punitovci';",
+                database=urlsplit(offers_db).path.lstrip("/"),
+            )
+        ),
+        "chain_product_id": int(
+            _pg(
+                "SELECT cp.id FROM public.chain_products cp "
+                "JOIN public.products p ON p.id = cp.product_id "
+                "JOIN public.chains c ON c.id = cp.chain_id "
+                "WHERE p.ean = '%s' AND c.code = 'boso';" % OIL,
+                database=urlsplit(offers_db).path.lstrip("/"),
+            )
+        ),
+        "conditional": False,
+        "wholesale_case": False,
     }
     # Store set and totals unchanged: incomplete stores never rank (F7).
     assert store["total"] is None
@@ -2234,9 +2262,20 @@ def test_endpoint_query_chosen_price_date_and_is_special(
     assert line1["missing"] is True
     assert line1["chosen"] is None
 
-    # EAN line chosen keys are exactly ean, name, pack, price, unit_price.
+    # EAN line chosen keys are exactly the #596 identity + flags plus the
+    # base offer fields.
     ean_line = body["stores"][0]["lines"][2]
-    assert set(ean_line["chosen"]) == {"ean", "name", "pack", "price", "unit_price"}
+    assert set(ean_line["chosen"]) == {
+        "ean",
+        "name",
+        "pack",
+        "price",
+        "unit_price",
+        "store_id",
+        "chain_product_id",
+        "conditional",
+        "wholesale_case",
+    }
 
 
 def test_endpoint_query_chosen_price_date_is_per_store(monkeypatch):
