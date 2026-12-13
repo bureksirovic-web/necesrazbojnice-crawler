@@ -1,0 +1,14 @@
+# Full-suite gate log at the current main head (#497 nit 2)
+# Command: uv run --frozen pytest -q
+# Head: 84c8a7cc (gh/main; the dubrovnik adapter is merged in main)
+# Date: 2026-12-12
+#
+# This completes the trail from the historical pytest-full.log in this
+# directory (3542 passed, 471 skipped, at the pre-merge head). The suite
+# has grown since (main's later lanes added tests); this log records the
+# current-main-head result. The doc-only changes in this debt lane
+# (test docstring wording, evidence notes) add no tests, so the count is
+# unchanged by them.
+
+  4174 passed, 473 skipped, 7 warnings in 330.73s (0:05:30)  # re-run on the Luna-FIX-round-2 merged head (gh/main c7ea4a77)
+EXIT=0

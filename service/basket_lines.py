@@ -11,7 +11,7 @@ import asyncio
 import datetime as dt
 import math
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from decimal import Decimal, ROUND_HALF_UP
 from functools import lru_cache
 from typing import Any
@@ -20,8 +20,9 @@ from asyncpg import QueryCanceledError
 from fastapi import HTTPException
 from pydantic import BaseModel, Field
 
-from common.barcodes import normalize_barcode
+from common.barcodes import global_ean_key, normalize_barcode
 from service.chain_names import chain_display_name
+from service.listing_queries import PRODUCE_TERMS
 from service.listing_queries import fold_name as _fold
 from service.listing_queries import listing_rules
 from service.pack_size import (
@@ -259,6 +260,25 @@ _QUERY_NAMES = {
     # regression #1235): "MLIJE DUKAT 1 l TRAJ.2,8% PET" must answer a
     # "mlijeko" basket line.
     "mlijeko": ("mlijeko", "mlije"),
+    # A1-BUCKETS#3 (crawler#309): bucket synonyms — the qualifier tokens
+    # (fat percentage, flour type, egg size) are protected: an alternate's
+    # whole-word set must be a subset of the listing name's words.
+    "mlijeko 2,8": (
+        "mlijeko 2,8",
+        "trajno mlijeko 2,8",
+        "mlijeko uht 2,8",
+        "mlijeko 2.8",
+    ),
+    "brasno t-550": (
+        "brasno t 550",
+        "brasno tip 550",
+        "brasno glatko 550",
+    ),
+    "jaja m": (
+        "jaja m",
+        "jaja vel m",
+        "jaja velicina m",
+    ),
 }
 # The generic term "za" is exempt only in these product-use phrases.
 _DETERGENT_USES = re.compile(r"\bza (?:rublje|pranje|posude|sude)\b")
@@ -270,6 +290,8 @@ _STAPLE_EXCLUSIONS = {
     "kava": "salica bijela napitak",
     "secer": "gastro vanilin vanilija rum",
     "pelene": "tetra visekratne",
+    "caj": "vape vaping",
+    "riza": "pas pse feline meso mesa mesom kas pov gov",
 }
 # Croatian inflections cannot be enumerated word-for-word: "VLAŽANI" slipped
 # past the exact list above and wet wipes won as cheapest for "toaletni
@@ -280,6 +302,34 @@ _STAPLE_EXCLUSIONS = {
 # search side, and never for other queries.
 _STEM_EXCLUSIONS = {
     "toaletni papir": ("vlaz",),
+    "caj": ("kupk", "salic", "nikotin"),
+    "riza": (
+        "krek",
+        "pire",
+        "kasic",
+        "desert",
+        "puding",
+        "pudjing",
+        "keks",
+        "mack",
+        "pilet",
+        "perad",
+        "povrc",
+    ),
+}
+_RICE_CHOCOLATE_NAME = re.compile(r"\b(?:cok|coko|cokolad\w*)\b")
+_RICE_DERIVED_NAME = re.compile(
+    r"\b(?:na\s+mli(?:j\w*)?|"
+    r"(?:riba|losos|tuna|goved(?:ina)?|janjetina|svinjetina|patka)\s*/\s*riz(?:a|e|i|u|om))\b"
+)
+_TEA_ACCOMPANIMENT_NAME = re.compile(r"\buz\s+caj\b")
+_CATEGORY_EXCLUSIONS = {
+    "caj": re.compile(r"\b(?:njega tijela|kozmetik\w*)\b"),
+    "riza": re.compile(
+        r"^\s*(?:dog|cat)\s+(?:dry|wet|snacks?|cooked)\b|"
+        r"\b(?:grickalic\w*|djecj\w* hran\w*|gotov\w* jel\w*|"
+        r"hran\w* za (?:ps\w*|mack\w*|kucn\w* ljubimc\w*))\b"
+    ),
 }
 # These staples have a natural dimension even when a quantity has no unit.
 _STAPLE_FAMILIES = {
@@ -310,19 +360,46 @@ def _words(text: str) -> list[str]:
     return re.findall(r"[^\W_]+", _fold(text))
 
 
+# A1-BUCKETS#3 (crawler#309): retail names write percentages with a decimal
+# comma ("2,8") and some listings use a dot ("2.8"). Punctuation splitting
+# turns both into the tokens {"2", "8"}, so set-subset matching would let
+# "MLIJEKO 8,2% 1L" pass a "mlijeko 2,8" line (the digits reorder). Fix:
+# normalise the comma to a dot ("2,8" -> "2.8") and keep a digit-dot-digit
+# as ONE token, so "2,8" and "2.8" are the protected token "2.8", distinct
+# from "8.2" (digits reorder), "3.2" and a bare "28" (fix round: stripping
+# the separator instead would collapse "28" onto "2,8" — over-match).
+# Non-digit dots stay separators as before ("T.P." -> {"t", "p"}), so the
+# existing abbreviations keep matching. Scope: the whitelist predicate only
+# — _words keeps its punctuation-splitting tokenization, because the DB-side
+# anchor patterns it feeds must still match the raw "2,8" inside listing
+# names.
+_DECIMAL_COMMA = re.compile(r"(?<=\d),(?=\d)")
+_WHITELIST_WORD = re.compile(r"\d+\.\d+|[^\W_]+")
+
+
+def _whitelist_words(text: str) -> list[str]:
+    return _WHITELIST_WORD.findall(_DECIMAL_COMMA.sub(".", _fold(text)))
+
+
 def _query_names(query: str) -> tuple[str, ...]:
     return _QUERY_NAMES.get(_fold(query), (query,))
 
 
 def _passes_word_whitelist(display_name: str, query: str) -> bool:
-    name_words = set(_words(display_name))
+    name_words = set(_whitelist_words(display_name))
     return any(
-        (words := set(_words(name))) and words <= name_words
+        (words := set(_whitelist_words(name))) and words <= name_words
         for name in _query_names(query)
     )
 
 
-def _passes_accessory_guard(display_name: str, query: str) -> bool:
+def _passes_accessory_guard(
+    display_name: str,
+    query: str,
+    category: str | None = None,
+    *,
+    requested_family: QuantityFamily | None = None,
+) -> bool:
     from service.routers import v2 as v2mod
 
     folded = _fold(display_name)
@@ -333,11 +410,22 @@ def _passes_accessory_guard(display_name: str, query: str) -> bool:
     name_words = _words(folded)
     if set(name_words).intersection(exclusions):
         return False
-    if any(
-        word.startswith(stem)
-        for stem in _STEM_EXCLUSIONS.get(term, ())
-        for word in name_words
+    if term == "riza" and (
+        _RICE_CHOCOLATE_NAME.search(folded) or _RICE_DERIVED_NAME.search(folded)
     ):
+        return False
+    if term == "caj" and _TEA_ACCOMPANIMENT_NAME.search(folded):
+        return False
+    category_exclusion = _CATEGORY_EXCLUSIONS.get(term)
+    if category_exclusion is not None and category_exclusion.search(
+        _fold(category or "")
+    ):
+        return False
+    stems = _STEM_EXCLUSIONS.get(term, ())
+    # A volume on a bare tea line explicitly asks for a beverage.
+    if term == "caj" and requested_family is not QuantityFamily.VOLUME:
+        stems += ("leden",)
+    if any(word.startswith(stem) for stem in stems for word in name_words):
         return False
     return not v2mod._payload_accessory_demoted({"name": folded}, query)
 
@@ -446,6 +534,14 @@ class _Candidate:
     unit_price: Decimal
     family: QuantityFamily
     pack_base: Decimal  # pack size in the family's base unit (implied)
+    # crawler#311 (A1-BUCKETS#4): the observation date and strict-discount
+    # flag of the winning price row. Carried per store from the winning row
+    # (not read inside _evaluate_candidate: the group key omits price_date
+    # while occurrences span stores, and the keyed-quote tests pin the
+    # evaluator's field set). Missing metadata -> None / False (parent
+    # DECISION on #311).
+    price_date: dt.date | None = None
+    is_special: bool = False
 
 
 def _requested_family(line: QueryLine) -> QuantityFamily | None:
@@ -456,9 +552,21 @@ def _requested_family(line: QueryLine) -> QuantityFamily | None:
     return line.family
 
 
+def _is_produce_line(line: QueryLine) -> bool:
+    """A bare produce noun in a basket line (issue #1689 rule 1)."""
+    return line.unit is None and _fold(line.query) in PRODUCE_TERMS
+
+
 def _pack_count(line: QueryLine, candidate: _Candidate) -> int:
     amount = line.amount * line.multiplier
-    if _requested_family(line) is not None:
+    family = _requested_family(line)
+    if family is None and _fold(line.query) in PRODUCE_TERMS:
+        # #1689 rule 2: unitless produce counts its natural dimension —
+        # weight-sold produce in kg/pieces, never in retail packs — using
+        # the winner's canonical pack base, consistently for ranking,
+        # suggestions and totals.
+        family = candidate.family
+    if family is not None:
         amount /= candidate.pack_base
     return math.ceil(amount)
 
@@ -612,15 +720,37 @@ async def _query_line_candidates(
     fuzzy_only = not matched
     if fuzzy_only:
         if rules.required_name:
-            return {}, []
-        # Relaxed text and fuzzy matches are suggestions only.
-        matched = await v2mod._search_matched_product_ids(
-            line.query, 12, chain_ids, False, store_ids=store_ids, price_date=today
-        )
-        if not matched:
+            # #1689 rule 4: an eligible, locally priced exact produce match
+            # must still enter winner selection when the anchored exact scan
+            # came up empty — relaxed and fuzzy matches are scanned below and
+            # fresh-name validation (rules.accepts, applied to every candidate)
+            # guards the promotion.
             matched = await v2mod._search_matched_product_ids(
-                line.query, 12, chain_ids, True, store_ids=store_ids, price_date=today
+                line.query, 12, chain_ids, False, store_ids=store_ids, price_date=today
             )
+            if not matched:
+                matched = await v2mod._search_matched_product_ids(
+                    line.query,
+                    12,
+                    chain_ids,
+                    True,
+                    store_ids=store_ids,
+                    price_date=today,
+                )
+        else:
+            # Relaxed text and fuzzy matches are suggestions only.
+            matched = await v2mod._search_matched_product_ids(
+                line.query, 12, chain_ids, False, store_ids=store_ids, price_date=today
+            )
+            if not matched:
+                matched = await v2mod._search_matched_product_ids(
+                    line.query,
+                    12,
+                    chain_ids,
+                    True,
+                    store_ids=store_ids,
+                    price_date=today,
+                )
         if not matched:
             return {}, []
 
@@ -639,17 +769,39 @@ async def _query_line_candidates(
         ids,
         chain_ids,
     )
+    requested_family = _requested_family(line)
+    # Dry tea may be listed by weight or by count. For unitless tea lines,
+    # compare the retail pack prices in either family and keep drinks out.
+    plain_dry_tea = _fold(line.query) == "caj" and requested_family is None
+    # An abbreviated listing can omit the chocolate marker entirely. Use
+    # explicit sibling evidence only under the same globally scoped product.
+    chocolate_ids = (
+        {
+            row["product_id"]
+            for row in cp_rows
+            if _RICE_CHOCOLATE_NAME.search(_fold(row["name"] or ""))
+            and global_ean_key(product_by_id.get(row["product_id"], {}).get("ean"))
+        }
+        if _fold(line.query) == "riza"
+        else set()
+    )
     cp_by_id = {
         row["id"]: dict(row)
         for row in cp_rows
         if row["name"]
+        and row["product_id"] not in chocolate_ids
         and rules.accepts(row["name"], row.get("category"))
         and (
             rules.required_name
             or fuzzy_only
             or _passes_word_whitelist(row["name"], line.query)
         )
-        and _passes_accessory_guard(row["name"], line.query)
+        and _passes_accessory_guard(
+            row["name"],
+            line.query,
+            row.get("category"),
+            requested_family=requested_family,
+        )
     }
     price_rows = await v2mod._latest_prices(list(cp_by_id), today, store_ids)
     staple_family = (
@@ -657,82 +809,167 @@ async def _query_line_candidates(
         if rules.anchor
         else _STAPLE_FAMILIES.get(_fold(line.query))
     )
-    requested_family = _requested_family(line)
     family = requested_family or staple_family
-    candidates = [
-        cand
-        for row in price_rows
-        if (
-            cand := _evaluate_candidate(
-                row,
-                cp_by_id,
-                product_by_id,
-                family,
-                chain_by_store.get(row["store_id"]),
+    groups: dict[tuple[Any, ...], tuple[_Candidate | None, list[tuple[int, int]]]] = {}
+    for ordinal, row in enumerate(price_rows):
+        store_id = row["store_id"]
+        chain = chain_by_store.get(store_id)
+        if fuzzy_only:
+            key = (ordinal,)
+        else:
+            quote = (
+                row.get("eff_price"),
+                row.get("regular_price"),
+                row.get("special_price"),
+                row.get("unit_price"),
             )
-        )
-        is not None
+            # Preserve the input types and precision used by pack inference.
+            key = (
+                row["chain_product_id"],
+                chain,
+                *((type(value), str(value)) for value in quote),
+            )
+        if key not in groups:
+            groups[key] = (
+                _evaluate_candidate(row, cp_by_id, product_by_id, family, chain),
+                [],
+            )
+        candidate, occurrences = groups[key]
+        if candidate is not None:
+            occurrences.append((ordinal, store_id))
+    comparable = [
+        (cand, occurrences)
+        for cand, occurrences in groups.values()
+        if cand is not None
+        and (not plain_dry_tea or cand.family is not QuantityFamily.VOLUME)
     ]
-    if not candidates:
+    if not comparable:
         return {}, []
     scores = dict(matched)
     head_ranks = {
         cp_id: rules.head_rank(cp["name"], cp.get("category"))
         for cp_id, cp in cp_by_id.items()
     }
-    if requested_family is not None:
-        comparable = candidates
-    else:
+    if requested_family is None:
         bounds = _RETAIL_PACKS.get(_fold(line.query))
-        comparable = [
-            cand
-            for cand in candidates
-            if bounds is None or bounds[0] <= cand.pack_base <= bounds[1]
-        ]
-    if family is None and comparable:
+        if bounds is not None:
+            comparable = [
+                (cand, occurrences)
+                for cand, occurrences in comparable
+                if bounds[0] <= cand.pack_base <= bounds[1]
+            ]
+    produce_line = _fold(line.query) in PRODUCE_TERMS
+    if produce_line and requested_family is None and family is None and comparable:
+        # #1689 rule 2: unitless produce takes the eligible offers' natural
+        # dimension per store — weight-sold produce counts kg (pieces only
+        # where the store sells per piece), preferring weight when both exist.
+        present = {cand.family for cand, _ in comparable}
+        if QuantityFamily.MASS in present:
+            family = QuantityFamily.MASS
+        elif QuantityFamily.PIECE in present:
+            family = QuantityFamily.PIECE
+    if family is None and comparable and not plain_dry_tea:
         coverage: dict[QuantityFamily, set[int]] = {}
-        for cand in comparable:
-            coverage.setdefault(cand.family, set()).add(cand.store_id)
+        for cand, occurrences in comparable:
+            coverage.setdefault(cand.family, set()).update(
+                store_id for _, store_id in occurrences
+            )
         family = max(
             comparable,
-            key=lambda cand: (
-                len(coverage[cand.family]),
-                -head_ranks[cand.cp_id],
-                scores[cand.product_id],
-                -cand.cp_id,
+            key=lambda group: (
+                len(coverage[group[0].family]),
+                -head_ranks[group[0].cp_id],
+                scores[group[0].product_id],
+                -group[0].cp_id,
             ),
-        ).family
-    comparable = [cand for cand in comparable if cand.family == family]
+        )[0].family
+    priced = [
+        (cand, occurrences, _pack_count(line, cand))
+        for cand, occurrences in comparable
+        if plain_dry_tea or cand.family == family
+    ]
+    # #1689 rule 5: a brand-only line with no size (čokolino, nutella,
+    # cedevita) ranks the store's MODAL normalized pack size — counted as
+    # distinct available listings per size — above the cheapest pack; ties
+    # break by the existing ranking. Explicit size/count lines and staples
+    # with a natural dimension keep their existing semantics.
+    brand_only = (
+        line.unit is None
+        and not produce_line
+        and not plain_dry_tea
+        and _fold(line.query) not in _STAPLE_FAMILIES
+        and _fold(line.query) not in _RETAIL_PACKS
+    )
+    modal_sizes: dict[int, set[Decimal]] = {}
+    if brand_only and priced:
+        per_store: dict[int, dict[Decimal, set[int]]] = {}
+        for cand, occurrences, _ in priced:
+            for _, store_id in occurrences:
+                sizes = per_store.setdefault(store_id, {})
+                sizes.setdefault(cand.pack_base, set()).add(cand.cp_id)
+        for store_id, sizes in per_store.items():
+            top = max(len(v) for v in sizes.values())
+            modal_sizes[store_id] = {s for s, v in sizes.items() if len(v) == top}
     best: dict[int, _Candidate] = {}
+    winners_allowed = not fuzzy_only or (produce_line and rules.required_name)
+    if winners_allowed:
+        winners: dict[int, tuple[tuple[int | Decimal, ...], int, _Candidate]] = {}
+        for cand, occurrences, count in priced:
+            rank: tuple[int | Decimal, ...] = (
+                (0 if cand.pack_base in modal_sizes.get(store_id, ()) else 1)
+                if brand_only
+                else 0,
+                head_ranks[cand.cp_id],
+                count * cand.eff_price,
+                cand.unit_price,
+                cand.cp_id,
+            )
+            for ordinal, store_id in occurrences:
+                incumbent = winners.get(store_id)
+                # The original stable sort breaks equal ranks by input order,
+                # even when rows for different quote groups were interleaved.
+                if incumbent is None or (rank, ordinal) < incumbent[:2]:
+                    winners[store_id] = (rank, ordinal, cand)
+        for store_id, (_, ordinal, cand) in sorted(
+            winners.items(), key=lambda item: item[1][:2]
+        ):
+            # crawler#311: carry the winning row's observation date and
+            # strict-discount flag per store. The group key omits
+            # price_date while occurrences span stores, so the meta must
+            # come from the winning row (ordinal), not the shared
+            # candidate. Missing metadata -> null / false (DECISION #311).
+            row = price_rows[ordinal]
+            special = row.get("special_price")
+            regular = row.get("regular_price")
+            best[store_id] = replace(
+                cand,
+                store_id=store_id,
+                price_date=row.get("price_date"),
+                is_special=(
+                    special is not None and regular is not None and special < regular
+                ),
+            )
     suggestions: dict[str, dict[str, Any]] = {}
-    for cand in sorted(
-        comparable,
-        key=lambda c: (
-            head_ranks[c.cp_id],
-            _pack_count(line, c) * c.eff_price,
-            c.unit_price,
-            c.cp_id,
+    for cand, _, count in sorted(
+        priced,
+        key=lambda group: (
+            head_ranks[group[0].cp_id],
+            -scores[group[0].product_id],
+            group[0].cp_id,
         ),
     ):
-        best.setdefault(cand.store_id, cand)
-    for cand in sorted(
-        comparable, key=lambda c: (head_ranks[c.cp_id], -scores[c.product_id], c.cp_id)
-    ):
-        if cand.ean:
-            suggestions.setdefault(
-                cand.ean,
-                {
-                    "ean": cand.ean,
-                    "name": cand.name,
-                    "pack": _fmt_pack(cand.pack_base, cand.family),
-                    "pack_quantity": float(cand.pack_base),
-                    "pack_count": _pack_count(line, cand),
-                    "unit": _FAMILY_LABEL[cand.family],
-                },
-            )
-        if len(suggestions) == MAX_SUGGESTIONS:
-            break
-    return ({} if fuzzy_only else best), list(suggestions.values())
+        if cand.ean and cand.ean not in suggestions:
+            suggestions[cand.ean] = {
+                "ean": cand.ean,
+                "name": cand.name,
+                "pack": _fmt_pack(cand.pack_base, cand.family),
+                "pack_quantity": float(cand.pack_base),
+                "pack_count": count,
+                "unit": _FAMILY_LABEL[cand.family],
+            }
+            if len(suggestions) == MAX_SUGGESTIONS:
+                break
+    return best, list(suggestions.values())
 
 
 async def _ean_line_prices(
@@ -1101,7 +1338,14 @@ async def basket_lines_response(
                     )
                     store_prices[line.index] = float(price)
                     payload_line["unit"] = line.unit or (
-                        "kom" if _requested_family(line) is not None else "pak"
+                        # #1689 rule 3: unitless produce reports its inferred
+                        # dimension (kg for weight-sold, kom for piece-sold),
+                        # never the generic "pak".
+                        _FAMILY_LABEL[best.family]
+                        if _is_produce_line(line)
+                        else "kom"
+                        if _requested_family(line) is not None
+                        else "pak"
                     )
                     payload_line["pack_count"] = pack_count
                     payload_line.update(
@@ -1114,6 +1358,16 @@ async def basket_lines_response(
                                 "unit_price": _fmt_unit_price(
                                     best.unit_price, best.family
                                 ),
+                                # crawler#311 (A1-BUCKETS#4): the winning
+                                # row's observation date (ISO) and strict
+                                # discount flag; missing metadata -> null /
+                                # false (DECISION #311).
+                                "price_date": (
+                                    best.price_date.isoformat()
+                                    if best.price_date is not None
+                                    else None
+                                ),
+                                "is_special": best.is_special,
                             },
                             "price": float(price),
                             "missing": False,
@@ -1248,6 +1502,7 @@ async def basket_lines_response(
             "price × that line's qty — nearest offer within 20 km); the same "
             "object is mirrored on the line's first unresolved store cell "
             "for inline rendering. The store set, totals and ranking are "
-            "unchanged by it (#275)."
+            "unchanged by it (#275). Query-line prices include the "
+            "observation date."
         ),
     }

@@ -193,8 +193,9 @@ class _CatalogFixture:
             assert "to_jsonb(products)->>'display_name'" in sql
             ids = args[0] if isinstance(args[0], list) else range(1, 7)
             return [row for row in self.products if row["id"] in ids]
-        if "FROM public.chain_products" in sql:
-            return [row for row in self.listings if row["product_id"] in args[0]]
+        # Prices BEFORE chain_products: since cr#507 the ordinary path's
+        # price SQL carries the store-chain EXISTS and mentions
+        # public.chain_products too.
         if "FROM public.prices" in sql and "anchor_price_date" in sql:
             return [
                 dict(
@@ -206,6 +207,8 @@ class _CatalogFixture:
                 )
                 for pid in args[0]
             ]
+        if "FROM public.chain_products" in sql:
+            return [row for row in self.listings if row["product_id"] in args[0]]
         if "SELECT id, code FROM public.chains" in sql:
             return [{"id": 1, "code": "spar"}, {"id": 2, "code": "lidl"}]
         if "p.price_date >= $2::date" in sql:

@@ -1,0 +1,80 @@
+rows 10541 judged 9133 skipped 1408 (multipack 1376, missing-unit 34) coverage 86.64 % (baseline 86.64 %)
+original metric: 501/10541 defects, unrounded rate 4.7529 % (no_unit_price=501)
+with multipack_count: 526/10541 defects, unrounded rate 4.9900 % (multipack_count=25, no_unit_price=501)
+unit≠leaf: 1007 flagged of 8341 judged (skipped 2200: no-leaf 2161, no-unit 34, unknown-unit 5)
+gate: rate 4.7529 % <= --max-rate 1.0 % -> FAIL
+coverage gate: PASS (drop limit 2.0 points)
+{
+ "rows": 10541,
+ "coverage": {
+  "rows": 10541,
+  "judged": 9133,
+  "skipped": 1408,
+  "skipped_multipack": 1376,
+  "skipped_missing_unit": 34,
+  "pct": 86.64263352623091,
+  "baseline_pct": 86.64
+ },
+ "original": {
+  "defects": 501,
+  "rate_pct": 4.7528697467033485,
+  "by_kind": {
+   "no_unit_price": 501
+  },
+  "examples": {
+   "no_unit_price": [
+    "konzum:3850108011845 'MLIJEKO SVJEŽE Z BREG 21D 3.2/1L PET' price 1.75 unit_price None base_qty None kom",
+    "boso:3875001450027 'PELEN SMILEY 36/1(5-9 kg) MIDI 3' price 6.49 unit_price None base_qty 9.0 kg",
+    "boso:3875001450041 'PELEN SMILEY 36/1 (11-25 kg)JU.5' price 6.49 unit_price None base_qty 25.0 kg",
+    "konzum:8056370761029 'KAVA MUST CREMOSO NS 10/1 50g' price 3.59 unit_price None base_qty 0.5 kg"
+   ]
+  }
+ },
+ "with_multipack_count": {
+  "defects": 526,
+  "rate_pct": 4.990038895740442,
+  "by_kind": {
+   "no_unit_price": 501,
+   "multipack_count": 25
+  },
+  "examples": {
+   "no_unit_price": [
+    "konzum:3850108011845 'MLIJEKO SVJEŽE Z BREG 21D 3.2/1L PET' price 1.75 unit_price None base_qty None kom",
+    "boso:3875001450027 'PELEN SMILEY 36/1(5-9 kg) MIDI 3' price 6.49 unit_price None base_qty 9.0 kg",
+    "boso:3875001450041 'PELEN SMILEY 36/1 (11-25 kg)JU.5' price 6.49 unit_price None base_qty 25.0 kg",
+    "konzum:8056370761029 'KAVA MUST CREMOSO NS 10/1 50g' price 3.59 unit_price None base_qty 0.5 kg"
+   ],
+   "multipack_count": [
+    "gavranovic:3856020275532 'VANILIN ŠEĆER 8g 6/1 PODRAVKA' price 1.25 unit_price 156.25 base_qty 0.008 kg",
+    "vrutak:3856015316752 'KETCHUP ZVIJEZDA 15G -100/1- BLAGI' price 0.26 unit_price 17.333333333333332 base_qty 0.015 kg",
+    "konzum:3850334451460 'KAVA RITUAL ESPRESSO NS 10/1 56 g' price 2.99 unit_price 53.392857142857146 base_qty 0.056 kg",
+    "vrutak:3850108060157 'N-MASLAC VINDIJA 10G -100/1-' price 0.36 unit_price 36.0 base_qty 0.01 kg"
+   ]
+  }
+ },
+ "unit_leaf": {
+  "flagged": 1007,
+  "agrees": 7334,
+  "skipped_no_leaf": 2161,
+  "skipped_no_unit": 34,
+  "skipped_unknown_unit": 5,
+  "examples": [
+   "konzum:3850108011845 'MLIJEKO SVJEŽE Z BREG 21D 3.2/1L PET' leaf mlijeko.svjeze (unit l) vs parsed kom",
+   "ntl:3850105187796 'DETERDŽENT AQUAMARINE HYG. 220 g /4 PRAN' leaf cis.deterdzent_rublje (unit pranje) vs parsed kg",
+   "trgovina-krk:3850105187796 'FAKS AQUAMARINE HYG. 220G/4PRANJA' leaf cis.deterdzent_rublje (unit pranje) vs parsed kg",
+   "ntl:9000101807035 'DETERDŽENT ZA RUBLJE UNIVERSAL 4,95 kg 9' leaf cis.deterdzent_rublje (unit pranje) vs parsed kg"
+  ]
+ },
+ "gate": {
+  "max_rate_pct": 1.0,
+  "rate_pct": 4.7528697467033485,
+  "basis": "original metric, unrounded rate",
+  "passed": false
+ },
+ "coverage_gate": {
+  "drop_limit_points": 2.0,
+  "coverage_pct": 86.64263352623091,
+  "passed": true
+ }
+}
+METRIC_EXIT=1

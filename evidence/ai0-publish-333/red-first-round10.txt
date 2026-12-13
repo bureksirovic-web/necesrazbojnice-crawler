@@ -1,0 +1,127 @@
+FFF                                                                      [100%]
+=================================== FAILURES ===================================
+____________ test_db_manual_csv_row_precedence_without_human_db_row ____________
+
+applied = <test_publish._ScratchPg object at 0x7ffbb40c4050>
+tmp_path = PosixPath('/home/tomi/.local/state/dsh-tmp/cjena-crawler-pytest-pzs2oob5/test_db_manual_csv_row_precede0')
+
+    def test_db_manual_csv_row_precedence_without_human_db_row(
+        applied, tmp_path: Path
+    ) -> None:
+        """RED at 2ab12bcb: a MANUALLY curated products.csv row for the EAN
+        with NO human DB row — the AI DB insert still published the AI name,
+        and readers prefer DB rows over the CSV fallback, so the preserved
+        manual row was shadowed. After the fix: the manual CSV row keeps
+        precedence — no AI enrichment row is inserted for that EAN."""
+        entry = make_entry()
+        packet = make_packet([entry], rate=1.0, seed=7)
+        decisions = make_decisions([entry], packet.sha256) + [make_evidence(packet)]
+        (tmp_path / "products.csv").write_text(
+            f"barcode,brand,name,unit,quantity\n{VALID_EAN},Manual,Manual Milk,l,1\n",
+            encoding="utf-8",
+        )
+    
+        async def run():
+            import asyncpg
+    
+            conn = await asyncpg.connect(dsn_of(applied))
+            try:
+                # Hermetic: clear any row earlier module tests leaked for the
+                # EAN, so the ONLY precedence source under test is the manual
+                # CSV row (no human DB row).
+                await conn.execute(
+                    "DELETE FROM cjena.ai_product_enrichment WHERE ean = $1",
+                    entry["ean"],
+                )
+                result = await publish([entry], decisions, tmp_path, conn=conn)
+                rows = await conn.fetch(
+                    "SELECT display_name, source FROM cjena.ai_product_enrichment "
+                    "WHERE ean = $1 AND source = 'ai_proposal'",
+                    entry["ean"],
+                )
+                return result, rows
+            finally:
+                await conn.close()
+    
+        result, rows = asyncio.run(run())
+>       assert result.published == 0  # manual CSV precedence: no AI DB row
+        ^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+E       assert 1 == 0
+E        +  where 1 = PublishResult(published=1, synonyms=2, store_names=0, fallback_rows=0, pack_conflicts=0, wrote=True, reasons=()).published
+
+tests/ai0/test_publish.py:1898: AssertionError
+---------------------------- Captured stderr setup -----------------------------
+psql: error: connection to server on socket "/run/postgresql/.s.PGSQL.5432" failed: FATAL:  the database system is shutting down
+psql: error: connection to server on socket "/run/postgresql/.s.PGSQL.5432" failed: FATAL:  the database system is shutting down
+psql:<stdin>:23: NOTICE:  schema "cjena" already exists, skipping
+_____________ test_same_ean_unit_only_difference_records_conflict ______________
+
+tmp_path = PosixPath('/home/tomi/.local/state/dsh-tmp/cjena-crawler-pytest-pzs2oob5/test_same_ean_unit_only_differ0')
+
+    def test_same_ean_unit_only_difference_records_conflict(tmp_path: Path) -> None:
+        """RED at 2ab12bcb: two same-EAN approved entries whose ONLY
+        differences are unit/quantity (raw_name/brand identical) were
+        SILENTLY collapsed to the first — the surviving row could show the
+        wrong product size. After the fix they conflict: the first approved
+        occurrence wins the row and the loser is recorded in
+        pack_conflicts.csv (reason 'same_ean_conflict')."""
+        first = make_entry(work_key="a" * 64)  # unit l, quantity 1 (fixture)
+        second = make_entry(
+            work_key="b" * 64,
+            unit="kg",
+            quantity="6",
+        )
+        packet = make_packet([first, second], rate=1.0, seed=103)
+        decisions = make_decisions([first, second], packet.sha256) + [make_evidence(packet)]
+    
+        result = run_publish([first, second], decisions, tmp_path)
+    
+        rows = list(
+            csv.reader((tmp_path / "products.csv").read_text(encoding="utf-8").splitlines())
+        )
+        ean_rows = [row for row in rows[1:] if row[0] == VALID_EAN]
+        # The first approved occurrence wins the single row (size 1 l).
+        assert ean_rows == [[VALID_EAN, "Dalekovo", "MLIJ.TRAJ.2,8% 1L", "l", "1"]]
+        assert result.published == 1
+        assert result.fallback_rows == 1
+        # The size-conflicting loser is RECORDED, not silently dropped.
+>       assert result.pack_conflicts == 1
+E       assert 0 == 1
+E        +  where 0 = PublishResult(published=1, synonyms=0, store_names=0, fallback_rows=1, pack_conflicts=0, wrote=True, reasons=()).pack_conflicts
+
+tests/ai0/test_publish.py:1933: AssertionError
+_____________ test_same_ean_pack_only_difference_records_conflict ______________
+
+tmp_path = PosixPath('/home/tomi/.local/state/dsh-tmp/cjena-crawler-pytest-pzs2oob5/test_same_ean_pack_only_differ0')
+
+    def test_same_ean_pack_only_difference_records_conflict(tmp_path: Path) -> None:
+        """RED at 2ab12bcb (pack-data variant): two same-EAN approved entries
+        with identical raw fields but DIFFERENT reviewed pack data (qty 1 vs
+        6) were silently collapsed. After the fix the pack difference is a
+        conflict: the first occurrence wins, the loser is recorded."""
+        first = make_entry(work_key="c" * 64)
+        second = make_entry(
+            work_key="d" * 64,
+            proposal=make_proposal(pack={"qty": 6.0, "unit": "l", "multipack": None}),
+        )
+        packet = make_packet([first, second], rate=1.0, seed=107)
+        decisions = make_decisions([first, second], packet.sha256) + [make_evidence(packet)]
+    
+        result = run_publish([first, second], decisions, tmp_path)
+    
+        rows = list(
+            csv.reader((tmp_path / "products.csv").read_text(encoding="utf-8").splitlines())
+        )
+        ean_rows = [row for row in rows[1:] if row[0] == VALID_EAN]
+        assert ean_rows == [[VALID_EAN, "Dalekovo", "MLIJ.TRAJ.2,8% 1L", "l", "1"]]
+        assert result.published == 1
+>       assert result.pack_conflicts == 1
+E       assert 0 == 1
+E        +  where 0 = PublishResult(published=1, synonyms=0, store_names=0, fallback_rows=1, pack_conflicts=0, wrote=True, reasons=()).pack_conflicts
+
+tests/ai0/test_publish.py:1969: AssertionError
+=========================== short test summary info ============================
+FAILED tests/ai0/test_publish.py::test_db_manual_csv_row_precedence_without_human_db_row
+FAILED tests/ai0/test_publish.py::test_same_ean_unit_only_difference_records_conflict
+FAILED tests/ai0/test_publish.py::test_same_ean_pack_only_difference_records_conflict
+3 failed, 39 deselected in 7.47s
