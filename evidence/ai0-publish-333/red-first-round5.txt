@@ -1,0 +1,83 @@
+FFFF.                                                                    [100%]
+=================================== FAILURES ===================================
+____________________ test_revised_copy_raw_name_voids_batch ____________________
+
+tmp_path = PosixPath('/home/tomi/.local/state/dsh-tmp/cjena-crawler-pytest-c4q_krlo/test_revised_copy_raw_name_voi0')
+
+    def test_revised_copy_raw_name_voids_batch(tmp_path: Path) -> None:
+        """RED at de7ba900 (parent repro): change raw_name on a COPY of the
+        validated entry, run_publish ONLY on the copy with the untouched
+        original decisions + evidence — a regenerated packet would have a
+        different digest, yet the current code reported published=1 and wrote
+        the changed name. The source-only binding must void the batch."""
+        entry, decisions = _round5_fixture()
+        revised = {**entry, "raw_name": "TEST-REVISED"}
+    
+        result = run_publish([revised], decisions, tmp_path)
+    
+>       assert result.published == 0
+E       assert 1 == 0
+E        +  where 1 = PublishResult(published=1, synonyms=0, store_names=0, fallback_rows=1, pack_conflicts=0, wrote=True, reasons=()).published
+
+tests/ai0/test_publish.py:1419: AssertionError
+____________________ test_revised_copy_barcode_voids_batch _____________________
+
+tmp_path = PosixPath('/home/tomi/.local/state/dsh-tmp/cjena-crawler-pytest-c4q_krlo/test_revised_copy_barcode_void0')
+
+    def test_revised_copy_barcode_voids_batch(tmp_path: Path) -> None:
+        """RED at de7ba900: altered barcode (ean) on the copy — the field is
+        ABSENT from review_context entirely, so nothing bound it to the
+        reviewed source: published=1 with the changed barcode."""
+        entry, decisions = _round5_fixture()
+        revised = {**entry, "ean": "4000000000019"}
+    
+        result = run_publish([revised], decisions, tmp_path)
+    
+>       assert result.published == 0
+E       assert 1 == 0
+E        +  where 1 = PublishResult(published=1, synonyms=0, store_names=0, fallback_rows=1, pack_conflicts=0, wrote=True, reasons=()).published
+
+tests/ai0/test_publish.py:1434: AssertionError
+____________________ test_revised_copy_quantity_voids_batch ____________________
+
+tmp_path = PosixPath('/home/tomi/.local/state/dsh-tmp/cjena-crawler-pytest-c4q_krlo/test_revised_copy_quantity_voi0')
+
+    def test_revised_copy_quantity_voids_batch(tmp_path: Path) -> None:
+        """RED at de7ba900: altered quantity on the copy — also absent from
+        review_context: published=1 with the changed quantity."""
+        entry, decisions = _round5_fixture()
+        revised = {**entry, "quantity": "99"}
+    
+        result = run_publish([revised], decisions, tmp_path)
+    
+>       assert result.published == 0
+E       assert 1 == 0
+E        +  where 1 = PublishResult(published=1, synonyms=0, store_names=0, fallback_rows=1, pack_conflicts=0, wrote=True, reasons=()).published
+
+tests/ai0/test_publish.py:1448: AssertionError
+_________ test_revised_copy_raw_name_and_barcode_together_voids_batch __________
+
+tmp_path = PosixPath('/home/tomi/.local/state/dsh-tmp/cjena-crawler-pytest-c4q_krlo/test_revised_copy_raw_name_and0')
+
+    def test_revised_copy_raw_name_and_barcode_together_voids_batch(
+        tmp_path: Path,
+    ) -> None:
+        """The gap in one assertion: the copy shares work_key/stratum, so the
+        gate's identity coverage and digest bindings all pass — only the
+        source-field binding can catch it."""
+        entry, decisions = _round5_fixture()
+        revised = {**entry, "raw_name": "TEST-REVISED", "ean": "4000000000019"}
+    
+        result = run_publish([revised], decisions, tmp_path)
+    
+>       assert result.published == 0
+E       assert 1 == 0
+E        +  where 1 = PublishResult(published=1, synonyms=0, store_names=0, fallback_rows=1, pack_conflicts=0, wrote=True, reasons=()).published
+
+tests/ai0/test_publish.py:1465: AssertionError
+=========================== short test summary info ============================
+FAILED tests/ai0/test_publish.py::test_revised_copy_raw_name_voids_batch - as...
+FAILED tests/ai0/test_publish.py::test_revised_copy_barcode_voids_batch - ass...
+FAILED tests/ai0/test_publish.py::test_revised_copy_quantity_voids_batch - as...
+FAILED tests/ai0/test_publish.py::test_revised_copy_raw_name_and_barcode_together_voids_batch
+4 failed, 1 passed, 26 deselected in 0.13s

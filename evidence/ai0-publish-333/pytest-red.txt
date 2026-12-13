@@ -1,0 +1,7 @@
+ImportError while importing test module '/home/tomi/worktrees/necesrazbojnice-crawler/ai0-publish-333/tests/ai0/test_publish.py'.
+Hint: make sure your test modules/packages have valid Python names.
+Traceback:
+--
+E   ModuleNotFoundError: No module named 'scripts.ai0.publish'
+=========================== short test summary info ============================
+ERROR tests/ai0/test_publish.py
