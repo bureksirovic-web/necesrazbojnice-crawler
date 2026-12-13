@@ -423,3 +423,61 @@ def test_facts_tsv_export_matches_leaf_columns(
         assert row["leaf"] == "voce.banane"
         assert row["review_status"] == "published"
         assert float(row["confidence"]) == 0.95
+
+
+def test_facts_tsv_rerun_includes_cached_records(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, open_gate: None
+) -> None:
+    """Luna fix on PR #611: a resume rerun must export cached facts too —
+    a fully-cached rerun used to overwrite the TSV with a header only."""
+    make_post(monkeypatch)
+    tsv = tmp_path / "kind_qwen.tsv"
+    cache = tmp_path / "cache"
+    rows = residue_rows()[:3]
+    first = asyncio.run(
+        enrich_batch.run(
+            rows,
+            cache,
+            4,
+            mode="facts",
+            offer_counts={},
+            base_url="http://fake-engine",
+            facts_tsv=tsv,
+        )
+    )
+    assert first["proposed"] == 3
+    # Fully-cached rerun: zero new requests, TSV still carries all records.
+    second = asyncio.run(
+        enrich_batch.run(
+            rows,
+            cache,
+            4,
+            mode="facts",
+            offer_counts={},
+            base_url="http://fake-engine",
+            facts_tsv=tsv,
+        )
+    )
+    assert second["processed"] == 0
+    assert second["cached_skipped"] == 3
+    with tsv.open(encoding="utf-8") as fh:
+        data = list(csv.DictReader(fh, delimiter="\t"))
+    assert len(data) == 3
+    assert {row["product_id"] for row in data} == {"101", "102", "103"}
+    # Partial rerun: one cached + one new -> the export has both.
+    partial = asyncio.run(
+        enrich_batch.run(
+            [residue_rows()[0], facts_row(104)],
+            cache,
+            4,
+            mode="facts",
+            offer_counts={},
+            base_url="http://fake-engine",
+            facts_tsv=tsv,
+        )
+    )
+    assert partial["processed"] == 1
+    assert partial["cached_skipped"] == 1
+    with tsv.open(encoding="utf-8") as fh:
+        data = list(csv.DictReader(fh, delimiter="\t"))
+    assert {row["product_id"] for row in data} == {"101", "104"}

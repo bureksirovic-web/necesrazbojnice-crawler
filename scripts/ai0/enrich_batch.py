@@ -1078,7 +1078,15 @@ async def run(
             summary[record["status"]] = summary.get(record["status"], 0) + 1
         summary["processed"] = len(records)
         if facts_tsv is not None:
-            _write_facts_tsv(Path(facts_tsv), records)
+            # Luna fix on PR #611: a resume rerun must export the cached
+            # facts together with the new records — otherwise a
+            # fully-cached rerun overwrites the TSV with a header only.
+            cached_records = [
+                cached[key]
+                for key in (facts_work_key(row) for row in residue)
+                if key in cached
+            ]
+            _write_facts_tsv(Path(facts_tsv), cached_records + records)
         return summary
 
     cached = _load_cache(cache)
