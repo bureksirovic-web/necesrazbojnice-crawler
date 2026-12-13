@@ -1,0 +1,34 @@
+# Grocery scope (epic cr#577 scope v2 ruling 4): the API registry's grocery
+# chains (service/chain_categories.py CHAIN_CATEGORIES == 'grocery') minus
+# pet, fuel and kiosk chains. Must include Boso and NTL (Đakovo).
+grocery_chains:
+  - boso
+  - branka
+  - brodokomerc
+  - bure
+  - djelo_vodice
+  - dukat
+  - eurospin
+  - gavranovic
+  - ina
+  - inovine
+  - jadranka_trgovina
+  - kaufland
+  - konzum
+  - ktc
+  - lidl
+  - lorenco
+  - metro
+  - ntl
+  - pivac
+  - plodine
+  - ribola
+  - roto
+  - spar
+  - stanic
+  - studenac
+  - tommy
+  - trgocentar
+  - trgovina-krk
+  - vrutak
+  - zabac
