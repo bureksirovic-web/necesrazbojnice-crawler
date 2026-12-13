@@ -85,8 +85,9 @@ def _facts_from(rec) -> ProductFacts:
 
 
 def _published(rec) -> bool:
-    """Only published facts are usable; unknown/quarantined read as None."""
-    return rec["review_status"] == "published"
+    """Only published facts with a known leaf are usable; unknown leaf,
+    quarantined or missing rows read as None (unknown never wins a basket line)."""
+    return rec["review_status"] == "published" and rec["leaf_id"] is not None
 
 
 def _pack_from(rec) -> OfferPack:

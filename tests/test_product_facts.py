@@ -37,8 +37,14 @@ FACTS_A = dict(
     input_hash="h1",
 )
 FACTS_B = dict(
-    FACTS_A, product_id=102, leaf_id=None, review_status="published", source="rule"
+    FACTS_A,
+    product_id=102,
+    leaf_id="povrce.jabuke",
+    review_status="published",
+    source="rule",
 )
+FACTS_C = dict(FACTS_A, product_id=103, leaf_id="sl.cips", review_status="quarantined")
+FACTS_D = dict(FACTS_A, product_id=104, leaf_id=None, review_status="published")
 PACK_A = dict(
     chain_product_id=201,
     family="banane",
@@ -95,18 +101,19 @@ def _patch_db(reader):
 
 class TestProductFacts(unittest.IsolatedAsyncioTestCase):
     async def test_facts_bulk_and_unknown(self):
-        reader = FakeReader([FACTS_A, FACTS_B])
+        reader = FakeReader([FACTS_A, FACTS_B, FACTS_C, FACTS_D])
         with _patch_db(reader):
-            out = await facts_for([101, 102, 999])
-        self.assertEqual(len(out), 3)
-        a, b, c = out
+            out = await facts_for([101, 102, 103, 104, 999])
+        self.assertEqual(len(out), 5)
+        a, b, c, d, e = out
         if a is None or b is None:
-            self.fail("expected facts for known products")
+            self.fail("expected facts for published products with a leaf")
         self.assertEqual(a.product_id, 101)
         self.assertEqual(a.leaf_id, "voce.banane")
-        self.assertIsNone(b.leaf_id)  # published with unknown leaf
-        self.assertEqual(b.review_status, "published")
-        self.assertIsNone(c)  # unknown product
+        self.assertEqual(b.leaf_id, "povrce.jabuke")
+        self.assertIsNone(c)  # quarantined -> None
+        self.assertIsNone(d)  # published but unknown leaf -> None
+        self.assertIsNone(e)  # unknown product -> None
         self.assertEqual(len(reader.queries), 1)  # one query per bulk
 
     async def test_facts_empty_returns_empty_without_query(self):
@@ -232,7 +239,7 @@ class TestProductFactsScratchDB(unittest.IsolatedAsyncioTestCase):
                     """
                     INSERT INTO cjena.product_facts
                         (batch_id, product_id, confidence, source, review_status, input_hash)
-                    VALUES (2, 101, 0.5, 'rule', 'quarantined', 'h3')
+                    VALUES (2, 102, 0.5, 'rule', 'published', 'h3')
                     """
                 )
                 await conn.execute(
@@ -257,14 +264,15 @@ class TestProductFactsScratchDB(unittest.IsolatedAsyncioTestCase):
                     "SELECT product_id FROM cjena.product_facts_active"
                 )
                 self.assertEqual([r["product_id"] for r in rows], [101])
-                # rollback head to batch 2 -> active shows batch 2
+                # rollback head to batch 2 (which has product 102, not 101):
+                # batch 1's row disappears — rollback really hides the old batch.
                 await conn.execute(
                     "UPDATE cjena.facts_head SET batch_id = 2 WHERE singleton"
                 )
                 rows = await conn.fetch(
                     "SELECT product_id FROM cjena.product_facts_active"
                 )
-                self.assertEqual([r["product_id"] for r in rows], [101])
+                self.assertEqual([r["product_id"] for r in rows], [102])
                 await conn.close()
 
             asyncio.run(run())
