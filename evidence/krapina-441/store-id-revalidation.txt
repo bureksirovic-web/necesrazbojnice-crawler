@@ -1,0 +1,9 @@
+Store-ID revalidation (2026-12-13, resume of lane/krapina-441 after merging gh/main @ 4333d901):
+main enrichment/stores.csv max store id:
+10693
+krapina rows in main stores.csv:
+0
+krapina chain_code occurrences in main registrations:
+1
+1
+Conclusion: krapina registers NO store rows (geocoding deferred to #464); next free store id on main is 10694 — no collision, no adjustment needed.

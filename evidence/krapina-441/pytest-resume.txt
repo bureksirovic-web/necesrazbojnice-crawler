@@ -1,0 +1,5 @@
+Using CPython 3.13.15
+Creating virtual environment at: .venv
+Installed 86 packages in 347ms
+....................................                                     [100%]
+36 passed in 74.92s (0:01:14)
