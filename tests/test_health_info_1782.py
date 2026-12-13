@@ -75,6 +75,43 @@ with TestClient(main.app) as client:
     assert process.returncode == 0, process.stderr
 
 
+def test_health_info_git_fallback_matches_short_head_and_is_cached():
+    # No CJENA_BUILD_SHA in env: sha must equal this checkout's short HEAD
+    # (not the "unknown" sentinel), and _build_sha must run exactly once
+    # across two requests (result cached).
+    expected_head = subprocess.run(
+        ["git", "rev-parse", "--short", "HEAD"],
+        cwd=REPO,
+        capture_output=True,
+        text=True,
+        timeout=10,
+    ).stdout.strip()
+    assert expected_head, "could not resolve HEAD"
+    process = _run(
+        _BASE
+        + f"""
+import subprocess as sp
+expected = {expected_head!r}
+main.v2_db.fetchval.return_value = dt.date(2026, 12, 13)
+real_run = sp.run
+git_calls = []
+def run_spy(*a, **k):
+    if a and isinstance(a[0], list) and any('rev-parse' in str(x) for x in a[0]):
+        git_calls.append(a[0])
+    return real_run(*a, **k)
+sp.run = run_spy
+with TestClient(main.app) as client:
+    b1 = client.get('/health/info').json()
+    b2 = client.get('/health/info').json()
+    assert b1['sha'] == expected, b1
+    assert b2 == b1, (b1, b2)
+    assert main._build_sha_cache == expected, main._build_sha_cache
+    assert len(git_calls) == 1, git_calls
+"""
+    )
+    assert process.returncode == 0, process.stderr
+
+
 def test_health_info_probe_failure_degrades_to_null_data_date():
     process = _run(
         _BASE
