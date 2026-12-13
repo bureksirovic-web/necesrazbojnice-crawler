@@ -1,0 +1,5 @@
+dvorzak staging runs (crawler.cli.crawl -c dvorzak):
+- main's floor (2026-12-11, daily.py comment): 3 stores, 16069 products, 37140 prices
+- this lane's run 2026-12-12 (evidence above): 3 stores, 16073 products, 37149 prices
+Both agree on 3 stores; product/price deltas are the day's catalogue drift.
+The daily.py floor kept is main's (3, 16069, 37140) — this lane only sets lepes.
