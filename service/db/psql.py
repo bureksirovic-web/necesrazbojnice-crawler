@@ -58,6 +58,42 @@ MATCH_EXPR_SQL = (
 )
 
 
+def _clip_code(value):
+    """Clip a chain-product code to VARCHAR(100), hash suffix on truncation.
+
+    Luna round 1 on PR #569: plain clipping can make two distinct codes
+    identical (price attributed to the wrong product). Keep the first 92 chars
+    plus an 8-hex blake2b digest of the full code, like the synthetic-barcode
+    tail in common/barcodes.py (#567).
+    """
+    if value is None:
+        return None
+    if len(value) <= 100:
+        return value
+    import hashlib
+
+    # 32-byte digest (64 hex) + 36-char prefix = exactly 100 chars; the
+    # collision probability of a 256-bit digest within one chain's code space
+    # is negligible (Luna round 2 on PR #569: a 32-bit digest still collides
+    # at the birthday bound).
+    digest = hashlib.blake2b(value.encode(), digest_size=32).hexdigest()
+    return value[:36] + digest
+
+
+def _clip(value, width):
+    """Truncate a chain-product field to its temp-table/chain_products width.
+
+    cr#568: pevex publishes one 820-char product name; temp_chain_products.name
+    (and chain_products.name) is VARCHAR(255), so copy_records_to_table raised
+    StringDataRightTruncationError and the whole chain-day staging failed.
+    products.name is TEXT, so clipping at the temp-table width is the minimal
+    fix. None passes through (brand/category/unit/quantity are optional).
+    """
+    if value is None:
+        return None
+    return value[:width]
+
+
 class PostgresDatabase(Database):
     """PostgreSQL implementation of the database interface using asyncpg."""
 
@@ -939,12 +975,12 @@ class PostgresDatabase(Database):
                     (
                         cp.chain_id,
                         cp.product_id,
-                        cp.code,
-                        cp.name,
-                        cp.brand,
-                        cp.category,
-                        cp.unit,
-                        cp.quantity,
+                        _clip_code(cp.code),
+                        _clip(cp.name, 255),
+                        _clip(cp.brand, 255),
+                        _clip(cp.category, 255),
+                        _clip(cp.unit, 50),
+                        _clip(cp.quantity, 50),
                     )
                     for cp in chain_products
                 ),
