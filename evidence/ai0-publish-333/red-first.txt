@@ -1,0 +1,150 @@
+FFF                                                                      [100%]
+=================================== FAILURES ===================================
+______________ test_db_same_batch_duplicate_ean_unique_constraint ______________
+
+applied = <test_publish._ScratchPg object at 0x7f1b0ee9a3c0>
+tmp_path = PosixPath('/home/tomi/.local/state/dsh-tmp/cjena-crawler-pytest-__3ovnh3/test_db_same_batch_duplicate_e0')
+
+    def test_db_same_batch_duplicate_ean_unique_constraint(applied, tmp_path: Path) -> None:
+        """Rollback/DB-boundary proof with a unique-EAN constraint enforced on
+        the scratch postgres: two approved entries with the SAME EAN in one
+        batch publish cleanly — dedup keeps ONE reviewed row per barcode, the
+        transaction never hits a duplicate-key failure, and products.csv
+        carries exactly one row for the EAN (the first)."""
+        pg = applied
+        pg.sql(
+            "CREATE UNIQUE INDEX IF NOT EXISTS ai_product_enrichment_ean_uniq "
+            "ON cjena.ai_product_enrichment (ean)"
+        )
+        first = make_entry(ean="3850171710140")
+        second = make_entry(
+            ean="3850171710140",
+            work_key="e" * 64,
+            raw_name="MLIJ.TRAJ.2,8% 1L DRUGA",
+        )
+        packet = make_packet([first, second], rate=1.0, seed=29)
+        decisions = make_decisions([first, second], packet.sha256) + [make_evidence(packet)]
+    
+        async def run():
+            import asyncpg
+    
+            conn = await asyncpg.connect(dsn_of(pg))
+            try:
+                result = await publish([first, second], decisions, tmp_path, conn=conn)
+                count = await conn.fetchval(
+                    "SELECT count(*) FROM cjena.ai_product_enrichment WHERE ean = $1",
+                    first["ean"],
+                )
+                return result, count
+            finally:
+                await conn.close()
+    
+>       result, count = asyncio.run(run())
+                        ^^^^^^^^^^^^^^^^^^
+
+tests/ai0/test_publish.py:471: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+../../../.local/share/uv/python/cpython-3.13.15-linux-x86_64-gnu/lib/python3.13/asyncio/runners.py:196: in run
+    return runner.run(main)
+           ^^^^^^^^^^^^^^^^
+../../../.local/share/uv/python/cpython-3.13.15-linux-x86_64-gnu/lib/python3.13/asyncio/runners.py:119: in run
+    return self._loop.run_until_complete(task)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+../../../.local/share/uv/python/cpython-3.13.15-linux-x86_64-gnu/lib/python3.13/asyncio/base_events.py:726: in run_until_complete
+    return future.result()
+           ^^^^^^^^^^^^^^^
+tests/ai0/test_publish.py:462: in run
+    result = await publish([first, second], decisions, tmp_path, conn=conn)
+             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+scripts/ai0/publish.py:730: in publish
+    published, synonyms_inserted, stores_inserted = await _write_db(
+scripts/ai0/publish.py:409: in _write_db
+    await conn.execute(
+.venv/lib/python3.13/site-packages/asyncpg/connection.py:352: in execute
+    _, status, _ = await self._execute(
+.venv/lib/python3.13/site-packages/asyncpg/connection.py:1864: in _execute
+    result, _ = await self.__execute(
+.venv/lib/python3.13/site-packages/asyncpg/connection.py:1961: in __execute
+    result, stmt = await self._do_execute(
+.venv/lib/python3.13/site-packages/asyncpg/connection.py:2024: in _do_execute
+    result = await executor(stmt, None)
+             ^^^^^^^^^^^^^^^^^^^^^^^^^^
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+>   ???
+E   asyncpg.exceptions.UniqueViolationError: duplicate key value violates unique constraint "ai_product_enrichment_ean_uniq"
+E   DETAIL:  Key (ean)=(3850171710140) already exists.
+
+asyncpg/protocol/protocol.pyx:206: UniqueViolationError
+---------------------------- Captured stderr setup -----------------------------
+psql: error: connection to server on socket "/run/postgresql/.s.PGSQL.5432" failed: No such file or directory
+	Is the server running locally and accepting connections on that socket?
+psql: error: connection to server on socket "/run/postgresql/.s.PGSQL.5432" failed: No such file or directory
+	Is the server running locally and accepting connections on that socket?
+psql: error: connection to server on socket "/run/postgresql/.s.PGSQL.5432" failed: No such file or directory
+	Is the server running locally and accepting connections on that socket?
+psql: error: connection to server on socket "/run/postgresql/.s.PGSQL.5432" failed: FATAL:  the database system is starting up
+psql: error: connection to server on socket "/run/postgresql/.s.PGSQL.5432" failed: FATAL:  the database system is shutting down
+psql: error: connection to server on socket "/run/postgresql/.s.PGSQL.5432" failed: No such file or directory
+	Is the server running locally and accepting connections on that socket?
+psql:<stdin>:23: NOTICE:  schema "cjena" already exists, skipping
+_________________ test_same_batch_duplicate_ean_single_csv_row _________________
+
+tmp_path = PosixPath('/home/tomi/.local/state/dsh-tmp/cjena-crawler-pytest-__3ovnh3/test_same_batch_duplicate_ean_0')
+
+    def test_same_batch_duplicate_ean_single_csv_row(tmp_path: Path) -> None:
+        """Two approved entries with the SAME EAN in one batch: products.csv
+        carries exactly ONE row for that barcode — the first approved
+        occurrence wins; the second is a same-batch duplicate, not a second
+        row (the writer's seen-key set is updated as it appends)."""
+        first = make_entry()
+        second = make_entry(
+            work_key="e" * 64,
+            raw_name="MLIJ.TRAJ.2,8% 1L DRUGA",
+            brand="DrugaMarka",
+        )
+        packet = make_packet([first, second], rate=1.0, seed=19)
+        decisions = make_decisions([first, second], packet.sha256) + [make_evidence(packet)]
+    
+        result = run_publish([first, second], decisions, tmp_path)
+    
+        rows = list(
+            csv.reader((tmp_path / "products.csv").read_text(encoding="utf-8").splitlines())
+        )
+        data_rows = rows[1:]
+>       assert [row[0] for row in data_rows].count(VALID_EAN) == 1
+E       AssertionError: assert 2 == 1
+E        +  where 2 = <built-in method count of list object at 0x7f1b0e943580>('3850171710119')
+E        +    where <built-in method count of list object at 0x7f1b0e943580> = ['3850171710119', '3850171710119'].count
+
+tests/ai0/test_publish.py:828: AssertionError
+________________ test_same_batch_duplicate_ean_db_single_insert ________________
+
+tmp_path = PosixPath('/home/tomi/.local/state/dsh-tmp/cjena-crawler-pytest-__3ovnh3/test_same_batch_duplicate_ean_1')
+
+    def test_same_batch_duplicate_ean_db_single_insert(tmp_path: Path) -> None:
+        """DB boundary (fake conn, no docker): the same-batch duplicate EAN is
+        deduped BEFORE the upsert — exactly ONE enrichment insert reaches the
+        transaction, so a unique-EAN constraint can never be hit and no
+        duplicate-key rollback is needed."""
+        first = make_entry()
+        second = make_entry(work_key="e" * 64, raw_name="MLIJ.TRAJ.2,8% 1L DRUGA")
+        packet = make_packet([first, second], rate=1.0, seed=23)
+        decisions = make_decisions([first, second], packet.sha256) + [make_evidence(packet)]
+        conn = _FakeConn()
+    
+        result = run_publish([first, second], decisions, tmp_path, conn=conn)
+    
+        inserts = [
+            sql for sql in conn.executes if "INSERT INTO cjena.ai_product_enrichment" in sql
+        ]
+>       assert len(inserts) == 1
+E       AssertionError: assert 2 == 1
+E        +  where 2 = len(['INSERT INTO cjena.ai_product_enrichment (batch_id, ean, display_name, brand, category, pack, bucket_tag, confidence,... reviewed_at) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10::jsonb, $11, $12, $13, $14, $15, $16, $17::timestamptz)'])
+
+tests/ai0/test_publish.py:851: AssertionError
+=========================== short test summary info ============================
+FAILED tests/ai0/test_publish.py::test_db_same_batch_duplicate_ean_unique_constraint
+FAILED tests/ai0/test_publish.py::test_same_batch_duplicate_ean_single_csv_row
+FAILED tests/ai0/test_publish.py::test_same_batch_duplicate_ean_db_single_insert
+3 failed, 14 deselected in 7.24s

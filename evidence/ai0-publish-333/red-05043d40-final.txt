@@ -1,0 +1,16 @@
+_____ test_second_gate_rebind_publishes_stratum_that_failed_original_gate ______
+    def test_second_gate_rebind_publishes_stratum_that_failed_original_gate(
+        with the decisions REBOUND to its new digest — a stratum that failed
+        artifact and the original decisions, no rebinding; a failed stratum
+E       assert 1 == 0
+E        +  where 1 = PublishResult(published=1, synonyms=0, store_names=0, fallback_rows=1, pack_conflicts=1, wrote=True, reasons=()).published
+E       AssertionError: assert [('konzum:ili...lica-77', '')] == [('konzum:ili...storeonly-1')]
+E         
+E         At index 0 diff: ('konzum:ilica-77', 'ilica-77', '') != ('konzum:ilica-77', 'ilica-77', 'storeonly-1')
+E         Use -v to get more diff
+psql: error: connection to server on socket "/run/postgresql/.s.PGSQL.5432" failed: FATAL:  the database system is shutting down
+E       AssertionError: assert ('trajno', 'synonym', 'synonly-1') in []
+FAILED tests/ai0/test_publish.py::test_second_gate_rebind_publishes_stratum_that_failed_original_gate
+FAILED tests/ai0/test_publish.py::test_store_only_batch_writes_rows_under_verified_batch_id
+FAILED tests/ai0/test_publish.py::test_synonym_only_batch_writes_rows_under_verified_batch_id
+============================== 3 failed in 7.88s ===============================
