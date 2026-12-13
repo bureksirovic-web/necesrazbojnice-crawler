@@ -139,8 +139,10 @@ class TalanCrawler(BaseCrawler):
 
     def __init__(self):
         super().__init__()
-        # host -> robots parser; None means "no rules, allow all".
-        self._robots: dict[str, RobotFileParser | None] = {}
+        # (lowercased hostname, effective port) -> robots parser; None
+        # means "no rules, allow all". Keyed by _robots_host_key (issue
+        # #479, Luna FIX PR #535).
+        self._robots: dict[tuple[str, int | None], RobotFileParser | None] = {}
 
     # -- robots.txt ---------------------------------------------------------
 
@@ -168,6 +170,29 @@ class TalanCrawler(BaseCrawler):
             url, encodings=encodings, prefix=prefix, attempts=attempts
         )
 
+    @staticmethod
+    def _robots_host_key(url: str) -> tuple[str, int | None]:
+        """The robots-cache key: the lowercased hostname plus the effective
+        port, with the default HTTPS port normalized away.
+
+        `:443` and no port are the same origin, so both map to
+        `(host, None)`; a different port (e.g. `:8443`) maps to
+        `(host, 8443)` and must NOT share an entry with the default-port
+        origin (Luna FIX, PR #535). `_is_chain_url` currently rejects
+        non-default ports, so this is defence in depth: if the admission
+        path ever widens, two origins on different ports still get
+        separate cache entries instead of silently reusing the first
+        port's rules.
+        """
+        parts = urlparse(url)
+        try:
+            port = parts.port
+        except ValueError:  # a malformed port is not the default port
+            port = None
+        if port == 443:
+            port = None
+        return ((parts.hostname or "").lower(), port)
+
     def _ensure_robots(self, url: str) -> None:
         """Fetch and parse robots.txt for this host once; cache the result.
 
@@ -184,10 +209,15 @@ class TalanCrawler(BaseCrawler):
         fetching the URL.
         """
         parts = urlparse(url)
-        host = parts.netloc
+        # Cache on the normalized host identity (lowercased hostname +
+        # effective port, default port normalized away): "Host:443" and
+        # "host" are the same origin, and two origins on different ports
+        # must not share one entry (issue #479, Luna FIX PR #535). The
+        # robots URL itself is still built from the netloc as published.
+        host = self._robots_host_key(url)
         if host in self._robots:
             return
-        robots_url = f"{parts.scheme}://{host}/robots.txt"
+        robots_url = f"{parts.scheme}://{parts.netloc}/robots.txt"
 
         def send() -> httpx.Response | None:
             resp = self.client.get(robots_url)
@@ -237,7 +267,9 @@ class TalanCrawler(BaseCrawler):
         self._robots[host] = parser
 
     def _robots_allow(self, url: str) -> bool:
-        parser = self._robots.get(urlparse(url).netloc)
+        # Same host identity as _ensure_robots: the normalized key
+        # (lowercased hostname + effective port, issue #479 / PR #535).
+        parser = self._robots.get(self._robots_host_key(url))
         if parser is None:
             return True
         user_agent = self.client.headers.get("User-Agent") or "*"
@@ -264,9 +296,11 @@ class TalanCrawler(BaseCrawler):
         branch token is the store ID, the street and city are parsed from
         the name, and the publication date selects the newest file per
         branch published on or before the wanted date (future-dated files
-        are skipped; duplicate links collapse). Stores that share an
-        address are deduplicated, keeping the newest file: the census
-        records the Varaždin HQ and the Varaždin pharmacy at one address.
+        are skipped; duplicate links collapse). Two revisions published in
+        the same minute tie-break on the file's seq, not HTML order
+        (issue #479). Stores that share an address are deduplicated,
+        keeping the newest file: the census records the Varaždin HQ and
+        the Varaždin pharmacy at one address.
 
         Only links resolving to EXACTLY ljekarnatalan.hr over HTTPS are
         accepted (Čakovec Luna findings, PR #213): subdomains are
@@ -278,7 +312,7 @@ class TalanCrawler(BaseCrawler):
         """
         soup = BeautifulSoup(html, "html.parser")
 
-        candidates: list[tuple[datetime.date, str, str, Store]] = []
+        candidates: list[tuple[datetime.date, str, int, str, Store]] = []
         seen_urls: set[str] = set()
 
         for link in soup.select("a[href]"):
@@ -305,49 +339,63 @@ class TalanCrawler(BaseCrawler):
                 logger.debug(f"Skipping non-price-list link: {href}")
                 continue
 
-            published, published_time, store = parsed
+            published, published_time, seq, store = parsed
             if published > date:
                 logger.debug(f"Skipping file published after {date}: {file_name}")
                 continue
-            candidates.append((published, published_time, resolved, store))
+            candidates.append((published, published_time, seq, resolved, store))
 
         if not candidates:
             raise ValueError(
                 f"No Talan goods price list found on the index page for {date}"
             )
 
-        # Newest list per branch on or before the wanted date.
-        by_branch: dict[str, list[tuple[datetime.date, str, str, Store]]] = {}
+        # Newest list per branch on or before the wanted date. The seq is
+        # the third sort key: two revisions published in the same minute
+        # tie-break on it, not HTML order (issue #479).
+        by_branch: dict[str, list[tuple[datetime.date, str, int, str, Store]]] = {}
         for cand in candidates:
-            by_branch.setdefault(cand[3].store_id, []).append(cand)
+            by_branch.setdefault(cand[4].store_id, []).append(cand)
         chosen = [
-            max(group, key=lambda c: (c[0], c[1])) for group in by_branch.values()
+            max(group, key=lambda c: (c[0], c[1], c[2])) for group in by_branch.values()
         ]
 
         # Deduplicate stores sharing an address (the census records the
         # Varaždin HQ and the Varaždin pharmacy at Trg slobode 1), keeping
-        # the newest file per address.
+        # the newest file per address; the same-minute seq tie-break
+        # applies here too (issue #479). The key is casefolded and
+        # stripped so case/whitespace variants of one address ("Trg
+        # slobode 1" vs "Trg Slobode 1") dedup as the same address.
         by_address: dict[tuple[str, str, str], tuple] = {}
         for cand in chosen:
-            store = cand[3]
-            key = (store.street_address, store.zipcode, store.city)
+            store = cand[4]
+            key = (
+                store.street_address.strip().casefold(),
+                store.zipcode.strip().casefold(),
+                store.city.strip().casefold(),
+            )
             prev = by_address.get(key)
-            if prev is None or (cand[0], cand[1]) > (prev[0], prev[1]):
+            if prev is None or (cand[0], cand[1], cand[2]) > (
+                prev[0],
+                prev[1],
+                prev[2],
+            ):
                 by_address[key] = cand
 
-        entries = [(cand[2], cand[3]) for cand in by_address.values()]
+        entries = [(cand[3], cand[4]) for cand in by_address.values()]
         logger.info(f"Found {len(entries)} Ljekarne Talan price list(s) for {date}")
         return entries
 
     def _parse_file_name(
         self, file_name: str
-    ) -> tuple[datetime.date, str, Store] | None:
+    ) -> tuple[datetime.date, str, int, Store] | None:
         """
-        Parse a published file name into (publication date, time, store).
+        Parse a published file name into (publication date, time, seq, store).
 
         Returns None when the name does not match the chain's pattern or
         carries an impossible date. Street and city underscores are joined
-        with spaces (multi-word names).
+        with spaces (multi-word names). The seq integer is returned so the
+        caller can tie-break same-minute revisions (issue #479).
         """
         m = self.FILE_PATTERN.match(file_name)
         if m is None:
@@ -369,7 +417,7 @@ class TalanCrawler(BaseCrawler):
             street_address=m["street"].replace("_", " "),
             zipcode=m["zipcode"],
         )
-        return published, m["time"], store
+        return published, m["time"], int(m["seq"]), store
 
     def _is_chain_url(self, url: str) -> bool:
         """True when the URL is HTTPS on the chain's own exact host, with

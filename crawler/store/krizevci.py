@@ -32,9 +32,13 @@ Store identity: the census records 7 pharmacy rows (4 rows under owner
 Ivan Žabno, Zagreb), but the live index publishes exactly THREE store
 files (store tokens 001, 002, 003) under the one OIB — one file per
 pharmacy with a published list. Exactly those three are crawled; the
-census count is not a download target. The file names carry no pharmacy
-name, so every store carries the fallback name "Ljekarna Križevci
-<store-token>" rather than an invented name; addresses and coordinates
+census count is not a download target. The file names DO carry a name
+segment (the middle hyphen-separated uppercase token, e.g.
+"LJEKARNA-PETRA-ZRINSKOG", measured on the live index 2026-12-12), but it
+is a hyphen-separated uppercase location token, not a clean display name,
+so the adapter does not use it; every store carries the fallback name
+"Ljekarna Križevci <store-token>" rather than an invented name; addresses
+and coordinates
 are deferred to the enrichment map (#464 pattern, geocoding deferred;
 issue #93: a coordinate is never invented).
 
@@ -487,9 +491,12 @@ class KrizevciCrawler(BaseCrawler):
         pattern. The stores yielded before the failure are kept.
 
         Store ids are the 3-digit store tokens as published in the file
-        names ("001", "002", "003"). The file names carry no pharmacy
-        name, so every store carries the fallback name "Ljekarna Križevci
-        <store-token>" rather than an invented name; addresses and
+        names ("001", "002", "003"). The file names DO carry a name
+        segment (the middle hyphen-separated uppercase token, e.g.
+        "LJEKARNA-PETRA-ZRINSKOG"), but it is not a clean display name,
+        so the adapter does not use it; every store carries the fallback
+        name "Ljekarna Križevci <store-token>" rather than an invented
+        name; addresses and
         coordinates come from enrichment/stores.csv via get_mapped_store
         (the append is deferred to #464), and lat/lon stay None until
         then — never fabricated (issue #93).

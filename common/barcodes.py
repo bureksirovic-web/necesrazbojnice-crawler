@@ -17,8 +17,20 @@ zero-stripped one (see :func:`_is_restricted`).
 
 from __future__ import annotations
 
+import hashlib
 import re
 from logging import getLogger
+
+# products.ean is VARCHAR(50); the importer (service/db/import.py, issue #717)
+# SKIPS any product row whose barcode exceeds this, and with it every price row
+# for that product ("Skipping price for unknown product"). A synthesized
+# ``chain:product_id`` whose product_id is a long product NAME can blow past
+# it (measured 2026-12-12: zoocity 60 chars, europa92 54), dropping the row and
+# tripping the publication gate's import_row_count_mismatch (crawler#562).
+# Truncate the tail so the WHOLE code fits, with a hash suffix so distinct long
+# ids never collide (Luna round 1 on PR #567), like centar_tehnike.py (#717).
+MAX_BARCODE_LENGTH = 50
+_TRUNCATION_HASH_LEN = 8
 
 # cjena-hr#719: the URL contract of the web product route. parseId accepts a
 # chain-prefixed pseudo-EAN only as lowercase letters/digits joined by `_` or
@@ -79,6 +91,15 @@ def synthesize_chain_code(chain: str, product_id: str | None) -> str:
             f"product_id (cjena-hr#719)"
         )
     code = f"{chain}:{product_id}"
+    # crawler#562: a long product NAME as product_id can push the synthetic
+    # code past products.ean VARCHAR(50); the importer would skip the row.
+    # Truncate the tail (prefix kept) so the whole code fits, with a hash
+    # suffix so distinct long ids never collide (Luna round 1 on PR #567).
+    if len(code) > MAX_BARCODE_LENGTH:
+        digest = hashlib.blake2b(product_id.encode(), digest_size=4).hexdigest()
+        keep = MAX_BARCODE_LENGTH - len(chain) - 1 - _TRUNCATION_HASH_LEN
+        product_id = product_id[:keep] + digest
+        code = f"{chain}:{product_id}"
     if not is_web_chain_code(chain) and chain not in _chain_code_warned:
         _chain_code_warned.add(chain)
         getLogger(__name__).warning(
@@ -286,6 +307,17 @@ def is_known_sample_ean(barcode: str | None) -> bool:
         return False
     stripped = bc.lstrip("0")
     return bool(stripped) and stripped in _KNOWN_SAMPLE_EANS_STRIPPED
+
+
+def is_degenerate_ean(barcode: str | None) -> bool:
+    """Whether ``barcode`` is a degenerate sample code (issue #299, RC7-T4).
+
+    Reuses the two #845 predicates: all-zero barcodes and known chain
+    sample-slot EANs (compared zero-stripped, so padded variants match).
+    Synthetic ``chain:code`` pseudo-EANs are real lookup keys and are never
+    degenerate. Checksum validation is out of scope (RC7-T8).
+    """
+    return is_all_zero_barcode(barcode) or is_known_sample_ean(barcode)
 
 
 def global_ean_key(ean: str | None) -> str | None:

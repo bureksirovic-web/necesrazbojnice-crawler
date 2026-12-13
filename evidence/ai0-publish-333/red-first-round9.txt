@@ -1,0 +1,126 @@
+FFF                                                                      [100%]
+=================================== FAILURES ===================================
+___________ test_rc3_only_batch_leaves_products_csv_bytes_untouched ____________
+
+tmp_path = PosixPath('/home/tomi/.local/state/dsh-tmp/cjena-crawler-pytest-ht4nvjpn/test_rc3_only_batch_leaves_pro0')
+
+    def test_rc3_only_batch_leaves_products_csv_bytes_untouched(tmp_path: Path) -> None:
+        """RED at 489cb619: an rc3-only batch rewrote products.csv even with
+        zero product rows. After the fix: products.csv keeps its EXACT prior
+        bytes (fallback_rows=0), pack_conflicts.csv carries the row."""
+        rc3 = make_entry(work_key="r" * 64, route="rc3_report", raw_name="MLIJEKO 6X1L")
+        packet = make_packet([rc3], rate=1.0, seed=97)
+        decisions = make_decisions([rc3], packet.sha256) + [make_evidence(packet)]
+        dest = tmp_path / "products.csv"
+        prior = (
+            b"barcode,brand,name,unit,quantity\n"
+            b"3850171710119,Manual,STARO MLJEKO,l,1\n"
+        )
+        dest.write_bytes(prior)
+    
+        result = run_publish([rc3], decisions, tmp_path)
+    
+        assert result.published == 0
+        assert result.fallback_rows == 0
+>       assert dest.read_bytes() == prior  # bytes untouched, not just merged-equal
+        ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+E       AssertionError: assert b'barcode,bra...LJEKO,l,1\r\n' == b'barcode,bra... MLJEKO,l,1\n'
+E         
+E         At index 32 diff: b'\r' != b'\n'
+E         Use -v to get more diff
+
+tests/ai0/test_publish.py:1761: AssertionError
+__________________ test_quarantined_only_batch_writes_nothing __________________
+
+tmp_path = PosixPath('/home/tomi/.local/state/dsh-tmp/cjena-crawler-pytest-ht4nvjpn/test_quarantined_only_batch_wr0')
+
+    def test_quarantined_only_batch_writes_nothing(tmp_path: Path) -> None:
+        """RED at 489cb619: a quarantined-only batch (zero rows of any kind)
+        still atomic-replaced both destinations. After the fix: NEITHER file
+        is created or touched, wrote=False."""
+        quar = make_entry(work_key="q" * 64, route="quarantined")
+        packet = make_packet([quar], rate=1.0, seed=101)
+        decisions = make_decisions([quar], packet.sha256) + [make_evidence(packet)]
+    
+        result = run_publish([quar], decisions, tmp_path)
+    
+        assert result.published == 0
+        assert result.fallback_rows == 0
+        assert result.pack_conflicts == 0
+>       assert result.wrote is False
+E       assert True is False
+E        +  where True = PublishResult(published=0, synonyms=0, store_names=0, fallback_rows=0, pack_conflicts=0, wrote=True, reasons=()).wrote
+
+tests/ai0/test_publish.py:1784: AssertionError
+____________ test_digest_valid_malformed_packet_voids_before_write _____________
+
+tmp_path = PosixPath('/home/tomi/.local/state/dsh-tmp/cjena-crawler-pytest-ht4nvjpn/test_digest_valid_malformed_pa0')
+
+    def test_digest_valid_malformed_packet_voids_before_write(tmp_path: Path) -> None:
+        """RED at 489cb619: a digest-valid but malformed packet raised
+        JSONDecodeError (truncated body) / KeyError (missing required keys) /
+        TypeError (non-object record) out of _packet_items()/_packet_records()
+        instead of failing closed. After the fix each variant returns a void
+        result with zero writes and no exception escaping."""
+        entry = make_entry()
+        packet = make_packet([entry], rate=1.0, seed=7)
+        decisions = make_decisions([entry], packet.sha256)
+    
+        # (a) truncated JSON body — JSONDecodeError at 489cb619.
+        bad_truncated = '{"stratum": "[\\"konzum\\",\\"mlijeko\\"]", "identity"'
+>       result = run_publish(
+            [entry], decisions + [_malformed_packet_evidence(packet, bad_truncated)],
+            tmp_path / "a",
+        )
+
+tests/ai0/test_publish.py:1811: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+tests/ai0/test_publish.py:172: in run_publish
+    return asyncio.run(publish(entries, decisions, out_dir, **kw))
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+../../../.local/share/uv/python/cpython-3.13.15-linux-x86_64-gnu/lib/python3.13/asyncio/runners.py:196: in run
+    return runner.run(main)
+           ^^^^^^^^^^^^^^^^
+../../../.local/share/uv/python/cpython-3.13.15-linux-x86_64-gnu/lib/python3.13/asyncio/runners.py:119: in run
+    return self._loop.run_until_complete(task)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+../../../.local/share/uv/python/cpython-3.13.15-linux-x86_64-gnu/lib/python3.13/asyncio/base_events.py:726: in run_until_complete
+    return future.result()
+           ^^^^^^^^^^^^^^^
+scripts/ai0/publish.py:713: in publish
+    original_items = _packet_items(original_jsonl)
+                     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+scripts/ai0/publish.py:293: in _packet_items
+    record = json.loads(line)
+             ^^^^^^^^^^^^^^^^
+../../../.local/share/uv/python/cpython-3.13.15-linux-x86_64-gnu/lib/python3.13/json/__init__.py:352: in loads
+    return _default_decoder.decode(s)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^
+../../../.local/share/uv/python/cpython-3.13.15-linux-x86_64-gnu/lib/python3.13/json/decoder.py:345: in decode
+    obj, end = self.raw_decode(s, idx=_w(s, 0).end())
+               ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+self = <json.decoder.JSONDecoder object at 0x7f8427f981a0>
+s = '{"stratum": "[\\"konzum\\",\\"mlijeko\\"]", "identity"', idx = 0
+
+    def raw_decode(self, s, idx=0):
+        """Decode a JSON document from ``s`` (a ``str`` beginning with
+        a JSON document) and return a 2-tuple of the Python
+        representation and the index in ``s`` where the document ended.
+    
+        This can be used to decode a JSON document from a string that may
+        have extraneous data at the end.
+    
+        """
+        try:
+>           obj, end = self.scan_once(s, idx)
+                       ^^^^^^^^^^^^^^^^^^^^^^
+E           json.decoder.JSONDecodeError: Expecting ':' delimiter: line 1 column 51 (char 50)
+
+../../../.local/share/uv/python/cpython-3.13.15-linux-x86_64-gnu/lib/python3.13/json/decoder.py:361: JSONDecodeError
+=========================== short test summary info ============================
+FAILED tests/ai0/test_publish.py::test_rc3_only_batch_leaves_products_csv_bytes_untouched
+FAILED tests/ai0/test_publish.py::test_quarantined_only_batch_writes_nothing
+FAILED tests/ai0/test_publish.py::test_digest_valid_malformed_packet_voids_before_write
+3 failed, 36 deselected in 0.16s

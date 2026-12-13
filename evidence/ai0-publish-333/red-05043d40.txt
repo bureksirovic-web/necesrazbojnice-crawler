@@ -1,0 +1,18 @@
+>       assert result.published == 0
+E       assert 1 == 0
+E        +  where 1 = PublishResult(published=1, synonyms=0, store_names=0, fallback_rows=1, pack_conflicts=1, wrote=True, reasons=()).published
+tests/ai0/test_publish.py:1254: AssertionError
+        assert result.store_names == 1
+>       assert [(r["store_key"], r["clean_name"], r["batch_id"]) for r in rows] == [
+E       AssertionError: assert [('konzum:ili...lica-77', '')] == [('konzum:ili...storeonly-1')]
+E         
+E         At index 0 diff: ('konzum:ilica-77', 'ilica-77', '') != ('konzum:ilica-77', 'ilica-77', 'storeonly-1')
+E         Use -v to get more diff
+tests/ai0/test_publish.py:1313: AssertionError
+        assert result.published == 0  # the human row owns the EAN
+>       assert ("trajno", "synonym", batch) in syn_rows
+E       AssertionError: assert ('trajno', 'synonym', 'synonly-1') in []
+tests/ai0/test_publish.py:1383: AssertionError
+FAILED tests/ai0/test_publish.py::test_second_gate_rebind_publishes_stratum_that_failed_original_gate
+FAILED tests/ai0/test_publish.py::test_store_only_batch_writes_rows_under_verified_batch_id
+FAILED tests/ai0/test_publish.py::test_synonym_only_batch_writes_rows_under_verified_batch_id

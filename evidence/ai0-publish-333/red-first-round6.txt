@@ -1,0 +1,15 @@
+RED-FIRST at a29dc6b4 (Luna FIX round 6, PR #558 — unit binding):
+port of the round-5 pattern — approved entry, ONLY the unit changed on a
+validated copy (unit "l" -> "kg"), untouched original decisions + evidence:
+
+$ .venv/bin/pytest tests/ai0/test_publish.py::test_revised_copy_unit_voids_batch -q
+>       assert result.published == 0
+E       assert 1 == 0
+E        +  where 1 = PublishResult(published=1, synonyms=0, store_names=0, fallback_rows=1, pack_conflicts=0, wrote=True, reasons=()).published
+
+FAILED tests/ai0/test_publish.py::test_revised_copy_unit_voids_batch - assert...
+1 failed in 0.13s
+
+unit absent from _SOURCE_ONLY_FIELDS and from the packet review_context:
+the changed unit published (products.csv row "kg") against the untouched
+original record.

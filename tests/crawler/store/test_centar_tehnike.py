@@ -136,7 +136,12 @@ def test_empty_barcode_falls_back_to_chain_id(crawler):
 def test_long_synthetic_barcode_is_truncated(crawler):
     """products.ean is VARCHAR(50); the importer drops longer barcodes. One
     real row has a 37-character sifra and no EAN, so the fallback is
-    truncated to 50 characters instead of losing the row."""
+    truncated to 50 characters instead of losing the row. crawler#562: the
+    truncation keeps a hash suffix so distinct long sifras never collide."""
+    import hashlib
+
+    from common.barcodes import MAX_BARCODE_LENGTH
+
     row = {
         "naziv": "Maska HONOR Choice 200 Pro TPU Bijela",
         "sifra": "Maska HONOR Choice 200 Pro TPU Bijela",
@@ -152,7 +157,10 @@ def test_long_synthetic_barcode_is_truncated(crawler):
     }
     barcode = crawler.parse_csv_row(row).barcode
     assert len(barcode) == 50
-    assert barcode == "centar_tehnike:Maska HONOR Choice 200 Pro TPU Bije"
+    sifra = row["sifra"]
+    keep = MAX_BARCODE_LENGTH - len("centar_tehnike") - 1 - 8
+    digest = hashlib.blake2b(sifra.encode(), digest_size=4).hexdigest()
+    assert barcode == f"centar_tehnike:{sifra[:keep]}{digest}"
 
 
 def test_availability_mapping(crawler):

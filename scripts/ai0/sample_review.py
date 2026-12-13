@@ -386,6 +386,27 @@ def _parse_entry(entry: object, index: int) -> dict[str, Any]:
         "identity": identity,
         "route": str(route),
         "raw_name": raw_name,
+        # Luna FIX round 5 on #333 (parent repro, hr#1611 comment
+        # 7662433785): the SOURCE-ONLY row fields ride along so the
+        # packet record binds them to the reviewed item — the publisher
+        # compares a validated entry's raw_name/brand/ean(barcode)/
+        # quantity against the approved artifact's record before
+        # deduplication, so a revised copy of a validated entry cannot
+        # publish altered source data against untouched evidence.
+        "brand": raw.get("brand"),
+        "ean": raw.get("ean"),
+        # Luna FIX round 6 on #333: ``unit`` rides along too — it is
+        # written to products.csv and the DB pack yet was absent from the
+        # round-5 binding, so a revised copy could change the displayed
+        # unit against untouched evidence.
+        "unit": raw.get("unit"),
+        "quantity": raw.get("quantity"),
+        # Luna FIX round 8 on #333 (finding at head ea6b4132): ``store``
+        # rides along too — the publisher derives the branch store_key
+        # from it, yet it was absent from the round-5/6/7 binding, so a
+        # revised copy could change the store and write its branch rows
+        # under a different store_key against untouched evidence.
+        "store": raw.get("store"),
         "proposal": proposal,
     }
 
@@ -768,7 +789,20 @@ def make_packet(
                 "confidence": item["confidence"],
                 "route": item["route"],
                 "selected_by": reasons,
-                "review_context": {"raw_name": item["raw_name"]},
+                # Luna FIX round 5 on #333: review_context carries the
+                # SOURCE-ONLY field bindings (raw_name, brand, ean — the
+                # barcode — and quantity) so the publisher can bind a
+                # validated entry's source data to the reviewed record.
+                "review_context": {
+                    "raw_name": item["raw_name"],
+                    "brand": item["brand"],
+                    "ean": item["ean"],
+                    "unit": item["unit"],
+                    "quantity": item["quantity"],
+                    # Luna FIX round 8 on #333: the store binding — the
+                    # publisher's branch store_key derives from it.
+                    "store": item["store"],
+                },
                 "publishable": _project_publishable(item["proposal"]),
             }
             jsonl_lines.append(

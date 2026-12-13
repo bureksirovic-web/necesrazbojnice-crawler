@@ -295,6 +295,32 @@ def test_keep_row_rejects_missing_price_column_value(crawler, caplog):
     assert "ABIL" in caplog.text
 
 
+def test_keep_row_guard_directly_pins_the_price_gate(crawler):
+    """The price guard is pinned at the guard itself: keep_row must return
+    False for a zero and for a malformed price, and True for a valid one.
+    (#491 nit 1.) The base fix_product_data also drops zero-price rows via
+    its all-missing fallback, so the parse-level tests above cannot
+    distinguish a working guard from a disabled one (the reviewer's M1
+    re-run survived on that backstop); this direct test can."""
+    rows = raw_rows(
+        HEADER
+        + "\n"
+        + "X;C000001;;;;0.00;;;;;9.99\n"  # zero: not for sale
+        + "Y;C000002;;;;abc;;;;9.99\n"  # malformed
+        + "Z;C000003;;;;9.99;;;;9.99\n"  # valid
+        + "W;C000004;;;;0.00;;0.55;;;9.99\n"  # zero price WITH unit_price
+    )
+    assert crawler.keep_row(rows[0]) is False
+    assert crawler.keep_row(rows[1]) is False
+    assert crawler.keep_row(rows[2]) is True
+    # #491 nit 2: the zero-price skip path also holds when unit_price IS
+    # published — keep_row reads only the retail price and must not let a
+    # published unit price rescue a zero-price row (the base
+    # fix_product_data would fall back to unit_price, but the guard runs
+    # first and rejects).
+    assert crawler.keep_row(rows[3]) is False
+
+
 def test_unit_price_column_is_read_not_fallen_back(crawler):
     # Pins the unit-price mapping: cijena_za_jedinicu_mjere feeds
     # unit_price when published; a mutation that repoints unit_price at
