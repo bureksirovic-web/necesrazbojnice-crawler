@@ -1080,8 +1080,13 @@ def test_iter_stores_yields_stores_with_provenance(monkeypatch):
             assert s.street_address == street
             assert s.city == city
             assert s.zipcode == zipcode
-            assert s.lat == pytest.approx(lat)
-            assert s.lon == pytest.approx(lon)
+            if lat is None:
+                # 001/002 carry no census coordinates; never invented (#93).
+                assert s.lat is None
+                assert s.lon is None
+            else:
+                assert s.lat == pytest.approx(lat)
+                assert s.lon == pytest.approx(lon)
         else:
             # 999 (central warehouse): no census row; the published
             # file-name slug stays, coordinates never invented (#93).
