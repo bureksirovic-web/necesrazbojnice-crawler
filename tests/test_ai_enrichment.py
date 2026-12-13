@@ -24,14 +24,17 @@ behaviours the ticket mandates:
   performs no DB, filesystem or network work after preload.
 
 DB tests run against a throwaway postgres container (the exception-safe
-``_ScratchPg`` pattern from ``tests/ai0/test_migration_336.py``: 90 s
-readiness window, container cleanup on startup failure). When docker is
-unavailable they skip with a reason; the pure-python caching / precedence
-tests still run.
+``_ScratchPg`` pattern from ``tests/ai0/test_migration_336.py`` and
+``tests/ai0/test_publish.py`` on lane/ai0-publish-333 / PR #558: 90 s
+readiness window with a unix-socket poll BEFORE every psql call,
+fresh-container retry on startup/seed failure, container cleanup on
+startup failure). When docker is unavailable they skip with a reason;
+the pure-python caching / precedence tests still run.
 """
 
 import csv
 import io
+import shutil
 import socket
 import subprocess
 import time
@@ -49,15 +52,19 @@ IMAGE = "postgres:16-alpine"
 
 
 def _docker_available() -> bool:
+    if shutil.which("docker") is None:
+        return False
     try:
-        subprocess.run(
-            ["docker", "info"],
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-            check=True,
+        return (
+            subprocess.run(
+                ["docker", "info"],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                timeout=30,
+            ).returncode
+            == 0
         )
-        return True
-    except (OSError, subprocess.CalledProcessError):
+    except (OSError, subprocess.TimeoutExpired):
         return False
 
 
@@ -90,6 +97,14 @@ class _ScratchPg:
             )
             for _ in range(attempts):
                 try:
+                    # Poll the container's postgres socket BEFORE psql: the
+                    # entrypoint only binds it once the server accepts
+                    # connections, and a psql call before that fails with
+                    # 'connection to server on socket ... No such file or
+                    # directory' / 'FATAL: the database system is shutting
+                    # down' (the CI readiness race at e3602f35, proven fix
+                    # on PR #558 tests/ai0/test_publish.py::_ScratchPg).
+                    self._wait_socket()
                     self.sql("SELECT 1")
                     break
                 except (subprocess.CalledProcessError, OSError):
@@ -102,6 +117,23 @@ class _ScratchPg:
             # failed startup never leaks a running (--rm) container.
             self._remove()
             raise
+
+    def _wait_socket(self):
+        """Block until the container's postgres unix socket exists; raises
+        ``subprocess.CalledProcessError`` while it does not, which the
+        readiness loop above retries."""
+        subprocess.check_call(
+            [
+                "docker",
+                "exec",
+                self.name,
+                "test",
+                "-S",
+                "/run/postgresql/.s.PGSQL.5432",
+            ],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        )
 
     def _remove(self):
         subprocess.call(
@@ -194,6 +226,58 @@ def _pg_fetch(pg):
         return list(csv.DictReader(io.StringIO(out)))
 
     return fetch
+
+
+def test_scratch_pg_readiness_loop_polls_socket_before_psql(monkeypatch):
+    """Proof for the e3602f35 CI readiness race (the #558 pattern): the
+    ``_ScratchPg`` readiness loop must poll the container's postgres unix
+    socket (``docker exec ... test -S``) BEFORE any psql call, and retry
+    the poll while the socket is not up yet. Fake docker, no container:
+    the FIRST socket probe fails (socket absent — the CI race window),
+    the loop retries, the SECOND probe succeeds, and psql ``SELECT 1``
+    runs only after that. Pure python — runs without docker."""
+    calls: list[list[str]] = []
+    probes = {"n": 0}
+
+    def fake_check_call(cmd, **kwargs):
+        calls.append(list(cmd))
+        if cmd[:2] == ["docker", "exec"] and "test" in cmd:
+            probes["n"] += 1
+            if probes["n"] == 1:
+                # The CI race: the socket is not bound yet.
+                raise subprocess.CalledProcessError(1, cmd)
+        return 0
+
+    def fake_check_output(cmd, **kwargs):
+        calls.append(list(cmd))
+        return "1\n"
+
+    def fake_call(cmd, **kwargs):
+        calls.append(list(cmd))
+        return 0
+
+    monkeypatch.setattr(subprocess, "check_call", fake_check_call)
+    monkeypatch.setattr(subprocess, "check_output", fake_check_output)
+    monkeypatch.setattr(subprocess, "call", fake_call)
+
+    pg = _ScratchPg("ai0-337-readiness-probe", delay=0)
+
+    # docker run started the container ...
+    assert calls[0][:2] == ["docker", "run"]
+    # ... then the socket probe: the FIRST probe failed (socket absent),
+    # the loop retried and the SECOND probe succeeded ...
+    probe_indices = [
+        i for i, c in enumerate(calls) if c[:2] == ["docker", "exec"] and "test" in c
+    ]
+    assert len(probe_indices) == 2
+    # ... and psql ran only AFTER a successful probe, never before.
+    psql_index = next(i for i, c in enumerate(calls) if "psql" in c)
+    assert probe_indices[0] < psql_index
+    assert probe_indices[1] < psql_index
+    # The probe checks the container's postgres socket path.
+    assert "-S" in calls[probe_indices[1]]
+    assert "/run/postgresql/.s.PGSQL.5432" in calls[probe_indices[1]]
+    assert pg.name == "ai0-337-readiness-probe"
 
 
 # --------------------------------------------------------------------------
