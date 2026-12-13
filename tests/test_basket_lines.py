@@ -1831,7 +1831,10 @@ def offers_api(offers_db, monkeypatch):  # noqa: F811
         yield client
 
 
-def test_drenje_oil_line_carries_separate_nearby_object(offers_api):
+def test_drenje_oil_line_carries_separate_nearby_object(
+    offers_api,
+    offers_db,  # noqa: F811
+):
     """Drenje OIL → Punitovci 1.99 nearby (ticket fixture assertion).
 
     Drenje's own Spar store carries OIL only as an unavailable row, so the
@@ -1860,12 +1863,23 @@ def test_drenje_oil_line_carries_separate_nearby_object(offers_api):
         "price": 1.99,
         "offer_scope": "nearby",
         # crawler#596: the nearby offer carries the same listing identity
-        # and offer flags as an in-scope chosen offer. Fixture ids: stores
-        # insert spar-valpovo(1), boso-ladimirevci(2), spar-drenje(3),
-        # boso-punitovci(4); chain_products cross-join products × chains,
-        # so OIL×boso is id 3.
-        "store_id": 4,
-        "chain_product_id": 3,
+        # and offer flags as an in-scope chosen offer. Series ids depend on
+        # the provisioned scratch DB, so look them up instead of hardcoding.
+        "store_id": int(
+            _pg(
+                "SELECT id FROM public.stores WHERE code = 'punitovci';",
+                database=urlsplit(offers_db).path.lstrip("/"),
+            )
+        ),
+        "chain_product_id": int(
+            _pg(
+                "SELECT cp.id FROM public.chain_products cp "
+                "JOIN public.products p ON p.id = cp.product_id "
+                "JOIN public.chains c ON c.id = cp.chain_id "
+                "WHERE p.ean = %s AND c.code = 'boso';" % OIL,
+                database=urlsplit(offers_db).path.lstrip("/"),
+            )
+        ),
         "conditional": False,
         "wholesale_case": False,
     }
