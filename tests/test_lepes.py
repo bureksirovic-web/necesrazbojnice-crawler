@@ -503,10 +503,19 @@ def test_iter_stores_yields_one_store_per_location_with_provenance(monkeypatch):
         assert {p.published_date for p in store.items} == {
             published_by_store[store.store_id]
         }
-        # The guide: census coordinates are blank — never fabricate town
-        # centroids. Coordinates stay None until the location is geocoded.
-        assert store.lat is None
-        assert store.lon is None
+        # Coordinates come from enrichment/stores.csv (issue #464 deferred
+        # AC, LEPEŠ item; appended 2026-12-13): the Veliko Trgovišće location
+        # carries its street-level point, the Tuhelj Gajeva 4 address is
+        # register-verified but OSM has no "Gajeva" street there (measured
+        # 2026-12-13), so its lat/lon stay blank — issue #93: never invent a
+        # coordinate, never use a town centroid. The synthetic 88888 store has
+        # no row and stays blank too.
+        if store.store_id.endswith("TRG-S-I-F-TUĐMANA-4_100"):
+            assert store.lat == pytest.approx(46.0024981)
+            assert store.lon == pytest.approx(15.8447028)
+        else:
+            assert store.lat is None
+            assert store.lon is None
 
 
 def test_failed_branch_download_marks_chain_incomplete(monkeypatch):

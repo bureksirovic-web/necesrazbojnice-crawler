@@ -186,12 +186,15 @@ class LepesCrawler(BaseCrawler):
             raise
         except httpx.HTTPStatusError as e:
             status = e.response.status_code
-            if status == 429 or status >= 500:
-                raise CrawlerBlocked(
-                    f"{self.CHAIN}: robots.txt returned {status}"
-                ) from e
-            # RFC 9309: 4xx except 429 means "no rules" — allow all.
-            return None
+            if status == 404:
+                # RFC 9309: only a 404 robots.txt means "no rules".
+                return None
+            # Every other status (401, 403, 429, 5xx) fails closed: a site
+            # that refuses or hides its rules gets no fetches until it
+            # answers (issue #448 design question, finding 1 — the old
+            # "4xx except 429 = no rules" branch let 401/403 slip through
+            # as allow-all when the base delivered them as HTTPStatusError).
+            raise CrawlerBlocked(f"{self.CHAIN}: robots.txt returned {status}") from e
         except httpx.HTTPError as e:
             raise CrawlerBlocked(f"{self.CHAIN}: robots.txt unreachable") from e
 

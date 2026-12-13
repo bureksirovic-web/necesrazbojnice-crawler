@@ -2692,3 +2692,5 @@ id,chain_code,code,type,address,city,zipcode,lat,lon,phone
 10691,kremic,nin,pharmacy,Ulica Jurja Barakovića 5,Nin,23232,44.237603,15.180444,+38523264491
 10692,kremic,posedarje,pharmacy,Ante Starčevića 13A,Posedarje,23242,44.2122289,15.4732364,+38523266555
 10693,kremic,privlaka,pharmacy,Mustaća ulica 4,Privlaka,23233,44.261190,15.120431,+38523366643
+10699,lepes,70300524887-LJEKARNE-LEPES_VELIKO-TRGOVISCE-TRG-S-I-F-TUĐMANA-4_100,pharmacy,Trg S.Tuđmana 4,Veliko Trgovišće,49214,46.0024981,15.8447028,
+10700,lepes,70300524887-LJEKARNE-LEPES_VELIKO-TRGOVISCE-LJEK-JED-TUH-TOPLICE_101,pharmacy,Gajeva 4,Tuhelj,49215,,,
