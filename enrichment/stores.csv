@@ -2694,3 +2694,5 @@ id,chain_code,code,type,address,city,zipcode,lat,lon,phone
 10693,kremic,privlaka,pharmacy,Mustaća ulica 4,Privlaka,23233,44.261190,15.120431,+38523366643
 10694,dvorzak,003,pharmacy,Slavenskog 6,Zagreb,10000,45.7955636,15.8993809,
 10695,dvorzak,006,pharmacy,Selska cesta 153,Zagreb,10000,45.7979749,15.9433678,
+10699,lepes,70300524887-LJEKARNE-LEPES_VELIKO-TRGOVISCE-TRG-S-I-F-TUĐMANA-4_100,pharmacy,Trg S.Tuđmana 4,Veliko Trgovišće,49214,46.0024981,15.8447028,
+10700,lepes,70300524887-LJEKARNE-LEPES_VELIKO-TRGOVISCE-LJEK-JED-TUH-TOPLICE_101,pharmacy,Gajeva 4,Tuhelj,49215,,,
