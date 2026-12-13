@@ -43,7 +43,7 @@ from service.taxonomy import (
 REPO_ROOT = Path(__file__).resolve().parents[1]
 TAXONOMY_PATH = REPO_ROOT / "data" / "taxonomy.yaml"
 
-EXPECTED_LEAF_COUNT = 135
+EXPECTED_LEAF_COUNT = 136
 EXPECTED_PARENT_COUNT = 22
 A7_LEAF_IDS = [
     "ostalo.duhan",
