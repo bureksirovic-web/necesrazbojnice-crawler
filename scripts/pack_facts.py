@@ -1,6 +1,8 @@
 """
-GROCERY-2b (crawler#581): run the canonical pack calculation once over
-every grocery offer in the frozen snapshot and emit pack facts.
+GROCERY-2b (crawler#581): classify_offer — the per-listing pack
+classifier the gold regression uses. The snapshot exporter is
+scripts/facts/build_offer_pack.py (scope v2), keyed by chain_product_id
+via service.pack_facts.compute_offer_pack.
 
 The single pack calculation is service/pack_size.py::canonicalise_pack
 (the one canonical implementation, crawler#577). This script is a thin
