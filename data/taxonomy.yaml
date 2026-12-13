@@ -86,20 +86,17 @@ leaves:
   - {id: povrce.paprika_svj, name: Paprika (svježa), parent: voce_povrce, unit: kg, inc: [paprika babura, paprika svjeza, crvena paprika svjeza, zuta paprika, zelena paprika, paprika rog], exc: [mljevena, slatka mljevena, ljuta mljevena, safran, ajvar, cips, umak, pasta, punjena, konzerva, kiselo]}
   - {id: povrce.krastavci, name: Krastavci i tikvice, parent: voce_povrce, unit: kg, inc: [krastavac, krastavci, tikvica, tikvice], exc: [kiseli, salata konzerva, sapun, maska]}
   - {id: povrce.mrkva, name: Mrkva i korjenasto povrće, parent: voce_povrce, unit: kg, inc: [mrkva, cikla, celer, persin korijen, pastrnjak, rotkvica], exc: [sok, juha, kasa, pire, konzerva, salata, krem juha]}
-  - {id: povrce.lisnato, name: Salata i lisnato povrće, parent: voce_povrce, unit: kg, inc: [zelena salata, matovilac, rikola, spinat svjezi, kupus, kelj, blitva, brokula, cvjetaca, iceberg], exc: [kiseli kupus, smrznut, konzerva, salata od tune, majoneza]}
+  - {id: povrce.lisnato, name: Salata i lisnato povrće, parent: voce_povrce, unit: kg, inc: [zelena salata, matovilac, rikola, spinat svjezi, kupus, kelj, blitva, brokula, cvjetaca, iceberg, frisee, radič], exc: [kiseli kupus, smrznut, konzerva, salata od tune, majoneza]}
   - {id: povrce.gljive, name: Gljive (svježe), parent: voce_povrce, unit: kg, inc: [sampinjoni, gljive svjeze, bukovace, vrganji svjezi], exc: [konzerva, juha, umak, pasta, pizza, kocka, susene, mariniran, tjestenina, rizoto]}
   - {id: povrce.ostalo, name: Ostalo svježe povrće, parent: voce_povrce, unit: kg, inc: [patlidzan, mahune, grasak svjezi, kukuruz klip, bundeva, djumbir, cili], exc: [konzerva, smrznut, juha, krem juha, umak, cips, kasa]}
   # --- Kruh
   - {id: kruh.kruh, name: Kruh, parent: kruh, unit: kg, inc: [kruh, polubijeli kruh, bijeli kruh, crni kruh, integralni kruh, kukuruzni kruh, raženi kruh, kruh tost, tost kruh, baguette, bagel], exc: [mrvice, prezle, krusne mrvice, sendvic gotov]}
   - {id: kruh.peciva, name: Peciva i lisnato, parent: kruh, unit: kom, inc: [pecivo, kifla, kroasan, croissant, burek, pita sa, strudla, lisnato tijesto, perec], exc: [smrznuto tijesto]}
   - {id: kruh.mrvice, name: Krušne mrvice i dvopek, parent: kruh, unit: kg, inc: [krusne mrvice, prezle, dvopek, prepeceni kruh], exc: []}
-  # crawler#592 DECISION (parent comment 7673744875): plain-tortilla leaf; "tortilja cips"
-  # still wins over bare "tortilja" by match length (A7 kava-fix rule).
-  - {id: kruh.tortilje, name: Tortilje, parent: kruh, unit: kom, inc: [tortilja, tortilje, tortilla], exc: [cips, cipsi, nachos, slana]}
   # --- Osnovne namirnice
   - {id: osn.brasno, name: Brašno, parent: osnovne, unit: kg, inc: [brasno, psenicno brasno, glatko brasno, ostro brasno, krupica, griz], exc: [mjesavina za kolac, pizza smjesa, palacinke smjesa]}
-  - {id: osn.secer, name: Šećer, parent: osnovne, unit: kg, inc: [secer, kristal secer, smedi secer, secer u prahu, vanilin secer], exc: [bez secera, kocka bombon, sladilo]}
-  - {id: osn.sol, name: Sol, parent: osnovne, unit: kg, inc: [sol morska, kuhinjska sol, sol jodirana, morska sol], exc: [za perilicu, za pranje, za kupanje, kupka, sapun, solarij, solju, bez soli, slani, soljen]}
+  - {id: osn.secer, name: Šećer, parent: osnovne, unit: kg, inc: [secer, kristal secer, smedi secer, secer u prahu, vanilin secer], exc: [bez secera, kocka bombon, sladilo, secerac]}
+  - {id: osn.sol, name: Sol, parent: osnovne, unit: kg, inc: [sol morska, kuhinjska sol, sol jodirana, morska sol, mlinac za sol], exc: [za perilicu, za pranje, za kupanje, kupka, sapun, solarij, solju, bez soli, slani, soljen]}
   - {id: osn.ulje, name: Ulje za kuhanje, parent: osnovne, unit: l, inc: [suncokretovo ulje, ulje suncokret, jestivo ulje, repicino ulje, ulje za kuhanje, biljno ulje], exc: [maslinovo, motorno, ulje za tijelo, ulje za kosu, eterično, eterično ulje, masazu, sapun, tuna u ulju, sardine u ulju, sonax, wd-40, lak]}
   - {id: osn.maslinovo, name: Maslinovo ulje, parent: osnovne, unit: l, inc: [maslinovo ulje, ekstra djevicansko], exc: [sapun, krema, kozmetik, tuna, sardine]}
   - {id: osn.ocat, name: Ocat, parent: osnovne, unit: l, inc: [ocat, aceto, balzamicni], exc: [sredstvo za ciscenje, odstranjivac]}
@@ -111,7 +108,7 @@ leaves:
   - {id: tj.zitarice, name: Pahuljice, muesli i žitarice za doručak, parent: tjestenina_riza, unit: kg, inc: [pahuljice, zobene pahuljice, musli, muesli, corn flakes, cornflakes, zitarice za dorucak, granola, cokolino], exc: [pločica, ploci, keks, sapun]}
   - {id: tj.mahunarke, name: Mahunarke i kaše, parent: tjestenina_riza, unit: kg, inc: [grah, leca, slanutak, kus kus, kuskus, bulgur, kvinoja, palenta, kukuruzna krupica, heljda, proso], exc: [konzerva, juha, salata, cips]}
   # --- Konzerve i gotova jela
-  - {id: kon.povrce, name: Povrće u konzervi, parent: konzerve, unit: kg, inc: [grah konzerva, kukuruz konzerva, grasak konzerva, kiseli krastavci, kiseli kupus, ciklu salata, cikla salata, masline, ajvar, pelati, pasirana rajcica, koncentrat rajcice, rajcica pire], exc: []}
+  - {id: kon.povrce, name: Povrće u konzervi, parent: konzerve, unit: kg, inc: [grah konzerva, kukuruz konzerva, grasak konzerva, kiseli krastavci, kiseli kupus, ciklu salata, cikla salata, masline, ajvar, pelati, pasirana rajcica, koncentrat rajcice, rajcica pire, secerac], exc: []}
   - {id: kon.juhe, name: Juhe i temeljci, parent: konzerve, unit: kg, inc: [juha, krem juha, temeljac, kocka za juhu, juha iz vrecice, instant juha, goveđa juha, pileca juha], exc: []}
   - {id: kon.gotova, name: Gotova jela, parent: konzerve, unit: kg, inc: [gotovo jelo, gulas, grah s kobasicom, sarma, cufte, rizoto gotov, gotova pizza], exc: [hrana za]}
   # --- Začini, umaci
@@ -134,7 +131,7 @@ leaves:
   - {id: kava.mljevena, name: Mljevena kava, parent: kava_caj, unit: kg, inc: [mljevena kava, kava mljevena, kava mlj, kava, kava za tursku, turska kava, kava za dzezvu, zlatna dzezva, barcaffe classic, barcaffe kava, franck jubilarna, anamaria kava, gloria kava, franck kava, kava klasik, crema mljevena], exc: [zrn, kapsul, kapsula, instant, 3in1, 3 u 1, cappuccino vrecice, '&go', ready, napitak, to go, ledena, sprej, sonax, osvjezivac, miris, sapun, gel, krema, piling, svijeca, liker, cokolad, bombon, keks, sladoled, jogurt, juha]}
   - {id: kava.zrno, name: Kava u zrnu, parent: kava_caj, unit: kg, inc: [kava u zrnu, kava zrno, zrno kava, espresso zrno, beans], exc: [mljevena, kapsul, cokolad, sprej, sonax, prelivena]}
   - {id: kava.kapsule, name: Kapsule i jastučići za kavu, parent: kava_caj, unit: kom, inc: [kapsule, kapsula, nespresso, dolce gusto, tassimo, caffitaly, jastucici kava, pods], exc: [deterdzent, perilica, tablete za, pranje]}
-  - {id: kava.instant, name: Instant kava i kavni napitci u prahu, parent: kava_caj, unit: kg, inc: [instant kava, nescafe, 3in1, 3 u 1, cappuccino, kavni napitak prah, frapé, frape, kava vrecice], exc: [kapsul, '&go', to go boca, limenka]}
+  - {id: kava.instant, name: Instant kava i kavni napitci u prahu, parent: kava_caj, unit: kg, inc: [instant kava, nescafe, 3in1, 3 u 1, cappuccino, kavni napitak prah, frapé, frape, kava vrecice, kava ins], exc: [kapsul, '&go', to go boca, limenka]}
   - {id: kava.napitak, name: Kava za ponijeti i ledena kava (napitak), parent: kava_caj, unit: l, inc: ['&go', kava to go, ledena kava, iced coffee, kava napitak, cold brew, kavni napitak boca, kava limenka], exc: [prah, instant, kapsul]}
   - {id: kava.zamjena, name: Kavovine i zamjene za kavu, parent: kava_caj, unit: kg, inc: [divka, cikorija, kavovina, zitna kava, inka], exc: []}
   - {id: caj.caj, name: Čaj, parent: kava_caj, unit: kom, inc: [caj, cajevi, vrecice caja, sumsko voce caj, kamilica, menta caj, crni caj, zeleni caj, ledeni caj prah], exc: [ledeni caj napitak, ice tea boca, cajni kolutici, sapun, sampon, drvo cajevca]}
@@ -142,9 +139,9 @@ leaves:
   - {id: pice.voda, name: Voda, parent: pica, unit: l, inc: [voda, prirodna mineralna voda, izvorska voda, gazirana voda, negazirana voda, jamnica, jana, studena], exc: [tonik, sok, okus, toaletna voda, micelarna, voda za glacanje, destilirana, kolonjska, voda za usta, vodica]}
   # measured: prefix "nektar" hit the fruit "nektarina"; the veto keeps the fruit in voce.ostalo.
   - {id: pice.sok, name: Sokovi i nektari, parent: pica, unit: l, inc: [sok, nektar, 100% sok, sok od naranca, sok od naranče, sok jabuka, multivitamin sok, cijedeni sok], exc: [sok za kosu, sapun, nektarina]}
-  - {id: pice.gazirano, name: Gazirana pića, parent: pica, unit: l, inc: [coca-cola, coca cola, pepsi, fanta, sprite, cockta, gazirani sok, tonik, gazirano pice, schweppes, ora], exc: [okus, bombon]}
+  - {id: pice.gazirano, name: Gazirana pića, parent: pica, unit: l, inc: [coca-cola, coca cola, pepsi, fanta, sprite, cockta, gazirani sok, tonik, gazirano pice, schweppes, ora, fizz], exc: [okus, bombon]}
   - {id: pice.ledeni_caj, name: Ledeni čaj, parent: pica, unit: l, inc: [ledeni caj, ice tea, nestea, fuze tea], exc: [prah, vrecice]}
-  - {id: pice.energetska, name: Energetska i sportska pića, parent: pica, unit: l, inc: [energetsko pice, red bull, monster, burn, powerade, isostar, izotonik], exc: []}
+  - {id: pice.energetska, name: Energetska i sportska pića, parent: pica, unit: l, inc: [energetsko pice, red bull, monster, burn, powerade, isostar, izotonik, enerpice, ener.pice], exc: []}
   - {id: pice.sirup, name: Sirupi, parent: pica, unit: l, inc: [sirup, sirup za razrjedivanje, bazga sirup], exc: [za kasalj, ljekovit, kasalj]}
   # --- Alkohol
   # Luna review (PR #414 finding 3): real catalog zero-alc beer names carry
