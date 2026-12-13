@@ -187,8 +187,9 @@ def test_owner_pairs_and_qualified_variants() -> None:
 
     # DECISION pair (parent comment 7673744875): plain tortilla gets its own
     # kruh.tortilje leaf; "tortilja cips" keeps winning by match length.
-    assert query_intent.resolve_query("tortilja")["leaf_ids"] == ["kruh.tortilje"]
+    assert _leaves("tortilja") == ["kruh.tortilje"]
     skyr = query_intent.resolve_query("skyr borovnica")
+    assert skyr is not None
     assert skyr["leaf_ids"] == ["skyr"]
     assert skyr["variant"] == "borovnica"
 
@@ -209,23 +210,25 @@ def test_all_34_staple_bucket_queries_resolve() -> None:
             )
 
 
+def _leaves(query: str) -> list:
+    r = query_intent.resolve_query(query)
+    assert r is not None
+    return r["leaf_ids"]
+
+
 def test_folding_whitespace_and_qualified_leaves() -> None:
     # Diacritics, uppercase and repeated whitespace fold to the same intent.
     assert query_intent.resolve_query("  ČOKOLINO  ") == query_intent.resolve_query(
         "cokolino"
     )
-    assert query_intent.resolve_query("RAJČICA")["leaf_ids"] == ["povrce.rajcica"]
-    assert query_intent.resolve_query("tikvice   \t")["leaf_ids"] == [
-        "povrce.krastavci"
-    ]
+    assert _leaves("RAJČICA") == ["povrce.rajcica"]
+    assert _leaves("tikvice   \t") == ["povrce.krastavci"]
 
     # Qualified milk and coffee retain their specific leaves.
-    assert query_intent.resolve_query("mlijeko bez laktoze")["leaf_ids"] == [
-        "mlijeko.bez_laktoze"
-    ]
-    assert query_intent.resolve_query("kava u zrnu")["leaf_ids"] == ["kava.zrno"]
-    assert query_intent.resolve_query("kava mljevena")["leaf_ids"] == ["kava.mljevena"]
-    assert query_intent.resolve_query("mlijeko 2,8%")["leaf_ids"] == ["mlijeko.trajno"]
+    assert _leaves("mlijeko bez laktoze") == ["mlijeko.bez_laktoze"]
+    assert _leaves("kava u zrnu") == ["kava.zrno"]
+    assert _leaves("kava mljevena") == ["kava.mljevena"]
+    assert _leaves("mlijeko 2,8%") == ["mlijeko.trajno"]
 
     # Unknown and blank queries return None.
     assert query_intent.resolve_query("") is None
