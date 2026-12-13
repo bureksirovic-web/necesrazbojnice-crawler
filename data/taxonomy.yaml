@@ -88,7 +88,7 @@ leaves:
   - {id: povrce.mrkva, name: Mrkva i korjenasto povrće, parent: voce_povrce, unit: kg, inc: [mrkva, cikla, celer, persin korijen, pastrnjak, rotkvica], exc: [sok, juha, kasa, pire, konzerva, salata, krem juha]}
   - {id: povrce.lisnato, name: Salata i lisnato povrće, parent: voce_povrce, unit: kg, inc: [zelena salata, matovilac, rikola, spinat svjezi, kupus, kelj, blitva, brokula, cvjetaca, iceberg, frisee, radič], exc: [kiseli kupus, smrznut, konzerva, salata od tune, majoneza]}
   - {id: povrce.gljive, name: Gljive (svježe), parent: voce_povrce, unit: kg, inc: [sampinjoni, gljive svjeze, bukovace, vrganji svjezi], exc: [konzerva, juha, umak, pasta, pizza, kocka, susene, mariniran, tjestenina, rizoto]}
-  - {id: povrce.ostalo, name: Ostalo svježe povrće, parent: voce_povrce, unit: kg, inc: [patlidzan, mahune, grasak svjezi, kukuruz klip, bundeva, djumbir, cili], exc: [konzerva, smrznut, juha, krem juha, umak, cips, kasa]}
+  - {id: povrce.ostalo, name: Ostalo svježe povrće, parent: voce_povrce, unit: kg, inc: [patlidzan, mahune, grasak svjezi, kukuruz klip, secerac, bundeva, djumbir, cili], exc: [konzerva, smrznut, juha, krem juha, umak, cips, kasa]}
   # --- Kruh
   - {id: kruh.kruh, name: Kruh, parent: kruh, unit: kg, inc: [kruh, polubijeli kruh, bijeli kruh, crni kruh, integralni kruh, kukuruzni kruh, raženi kruh, kruh tost, tost kruh, baguette, bagel], exc: [mrvice, prezle, krusne mrvice, sendvic gotov]}
   - {id: kruh.peciva, name: Peciva i lisnato, parent: kruh, unit: kom, inc: [pecivo, kifla, kroasan, croissant, burek, pita sa, strudla, lisnato tijesto, perec], exc: [smrznuto tijesto]}
@@ -110,7 +110,7 @@ leaves:
   - {id: tj.zitarice, name: Pahuljice, muesli i žitarice za doručak, parent: tjestenina_riza, unit: kg, inc: [pahuljice, zobene pahuljice, musli, muesli, corn flakes, cornflakes, zitarice za dorucak, granola, cokolino], exc: [pločica, ploci, keks, sapun]}
   - {id: tj.mahunarke, name: Mahunarke i kaše, parent: tjestenina_riza, unit: kg, inc: [grah, leca, slanutak, kus kus, kuskus, bulgur, kvinoja, palenta, kukuruzna krupica, heljda, proso], exc: [konzerva, juha, salata, cips]}
   # --- Konzerve i gotova jela
-  - {id: kon.povrce, name: Povrće u konzervi, parent: konzerve, unit: kg, inc: [grah konzerva, kukuruz konzerva, grasak konzerva, kiseli krastavci, kiseli kupus, ciklu salata, cikla salata, masline, ajvar, pelati, pasirana rajcica, koncentrat rajcice, rajcica pire, secerac], exc: []}
+  - {id: kon.povrce, name: Povrće u konzervi, parent: konzerve, unit: kg, inc: [grah konzerva, kukuruz konzerva, grasak konzerva, kiseli krastavci, kiseli kupus, ciklu salata, cikla salata, masline, ajvar, pelati, pasirana rajcica, koncentrat rajcice, rajcica pire, secerac konzerva], exc: []}
   - {id: kon.juhe, name: Juhe i temeljci, parent: konzerve, unit: kg, inc: [juha, krem juha, temeljac, kocka za juhu, juha iz vrecice, instant juha, goveđa juha, pileca juha], exc: []}
   - {id: kon.gotova, name: Gotova jela, parent: konzerve, unit: kg, inc: [gotovo jelo, gulas, grah s kobasicom, sarma, cufte, rizoto gotov, gotova pizza], exc: [hrana za]}
   # --- Začini, umaci

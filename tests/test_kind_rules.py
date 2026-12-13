@@ -147,6 +147,33 @@ def test_off_tag_parsing_and_conflicts():
     assert got["leaf"] is None
 
 
+def test_fresh_meat_and_corn_regressions():
+    """Luna PR #600 round 5.
+
+    (1) meso is no longer a blanket fresh parent: only the verified raw
+    meat/fish leaves are fresh; canned fish under meso is processed.
+    (2) Fresh sweet corn (šećerac) must not be classified as canned
+    vegetables; only the '... konzerva' wording lands in kon.povrce.
+    """
+    # Raw meat -> fresh.
+    got = classify_offer("Svinjski vrat", category="meso")
+    assert got["leaf"] == "meso.svinjetina"
+    assert got["fresh"] is True
+    # Canned fish under meso -> processed (FRESH_EXEMPT), needs corroboration.
+    got = classify_offer("Tuna konzerva", category="riba")
+    assert got["leaf"] == "riba.konzerva"
+    assert got["fresh"] is False
+    # Fresh sweet corn -> fresh povrće, never the canned leaf.
+    got = classify_offer("Šećerac svježi", category="povrce")
+    assert got["leaf"] == "povrce.ostalo"
+    assert got["fresh"] is True
+    assert got["leaf"] != "kon.povrce"
+    # Canned corn wording -> kon.povrce, processed.
+    got = classify_offer("Šećerac konzerva", category="")
+    assert got["leaf"] == "kon.povrce"
+    assert got["fresh"] is False
+
+
 def test_unknown_stays_unknown():
     got = classify_offer("Xyzzy Q9", category="")
     assert got["leaf"] is None

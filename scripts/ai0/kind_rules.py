@@ -77,8 +77,18 @@ GROCERY_CHAINS = tuple(
 )
 
 # Leaves whose parent marks the product fresh/unprocessed.
-FRESH_PARENTS = {"voce_povrce", "meso"}
-FRESH_LEAVES = {"mlijeko.svjeze"}
+FRESH_PARENTS = {"voce_povrce"}
+# Verified fresh (raw) meat/fish leaves. Any other meso leaf is processed
+# (Luna PR #600 round 5: processed meats must not inherit meso's freshness).
+FRESH_LEAVES = {
+    "mlijeko.svjeze",
+    "meso.piletina",
+    "meso.puretina",
+    "meso.svinjetina",
+    "meso.junetina",
+    "meso.mljeveno",
+    "riba.svjeza",
+}
 # Leaves under a fresh parent that are actually processed (canned fish).
 FRESH_EXEMPT = {"riba.konzerva"}
 
