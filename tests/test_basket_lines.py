@@ -1876,7 +1876,7 @@ def test_drenje_oil_line_carries_separate_nearby_object(
                 "SELECT cp.id FROM public.chain_products cp "
                 "JOIN public.products p ON p.id = cp.product_id "
                 "JOIN public.chains c ON c.id = cp.chain_id "
-                "WHERE p.ean = %s AND c.code = 'boso';" % OIL,
+                "WHERE p.ean = '%s' AND c.code = 'boso';" % OIL,
                 database=urlsplit(offers_db).path.lstrip("/"),
             )
         ),
