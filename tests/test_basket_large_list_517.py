@@ -42,6 +42,8 @@ class CheckedQuote(dict):
         "regular_price",
         "special_price",
         "unit_price",
+        # crawler#596: the evaluator reads the loyalty/coupon flag source.
+        "special_sale_type",
     }
 
     def __getitem__(self, key):
@@ -124,6 +126,11 @@ def test_repeated_quotes_share_one_evaluation_per_distinct_price(monkeypatch):
             "pack_quantity": 0.25,
             "pack_count": 4,
             "unit": "kg",
+            "store_id": 1,
+            "chain_product_id": 10,
+            "price": 2.5,
+            "conditional": False,
+            "wholesale_case": False,
         }
     ]
     assert [row["eff_price"] for row, _, _ in calls] == [D("2.50"), D("2.70")]
@@ -179,6 +186,11 @@ def test_pivac_quote_basis_and_interleaved_ties_keep_distinct_store_order(monkey
             "pack_quantity": 1.0,
             "pack_count": 10,
             "unit": "kom",
+            "store_id": 1,
+            "chain_product_id": 10,
+            "price": 0.18,
+            "conditional": False,
+            "wholesale_case": False,
         }
     ]
     assert sorted(row["store_id"] for row, _, _ in calls) == [1, 3, 4, 5, 6, 7, 8, 9]

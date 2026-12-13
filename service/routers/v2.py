@@ -79,7 +79,11 @@ from crawler.store.photo_store import (
     license_for,
 )
 from service import osm_municipality
-from service.basket_lines import BasketLinesRequest, basket_lines_response
+from service.basket_lines import (
+    BasketLinesRequest,
+    BasketLinesResponse,
+    basket_lines_response,
+)
 from service.basket_opt import StorePrices, optimize_basket
 from service.category_search import CategoryIntent, category_intent
 from service.chain_categories import get_chain_category
@@ -7808,6 +7812,8 @@ async def basket_compare_trip(
 @router.post(
     "/basket/lines",
     summary="Generic-line basket comparison — paste a shopping list (public)",
+    response_model=BasketLinesResponse,
+    response_model_exclude_unset=True,
 )
 async def basket_lines(payload: BasketLinesRequest) -> dict[str, Any]:
     """Generic-line basket comparison (issue bureksirovic-web/cjena-hr#278,
@@ -7848,6 +7854,8 @@ class BasketLinesAliasRequest(BaseModel):
 @router.post(
     "/basket-lines/",
     summary="Alias of /v2/basket/lines — town as a query parameter (public)",
+    response_model=BasketLinesResponse,
+    response_model_exclude_unset=True,
 )
 async def basket_lines_alias(
     payload: BasketLinesAliasRequest,
