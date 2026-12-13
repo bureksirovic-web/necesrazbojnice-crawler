@@ -1023,8 +1023,12 @@ def test_fetch_price_file_rejects_unvalidated_urls(monkeypatch):
 def test_iter_stores_yields_stores_with_provenance(monkeypatch):
     """The index is fetched once (robots-gated); each goods file is
     downloaded and parsed; every product carries the published file name,
-    URL and publication date (per-price provenance, #581). Coordinates
-    stay None (#93)."""
+    URL and publication date (per-price provenance, #581). Addresses and
+    coordinates come from enrichment/stores.csv (the #464 append, ids
+    10704–10711 — census / Nominatim values, see
+    evidence/salus-436/geocoding.md); the warehouse token 999 has no
+    census row, so it keeps the published file-name address and no
+    coordinates (#93 — never invented)."""
     crawler = SalusCrawler()
     crawler.REQUEST_DELAY = 0.0
     html = INDEX_HTML.read_text(encoding="utf-8")
@@ -1043,11 +1047,50 @@ def test_iter_stores_yields_stores_with_provenance(monkeypatch):
 
     # Nine stores: what the page publishes on 2026-12-11.
     assert len(stores) == 9
+    # The eight verified census branch records (enrichment/stores.csv
+    # 10704–10711); 001/002 have no OSM building, so their coords stay
+    # blank (the #464 exact-only convention, the lepes Tuhelj precedent).
+    expected = {
+        "001": ("Kolodvorska bb", "Turčin", "42204", None, None),
+        "002": ("Trg hrvatskih branitelja 1", "Beretinec", "42201", None, None),
+        "003": ("Miroslava Krleže 48", "Varaždin", "42000", 46.296918, 16.328197),
+        "004": ("Varaždinska 87", "Sračinec", "42209", 46.327845, 16.283556),
+        "005": (
+            "Hrvatskih branitelja 11",
+            "Varaždin",
+            "42000",
+            46.2983249,
+            16.3283449,
+        ),
+        "006": ("Mate Vlašića 26/47", "Poreč", "52440", 45.230280, 13.612349),
+        "007": ("Varaždinska 118", "Gornji Kućan", "42000", 46.2800256, 16.3754915),
+        "100": (
+            "Ulica grada Lipika 10",
+            "Gornji Kneginec",
+            "42204",
+            46.264146,
+            16.379185,
+        ),
+    }
     for s in stores:
         assert s.chain == "salus"
         assert s.store_type == "pharmacy"
-        assert s.lat is None
-        assert s.lon is None
+        if s.store_id in expected:
+            street, city, zipcode, lat, lon = expected[s.store_id]
+            assert s.street_address == street
+            assert s.city == city
+            assert s.zipcode == zipcode
+            assert s.lat == pytest.approx(lat)
+            assert s.lon == pytest.approx(lon)
+        else:
+            # 999 (central warehouse): no census row; the published
+            # file-name slug stays, coordinates never invented (#93).
+            assert s.store_id == "999"
+            assert s.street_address == "KOLODVORSKA 1"
+            assert s.city == "TURCIN"
+            assert s.zipcode == "42204"
+            assert s.lat is None
+            assert s.lon is None
         # The fixture carries one complete row per file.
         assert len(s.items) == 1
         for item in s.items:
