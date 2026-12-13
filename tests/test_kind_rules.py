@@ -58,6 +58,8 @@ def test_dedupe_by_product_conflict_to_unknown():
     assert by_pid[2]["leaf"] is None
     assert by_pid[2]["kind"] is None
     assert by_pid[2]["source"] == "conflict-unknown"
+    assert by_pid[2]["review_status"] == "unknown"
+    assert by_pid[2]["confidence"] == 0
 
 
 def test_owner_cases_and_off_conflicts():

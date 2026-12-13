@@ -339,6 +339,12 @@ def dedupe_by_product(rows: list[dict]) -> list[dict]:
             row["fresh"] = None
             row["kind"] = None
             row["source"] = "conflict-unknown"
+            # Luna PR #600 round 4: a collapsed conflict must not keep the
+            # first row's published status or confidence.
+            row["review_status"] = "unknown"
+            row["confidence"] = 0
+            row["review_status"] = "unknown"
+            row["confidence"] = 0
         out.append(row)
     return out
 
