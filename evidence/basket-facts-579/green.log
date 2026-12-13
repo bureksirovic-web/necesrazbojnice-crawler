@@ -14,3 +14,12 @@ oracle exit=0
 
 == full suite ==
 4426 passed, 475 skipped, 7 warnings in 383.61s (0:06:23)
+== review fixes S1+S2 ==
+ty check:
+All checks passed!
+facts tests:
+8 passed, 1 warning in 0.70s
+oracle:
+oracle PASS
+full suite:
+4427 passed, 475 skipped, 7 warnings in 405.73s (0:06:45)

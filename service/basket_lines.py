@@ -1075,6 +1075,8 @@ def _facts_expected_base(
     # Explicit size: the requested dimension; incompatible offers are
     # excluded per store below (an explicit litre line cannot buy kg
     # cucumbers).
+    if line.family is None:
+        return None
     base = line.amount * line.multiplier
     return line.family, base
 
@@ -1207,10 +1209,16 @@ def _evaluate_line_candidates(
                 *((type(value), str(value)) for value in quote),
             )
         if key not in groups:
-            groups[key] = (
-                _evaluate_candidate(row, cp_by_id, product_by_id, family, chain),
-                [],
-            )
+            candidate = _evaluate_candidate(row, cp_by_id, product_by_id, family, chain)
+            if candidate is not None and facts_ctx is not None:
+                # Ruling 2: a packaged staple answers with the store's
+                # modal pack via pack_for; a listing whose weight is
+                # unknown (no pack_for row) is shown but cannot win.
+                candidate.facts_no_pack = (
+                    candidate.product_id in facts_ctx.facts_by_pid
+                    and candidate.cp_id not in facts_ctx.packs_by_cp
+                )
+            groups[key] = (candidate, [])
         candidate, occurrences = groups[key]
         if candidate is not None:
             occurrences.append((ordinal, store_id))
@@ -1311,6 +1319,8 @@ def _evaluate_line_candidates(
     if winners_allowed:
         winners: dict[int, tuple[tuple[int | Decimal, ...], int, _Candidate]] = {}
         for cand, occurrences, count in priced:
+            if facts_ctx is not None and cand.facts_no_pack:
+                continue
             for ordinal, store_id in occurrences:
                 # crawler#595: rank each occurrence with its OWN store's modal
                 # sizes. The old code read a stale store_id left over from the

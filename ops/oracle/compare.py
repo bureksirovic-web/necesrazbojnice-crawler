@@ -40,12 +40,15 @@ TOWNS = {
     "drenje": {"id": 3, "slug": "drenje", "name": "Drenje", "lat": 45.62, "lon": 18.63},
 }
 
+_TOWN_IDS: dict[str, int] = {"dakovo": 1, "zagreb": 2, "drenje": 3}
+
 
 # Per-town fixture: two stores. Store 1 stocks the krastavac-lemma
 # cucumber (cheaper); store 2 stocks the tikvica-lemma cucumber and the
 # milk. The milk listing is a 1-l pack offered per litre.
 def _fixture(town_key: str) -> dict:
     t = TOWNS[town_key]
+    tid = _TOWN_IDS[town_key]
     # Distinct effective prices per town keep the fixtures town-specific.
     prices = {
         "dakovo": {
@@ -69,13 +72,13 @@ def _fixture(town_key: str) -> dict:
         "town_row": t,
         "stores": [
             {
-                "store_id": t["id"] * 10 + 1,
+                "store_id": tid * 10 + 1,
                 "chain_code": "lidl",
                 "store_code": "S1",
                 "city": t["name"],
             },
             {
-                "store_id": t["id"] * 10 + 2,
+                "store_id": tid * 10 + 2,
                 "chain_code": "spar",
                 "store_code": "S2",
                 "city": t["name"],
@@ -118,17 +121,17 @@ def _fixture(town_key: str) -> dict:
         "prices": {
             100: [
                 {
-                    "store_id": t["id"] * 10 + 1,
+                    "store_id": tid * 10 + 1,
                     "eff_price": Decimal(prices["cucumber_plain"]),
                 }
             ],
             200: [
                 {
-                    "store_id": t["id"] * 10 + 2,
+                    "store_id": tid * 10 + 2,
                     "eff_price": Decimal(prices["cucumber_tikvica"]),
                 }
             ],
-            300: [{"store_id": t["id"] * 10 + 2, "eff_price": Decimal(prices["milk"])}],
+            300: [{"store_id": tid * 10 + 2, "eff_price": Decimal(prices["milk"])}],
         },
         "matches": {
             "tikvice": [(10, 0.9), (20, 0.8)],
@@ -242,15 +245,15 @@ def _client_for(fixture: dict):
     async def fake_lemma_lookup(db):
         return dict(query_lemmas)
 
-    v2mod._v2db = lambda: FakeV2Db()
-    v2mod._search_matched_product_ids = fake_matched
-    v2mod._latest_prices = fake_latest
-    bl.facts_for = fake_facts
-    bl.pack_for = fake_packs
+    setattr(v2mod, "_v2db", lambda: FakeV2Db())
+    setattr(v2mod, "_search_matched_product_ids", fake_matched)
+    setattr(v2mod, "_latest_prices", fake_latest)
+    setattr(bl, "facts_for", fake_facts)
+    setattr(bl, "pack_for", fake_packs)
     import service.lemma_lookup as lemma_lookup
 
-    lemma_lookup.ensure_loaded = fake_lemma_lookup
-    v2mod._limiter = SlidingWindowRateLimiter(settings.v2_rate_limit_per_min)
+    setattr(lemma_lookup, "ensure_loaded", fake_lemma_lookup)
+    setattr(v2mod, "_limiter", SlidingWindowRateLimiter(settings.v2_rate_limit_per_min))
 
     app = FastAPI()
     app.include_router(v2mod.router, prefix="/v2")

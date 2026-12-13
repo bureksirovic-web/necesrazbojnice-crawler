@@ -49,3 +49,8 @@ Branch: lane/basket-facts-579 (base gh/main c084aea1).
 
 ## Blockers
 - None. Staging oracle run (`--base-url`) awaits cjena_stage_grocery.
+
+## Luna review fixes (PR #613, head 6d964d6)
+- **S1 (CI `ty check` fail):** fixed all 12 diagnostics — `ops/oracle/compare.py` (typed town-id lookup for the `store_id` arithmetic; `setattr` patches for `_v2db`/`_search_matched_product_ids`/`_latest_prices`/`facts_for`/`pack_for`/`ensure_loaded`), `_facts_expected_base` guards `line.family is None` before the tuple return. `uv run ty check` → **All checks passed!**
+- **S2 (`packs_by_cp` fetched but unconsumed):** wired into the facts path — `_evaluate_line_candidates` marks `facts_no_pack` on a candidate whose product has published facts but no `pack_for` row (candidate still built → shown in suggestions), and the winners loop skips `facts_no_pack` candidates so they cannot win the sized comparison. New test `test_pack_for_none_candidate_shown_but_cannot_win` (packs suite 7 → **8 passed**): store 1's cheaper no-pack offer loses to its known-pack offer; unknown-weight listing appears in `ambiguous` suggestions.
+- Re-proved after fixes: facts tests 8 passed; full suite **4427 passed, 475 skipped**; oracle PASS; ruff check+format clean; ty clean.

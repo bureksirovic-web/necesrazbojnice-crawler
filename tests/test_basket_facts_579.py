@@ -532,3 +532,88 @@ def test_unit_rule_explicit_incompatible_size_excludes_line(monkeypatch):
         assert store["lines"][0]["missing"] is True
         assert store["lines"][0]["price"] is None
     assert body["ranking"] == []
+
+
+def test_pack_for_none_candidate_shown_but_cannot_win(monkeypatch):
+    """Ruling 2: a packaged staple answers with the store's modal pack via
+    pack_for. A listing whose weight is unknown (no pack_for row) is shown
+    (suggestions) but cannot win the sized comparison — even when it is the
+    cheapest offer of its store."""
+    monkeypatch.setenv("BASKET_FACTS", "1")
+    products = [
+        {"id": 10, "ean": "111", "name": None},  # store 1, NO pack_for row
+        {"id": 15, "ean": "333", "name": None},  # store 1, pack_for row
+        {"id": 20, "ean": "222", "name": None},  # store 2, pack_for row
+    ]
+    chain_products = [
+        {
+            "id": 100,
+            "product_id": 10,
+            "code": "c10",
+            "name": "STOLNO ULJE",
+            "category": "ULJE",
+            "unit": "l",
+            "quantity": "1",
+        },
+        {
+            "id": 150,
+            "product_id": 15,
+            "code": "c15",
+            "name": "STOLNO ULJE",
+            "category": "ULJE",
+            "unit": "l",
+            "quantity": "1",
+        },
+        {
+            "id": 200,
+            "product_id": 20,
+            "code": "c20",
+            "name": "STOLNO ULJE",
+            "category": "ULJE",
+            "unit": "l",
+            "quantity": "1",
+        },
+    ]
+    prices = {
+        100: [{"store_id": 1, "eff_price": Decimal("1.00")}],  # cheapest
+        150: [{"store_id": 1, "eff_price": Decimal("1.80")}],
+        200: [{"store_id": 2, "eff_price": Decimal("2.00")}],
+    }
+    _make_client(
+        monkeypatch,
+        town_row=_town(),
+        stores=_stores(),
+        products=products,
+        chain_products=chain_products,
+        prices=prices,
+        matches={"stolno ulje": [(10, 0.9), (15, 0.85), (20, 0.8)]},
+        lemmas_by_cp={100: ["ulje"], 150: ["ulje"], 200: ["ulje"]},
+        facts_by_pid={
+            10: _facts(10, "zac.umaci"),
+            15: _facts(15, "zac.umaci"),
+            20: _facts(20, "zac.umaci"),
+        },
+        packs_by_cid={150: _pack(150), 200: _pack(200)},  # 100 has NO pack
+        query_lemmas={"stolno ulje": ["ulje"]},
+    )
+    app = FastAPI()
+    app.include_router(v2mod.router, prefix="/v2")
+    client = TestClient(app)
+    r = client.post(
+        "/v2/basket/lines",
+        json={"town": "fakestown", "lines": [{"query": "stolno ulje", "amount": 1}]},
+    )
+    assert r.status_code == 200, r.text
+    body = r.json()
+    by_id = {s["store_id"]: s for s in body["stores"]}
+    # Store 1: the known-pack offer wins over the cheaper unknown-weight one.
+    chosen1 = by_id[1]["lines"][0]["chosen"]
+    assert chosen1["ean"] == "333"
+    assert chosen1["price"] == 1.8
+    # Store 2 wins its line with its known-pack offer.
+    assert by_id[2]["lines"][0]["chosen"]["ean"] == "222"
+    # The unknown-weight listing is shown (suggestion) but cannot win.
+    ambiguous = {a["line"]: a for a in body["ambiguous"]}
+    suggestion_eans = {s["ean"] for s in ambiguous[0]["suggestions"]}
+    assert "111" in suggestion_eans
+    assert all(s["ean"] != "111" for s in [chosen1])
