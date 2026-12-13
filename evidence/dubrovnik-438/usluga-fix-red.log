@@ -1,0 +1,23 @@
+F                                                                        [100%]
+=================================== FAILURES ===================================
+____ test_usluga_services_files_are_recognized_and_excluded_from_selection _____
+
+    def test_usluga_services_files_are_recognized_and_excluded_from_selection():
+        crawler = DubrovnikCrawler()
+        # Luna FIX on PR #495 (issue #438): the live index publishes USLUGA
+        # services files alongside the ROBA goods files (shape captured
+        # 2026-12-12, evidence/dubrovnik-438/live-index-snapshot.html), so
+        # the pattern must RECOGNIZE the services type token, and the goods
+        # filter must be explicit at selection — a store that publishes only
+        # services files on the wanted date is absent from the selection.
+        usluga_002 = URL_002.replace("ROBA", "USLUGA")
+        usluga_004 = URL_004.replace("ROBA", "USLUGA")
+        m = crawler.PRICE_FILE_PATTERN.match(usluga_002.rsplit("/", 1)[-1])
+>       assert m is not None, "the USLUGA type token must be recognized by the pattern"
+E       AssertionError: the USLUGA type token must be recognized by the pattern
+E       assert None is not None
+
+tests/test_dubrovnik.py:420: AssertionError
+=========================== short test summary info ============================
+FAILED tests/test_dubrovnik.py::test_usluga_services_files_are_recognized_and_excluded_from_selection
+1 failed in 1.12s

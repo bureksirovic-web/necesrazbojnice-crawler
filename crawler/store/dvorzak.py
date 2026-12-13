@@ -29,7 +29,12 @@ class DvorzakCrawler(BaseCrawler):
     directly, so no product pages are scraped. The chain has 5 pharmacies
     in the 2026-12-11 census (HZZO 2023 + OSM); they are reconciliation
     candidates, and the priced coverage is measured from the published
-    files, not from the census count.
+    files, not from the census count. The first full live run (2026-12-13,
+    date 2026-12-11) fetched 3 of the 5 branches — 003 Prečko (Slavenskog
+    6), 006 Selska cesta 153, 007 Gandhijeva 3 (Gajnice) — yielding 16,069
+    products / 37,140 prices (branch 003=11,601, 006=11,661, 007=13,878);
+    the other two census branches are unmatched reconciliation candidates
+    (issue #443), and EXPECTED["dvorzak"] records the measured counts.
 
     The file name carries the store metadata, e.g.
     "21981372220_003_SLAVENSKOG610000ZAGREBHRVATSKA_002_ROBA_0009_
