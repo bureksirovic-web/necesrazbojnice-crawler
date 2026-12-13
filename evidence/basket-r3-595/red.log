@@ -1,0 +1,48 @@
+F                                                                        [100%]
+=================================== FAILURES ===================================
+___________ test_brand_only_modal_winner_independent_of_quote_order ____________
+
+monkeypatch = <_pytest.monkeypatch.MonkeyPatch object at 0x7fc8078188a0>
+
+    def test_brand_only_modal_winner_independent_of_quote_order(monkeypatch):
+        listings = [
+            listing(1, 101, "Nutella 200 g", "kg", "0.200 kg"),
+            listing(2, 102, "Nutella 200 g", "kg", "0.200 kg"),
+            listing(3, 103, "Nutella 400 g", "kg", "0.400 kg"),
+            listing(4, 104, "Nutella 400 g", "kg", "0.400 kg"),
+        ]
+        quotes = [
+            quote(1, 1, D("2.49")),
+            quote(1, 2, D("2.49")),
+            quote(2, 1, D("2.99")),
+            quote(3, 1, D("1.99")),
+            quote(3, 2, D("1.99")),
+            quote(4, 2, D("2.89")),
+        ]
+        chains = {1: "lidl", 2: "lidl"}
+        expected = {1: (1, 249), 2: (3, 199)}
+    
+        for order_name, rows in (
+            ("original", list(quotes)),
+            ("reversed", list(reversed(quotes))),
+            ("shuffled", random.Random(595).sample(quotes, len(quotes))),
+        ):
+            lookup, _ = stub_line(monkeypatch, listings, rows, chains)
+            winners, _ = lookup("nutella", D(1), None, None)
+            got = {
+                store: (cand.cp_id, int(cand.eff_price * 100))
+                for store, cand in winners.items()
+            }
+>           assert got == expected, f"order={order_name}: {got}"
+E           AssertionError: order=original: {2: (4, 289), 1: (3, 199)}
+E           assert {2: (4, 289), 1: (3, 199)} == {1: (1, 249), 2: (3, 199)}
+E             
+E             Differing items:
+E             {1: (3, 199)} != {1: (1, 249)}
+E             {2: (4, 289)} != {2: (3, 199)}
+E             Use -v to get more diff
+
+tests/test_basket_order.py:49: AssertionError
+=========================== short test summary info ============================
+FAILED tests/test_basket_order.py::test_brand_only_modal_winner_independent_of_quote_order
+1 failed in 1.01s
