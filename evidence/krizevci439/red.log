@@ -1,0 +1,10 @@
+.
+1 passed in 0.26s
+
+Honest outcome: the guide's fixture test test_published_prices_and_missing_barcode
+PASSES against current main code (rebased onto gh/main 4803f557, adapter PR #487
+already merged). No red was observable: the adapter's parse_csv already produces
+exactly the guide's expected table (product_id C004640/C014044, barcode
+5703538933097/krizevci:C014044, price 5.20/0.48, unit_price 0.02/0.48, anchor
+same, quantity 250 ML, special_price/anchor_price_date None). The test pins the
+guide's acceptance table verbatim.
