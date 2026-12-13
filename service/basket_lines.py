@@ -697,6 +697,12 @@ class _Candidate:
     unit_price: Decimal
     family: QuantityFamily
     pack_base: Decimal  # pack size in the family's base unit (implied)
+    # GROCERY F2 (#581): the retail (per-pack) quantity and the N/1 case
+    # count from the canonical pack pass. pack_base stays the case total for
+    # unit_price/ranking/pack_count; retail_pack is what the response shows
+    # as "pack" (a "6/1 370 g" case reports its 370 g retail pack).
+    retail_pack: Decimal | None = None
+    case_count: int = 1
     # crawler#311 (A1-BUCKETS#4): the observation date and strict-discount
     # flag of the winning price row. Carried per store from the winning row
     # (not read inside _evaluate_candidate: the group key omits price_date
@@ -826,6 +832,17 @@ def _evaluate_candidate(
     family, pack_base, wholesale_case = pack
     if pack_base <= 0:
         return None
+    # GROCERY F2 (#581): carry the retail (per-pack) quantity and the N/1
+    # case count from the canonical pass for the response "pack" display.
+    canonical = _pack(
+        name,
+        cp.get("quantity"),
+        cp.get("unit"),
+        chain_code,
+        chain_code == "pivac" and is_missing_or_fallback_unit_price(row),
+    )
+    retail_pack = canonical.inner_quantity if canonical.inner_quantity else None
+    case_count = canonical.pack_count if canonical.pack_count else 1
     if family is QuantityFamily.PIECE and pack_base > 1:
         quantity = _parse_quantity(cp.get("quantity") or "")
         if quantity and Decimal(0) < quantity[0] < Decimal(1):
@@ -845,6 +862,9 @@ def _evaluate_candidate(
         unit_price=unit_price,
         family=family,
         pack_base=pack_base,
+        # GROCERY F2 (#581): canonical retail pack + case count.
+        retail_pack=retail_pack,
+        case_count=case_count,
         # crawler#596: offer flags of this observation. ``conditional`` is
         # refreshed from the winning row per store in the winners loop.
         conditional=_is_conditional_sale(row.get("special_sale_type")),
@@ -1146,8 +1166,8 @@ async def _query_line_candidates(
             suggestions[cand.ean] = {
                 "ean": cand.ean,
                 "name": cand.name,
-                "pack": _fmt_pack(cand.pack_base, cand.family),
-                "pack_quantity": float(cand.pack_base),
+                "pack": _fmt_pack(cand.retail_pack or cand.pack_base, cand.family),
+                "pack_quantity": float(cand.retail_pack or cand.pack_base),
                 "pack_count": count,
                 "unit": _FAMILY_LABEL[cand.family],
                 # crawler#596: the suggestion carries the same listing
@@ -1607,7 +1627,9 @@ async def basket_lines_response(
                             "chosen": {
                                 "ean": best.ean,
                                 "name": best.name,
-                                "pack": _fmt_pack(best.pack_base, best.family),
+                                "pack": _fmt_pack(
+                                    best.retail_pack or best.pack_base, best.family
+                                ),
                                 "price": float(best.eff_price),
                                 "unit_price": _fmt_unit_price(
                                     best.unit_price, best.family
