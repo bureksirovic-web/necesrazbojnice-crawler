@@ -10,8 +10,6 @@ grocery_chains:
   - dukat
   - eurospin
   - gavranovic
-  - ina
-  - inovine
   - jadranka_trgovina
   - kaufland
   - konzum
@@ -26,6 +24,7 @@ grocery_chains:
   - roto
   - spar
   - stanic
+  - stridon
   - studenac
   - tommy
   - trgocentar
