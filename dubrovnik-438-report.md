@@ -171,3 +171,41 @@ public price-list data (NN 132/2026), class public, ruling owner Tomi 11.12
 - Store geocoding + staging load: #464 (enrichment/stores.csv append;
   coordinates never invented per #93).
 - No other blockers.
+
+## Review-nit disposition (lane dubrovnik-438, 2026-12-13, head after merge f737248c)
+
+Sources: PR #495 comments (APPROVE-WITH-NITS at 01a2e668, Luna FIX verdict),
+issue #497 / PR #542 (merged on gh/main), merge of gh/main 4333d901 into the
+lane (f737248c).
+
+1. **Luna FIX (PR #495, finding 1)** — `PRICE_FILE_PATTERN` matched only
+   `ROBA`, ignoring the live index's `USLUGA` services files. ATTRIBUTABLE to
+   this adapter; FIXED here tests-first:
+   - Red: `tests/test_dubrovnik.py::test_usluga_services_files_are_recognized_and_excluded_from_selection`
+     failed on the pre-fix pattern (`assert None is not None`,
+     `evidence/dubrovnik-438/usluga-fix-red.log`).
+   - Fix: pattern now matches the type explicitly
+     (`ROBA|USLUGE|USLUGA`, case-insensitive — the Lepes #480 convention) and
+     `_parse_price_file_name` applies the explicit goods filter
+     (`type != ROBA` → not a price list), so a services-only store/date is
+     absent from the selection by design.
+   - Green: 40 passed in `tests/test_dubrovnik.py`
+     (`evidence/dubrovnik-438/usluga-fix-green.log`); 42 on the issue's proving
+     command with `tests/test_pharmacy_barcodes_416.py`; full suite 4345 passed,
+     474 skipped; ruff check / ruff format --check / ty check clean.
+   - Mutation-verified: M20 (type alternatives dropped) and M21 (goods filter
+     removed) both killed, appended to `evidence/dubrovnik-438/mutation-matrix.txt`.
+   - Measured selection effect on the 2026-12-12 capture: none (USLUGA exists
+     for stores 002/007/009/010, each with a same-day ROBA file); EXPECTED
+     unchanged at (7, 11_903, 39_003).
+2. **APPROVE-WITH-NITS S3 #1 — mutation evidence kept only the final run of the
+   claimed three.** Already fixed on main by PR #542 (issue #497): the
+   reconstruction note is in `evidence/dubrovnik-438/mutation-matrix.txt`.
+   NOT re-done here; brought in by the gh/main merge (add/add conflict resolved
+   taking main's version).
+3. **APPROVE-WITH-NITS S3 #2 — pytest-full.log (3542) predates the merge.**
+   Already fixed on main by PR #542: `evidence/dubrovnik-438/full-suite-current-head.txt`
+   (4168 passed at that head). NOT re-done here; same merge.
+4. **APPROVE-WITH-NITS S3 #3 — synthetic-value wording too narrow.** Already
+   fixed on main by PR #542 (docstring broadened in `tests/test_dubrovnik.py`).
+   NOT re-done here; same merge.

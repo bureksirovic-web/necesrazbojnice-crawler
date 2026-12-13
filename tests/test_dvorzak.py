@@ -443,3 +443,11 @@ def test_registration_and_service_entries():
     # a documented lower bound until a full run measures the counts.
     assert "dvorzak" in EXPECTED
     assert len(EXPECTED["dvorzak"]) == 3
+
+
+def test_expected_counts_match_measured_live_run():
+    """The first full live run (2026-12-13, date 2026-12-11) measured 3 of
+    the 5 census branches publishing a ROBA list that day. EXPECTED must
+    pin those measured counts, not the census count and not a placeholder.
+    """
+    assert EXPECTED["dvorzak"] == (3, 16_069, 37_140)
