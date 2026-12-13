@@ -1108,15 +1108,20 @@ async def run(
             summary[record["status"]] = summary.get(record["status"], 0) + 1
         summary["processed"] = len(records)
         if facts_tsv is not None:
-            # Luna fix on PR #611: a resume rerun must export the cached
-            # facts together with the new records — otherwise a
-            # fully-cached rerun overwrites the TSV with a header only.
-            cached_records = [
-                cached[key]
-                for key in (facts_work_key(row) for row in residue)
-                if key in cached
-            ]
-            _write_facts_tsv(Path(facts_tsv), cached_records + records)
+            # Luna r3 fix on PR #611: a partial rerun must export ALL cached
+            # facts-mode records — cached products absent from the current
+            # queue are NOT dropped — overlaid by the current run's records,
+            # deduplicated by work_key with the CURRENT records taking
+            # precedence, so a fresh proposal is never exported after a stale
+            # cached fact.
+            merged: dict[str, dict[str, Any]] = {
+                str(rec["work_key"]): rec
+                for rec in cached.values()
+                if rec.get("mode") == "facts"
+            }
+            for rec in records:
+                merged[str(rec["work_key"])] = rec
+            _write_facts_tsv(Path(facts_tsv), list(merged.values()))
         return summary
 
     cached = _load_cache(cache)

@@ -539,4 +539,80 @@ def test_facts_tsv_rerun_includes_cached_records(
     assert partial["cached_skipped"] == 1
     with tsv.open(encoding="utf-8") as fh:
         data = list(csv.DictReader(fh, delimiter="\t"))
-    assert {row["product_id"] for row in data} == {"101", "104"}
+    # Luna r3 on PR #611: the export carries ALL cached facts records —
+    # 102/103 are cached but absent from the partial queue — overlaid by
+    # the current run's records.
+    assert {row["product_id"] for row in data} == {"101", "102", "103", "104"}
+
+
+def test_facts_tsv_partial_rerun_keeps_cached_outside_queue(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, open_gate: None
+) -> None:
+    """Luna r3 finding 1 on PR #611: a rerun whose queue holds ONLY new
+    rows used to drop every cached product absent from the queue."""
+    make_post(monkeypatch)
+    tsv = tmp_path / "kind_qwen.tsv"
+    cache = tmp_path / "cache"
+    first = asyncio.run(
+        enrich_batch.run(
+            residue_rows()[:2],
+            cache,
+            4,
+            mode="facts",
+            offer_counts={},
+            base_url="http://fake-engine",
+            facts_tsv=tsv,
+        )
+    )
+    assert first["proposed"] == 2
+    # Rerun with a queue of ONE brand-new row: nothing cached in it.
+    second = asyncio.run(
+        enrich_batch.run(
+            [facts_row(201)],
+            cache,
+            4,
+            mode="facts",
+            offer_counts={},
+            base_url="http://fake-engine",
+            facts_tsv=tsv,
+        )
+    )
+    assert second["processed"] == 1
+    assert second["cached_skipped"] == 0
+    with tsv.open(encoding="utf-8") as fh:
+        data = list(csv.DictReader(fh, delimiter="	"))
+    assert {row["product_id"] for row in data} == {"101", "102", "201"}
+
+
+def test_facts_tsv_duplicate_work_key_current_record_wins(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, open_gate: None
+) -> None:
+    """Luna r3 finding 2 on PR #611: cached records loaded before the new
+    ones could export a stale fact after a fresh proposal for the same
+    work_key. Dedup by work_key, current records take precedence."""
+    make_post(monkeypatch)
+    tsv = tmp_path / "kind_qwen.tsv"
+    cache = tmp_path / "cache"
+    # Two pid-less rows sharing EVERY facts_work_key component (same
+    # chain_product_id/chain/name) but a different ean: both quarantine,
+    # the second (current) record must be the one exported.
+    rows = [
+        dict(facts_row(101), product_id=None, chain_product_id=900, ean="AAA"),
+        dict(facts_row(101), product_id=None, chain_product_id=900, ean="BBB"),
+    ]
+    summary = asyncio.run(
+        enrich_batch.run(
+            rows,
+            cache,
+            4,
+            mode="facts",
+            offer_counts={},
+            base_url="http://fake-engine",
+            facts_tsv=tsv,
+        )
+    )
+    assert summary["quarantined"] == 2
+    with tsv.open(encoding="utf-8") as fh:
+        data = list(csv.DictReader(fh, delimiter="	"))
+    assert len(data) == 1
+    assert data[0]["ean"] == "BBB"
