@@ -70,7 +70,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 from fastapi.responses import FileResponse
 from pydantic import BaseModel, BeforeValidator, Field
 
-from common.barcodes import global_ean_key, normalize_barcode
+from common.barcodes import global_ean_key, is_degenerate_ean, normalize_barcode
 from common.pivac_pack import pivac_egg_tray_count
 from crawler.store.photo_store import (
     find_stored_photo,
@@ -5160,6 +5160,10 @@ async def product_detail(
     the operator has not applied the #178 migration yet. Facts are keyed by the
     exact valid EAN (GS1 check digit) only — never by name (owner ruling).
     """
+    # #299 (RC7-T4): degenerate sample codes 404 before any normalization
+    # or database access, with the existing detail format.
+    if is_degenerate_ean(ean):
+        raise HTTPException(status_code=404, detail=f"Product with EAN {ean} not found")
     effective_date = date or dt.date.today()
     key = normalize_barcode(ean) or ean
     product = await _v2db().fetchrow(

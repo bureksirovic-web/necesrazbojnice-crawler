@@ -288,6 +288,17 @@ def is_known_sample_ean(barcode: str | None) -> bool:
     return bool(stripped) and stripped in _KNOWN_SAMPLE_EANS_STRIPPED
 
 
+def is_degenerate_ean(barcode: str | None) -> bool:
+    """Whether ``barcode`` is a degenerate sample code (issue #299, RC7-T4).
+
+    Reuses the two #845 predicates: all-zero barcodes and known chain
+    sample-slot EANs (compared zero-stripped, so padded variants match).
+    Synthetic ``chain:code`` pseudo-EANs are real lookup keys and are never
+    degenerate. Checksum validation is out of scope (RC7-T8).
+    """
+    return is_all_zero_barcode(barcode) or is_known_sample_ean(barcode)
+
+
 def global_ean_key(ean: str | None) -> str | None:
     """Return a shared key only for a numeric, globally scoped barcode."""
     ean = (ean or "").strip()
