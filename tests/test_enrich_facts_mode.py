@@ -425,6 +425,65 @@ def test_facts_tsv_export_matches_leaf_columns(
         assert float(row["confidence"]) == 0.95
 
 
+def test_facts_rows_without_product_id_are_quarantined_not_collapsed(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, open_gate: None
+) -> None:
+    """Luna fix round 2 on PR #611: rows without a valid product_id must
+    be quarantined BEFORE dedup/ranking — they used to collapse into one
+    residue entry (None as dedup key) and rank as product 0."""
+    batches = make_post(monkeypatch)
+    rows = [
+        dict(facts_row(101), product_id=None),
+        dict(facts_row(102), product_id=None),
+        facts_row(103),
+    ]
+    summary = asyncio.run(
+        enrich_batch.run(
+            rows,
+            tmp_path / "cache",
+            4,
+            mode="facts",
+            offer_counts={},
+            base_url="http://fake-engine",
+        )
+    )
+    # The two pid-less rows stay distinct and are quarantined, not sent.
+    assert summary["quarantined"] == 2
+    assert summary["proposed"] == 1
+    records = read_cache(tmp_path / "cache")
+    assert len(records) == 3
+    keys = {rec["work_key"] for rec in records}
+    assert len(keys) == 3
+    no_pid = [rec for rec in records if rec["product_id"] is None]
+    assert len(no_pid) == 2
+    assert {rec["name"] for rec in no_pid} == {"Artikl 101", "Artikl 102"}
+    for rec in no_pid:
+        assert rec["status"] == "quarantined"
+        assert "product_id" in rec["reason"]
+    # Only the valid row went to the model.
+    assert [item["product_id"] for item in batches[0]] == [103]
+
+
+def test_facts_rows_without_product_id_never_reach_ranking(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, open_gate: None
+) -> None:
+    batches = make_post(monkeypatch)
+    rows = [dict(facts_row(101), product_id=None)]
+    summary = asyncio.run(
+        enrich_batch.run(
+            rows,
+            tmp_path / "cache",
+            4,
+            mode="facts",
+            offer_counts={101: 99},  # a stray count must not rank it
+            base_url="http://fake-engine",
+        )
+    )
+    assert summary["proposed"] == 0
+    assert summary["quarantined"] == 1
+    assert batches == []  # no model request for a pid-less row
+
+
 def test_facts_tsv_rerun_includes_cached_records(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, open_gate: None
 ) -> None:

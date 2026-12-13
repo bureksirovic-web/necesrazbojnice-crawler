@@ -543,16 +543,22 @@ def _is_facts_residue(row: dict[str, Any]) -> bool:
 
 def _facts_residue(queue: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """Residue rows in queue order, deduplicated to one per product_id
-    (first row wins, same collapse rule as kind_rules.dedupe_by_product)."""
+    (first row wins, same collapse rule as kind_rules.dedupe_by_product).
+
+    Luna fix round 2 on PR #611: rows WITHOUT a valid product_id are never
+    deduped against each other (None-as-key collapsed them into one entry);
+    they pass through and are quarantined in :func:`run` before ranking.
+    """
     seen: set[Any] = set()
     out: list[dict[str, Any]] = []
     for row in queue:
         if not _is_facts_residue(row):
             continue
         pid = row.get("product_id")
-        if pid in seen:
-            continue
-        seen.add(pid)
+        if isinstance(pid, int) and not isinstance(pid, bool):
+            if pid in seen:
+                continue
+            seen.add(pid)
         out.append(row)
     return out
 
@@ -1046,6 +1052,30 @@ async def run(
         cached = _load_cache(cache)
         todo = [row for row in residue if facts_work_key(row) not in cached]
         summary["cached_skipped"] = len(residue) - len(todo)
+
+        def _valid_pid(row: dict[str, Any]) -> bool:
+            pid = row.get("product_id")
+            return isinstance(pid, int) and not isinstance(pid, bool)
+
+        # Luna fix round 2 on PR #611: rows without a VALID product_id are
+        # quarantined BEFORE dedup/ranking — None-as-dedup-key collapsed
+        # them into one residue entry and ranked them as product 0.
+        pid_quarantined = [
+            _facts_record(
+                row,
+                facts_work_key(row),
+                batch_id,
+                "quarantined",
+                None,
+                "row has no valid product_id — cannot fill facts",
+                1,
+            )
+            for row in todo
+            if not _valid_pid(row)
+        ]
+        for record in pid_quarantined:
+            _append_record(cache, record)
+        todo = [row for row in todo if _valid_pid(row)]
         if offer_counts is None:
             offer_counts = await _facts_offer_counts(
                 [row.get("product_id") for row in todo]
@@ -1073,7 +1103,7 @@ async def run(
             for i in range(0, len(todo), FACTS_BATCH_SIZE)
         ]
         groups = await asyncio.gather(*(facts_worker(batch) for batch in batches))
-        records = [record for group in groups for record in group]
+        records = pid_quarantined + [record for group in groups for record in group]
         for record in records:
             summary[record["status"]] = summary.get(record["status"], 0) + 1
         summary["processed"] = len(records)
