@@ -15,10 +15,38 @@ def test_dedupe_by_product_conflict_to_unknown():
     one row per chain product. Dedupe keeps one row per product_id; a group
     with conflicting (leaf, fresh, kind) collapses to unknown."""
     rows = [
-        {"product_id": 1, "chain_product_id": 10, "leaf": "mlijeko", "fresh": None, "kind": "hrana", "source": "rules"},
-        {"product_id": 1, "chain_product_id": 11, "leaf": "mlijeko", "fresh": None, "kind": "hrana", "source": "rules"},
-        {"product_id": 2, "chain_product_id": 20, "leaf": "kava", "fresh": None, "kind": "hrana", "source": "rules"},
-        {"product_id": 2, "chain_product_id": 21, "leaf": "caj", "fresh": None, "kind": "hrana", "source": "off"},
+        {
+            "product_id": 1,
+            "chain_product_id": 10,
+            "leaf": "mlijeko",
+            "fresh": None,
+            "kind": "hrana",
+            "source": "rules",
+        },
+        {
+            "product_id": 1,
+            "chain_product_id": 11,
+            "leaf": "mlijeko",
+            "fresh": None,
+            "kind": "hrana",
+            "source": "rules",
+        },
+        {
+            "product_id": 2,
+            "chain_product_id": 20,
+            "leaf": "kava",
+            "fresh": None,
+            "kind": "hrana",
+            "source": "rules",
+        },
+        {
+            "product_id": 2,
+            "chain_product_id": 21,
+            "leaf": "caj",
+            "fresh": None,
+            "kind": "hrana",
+            "source": "off",
+        },
     ]
     out = dedupe_by_product(rows)
     assert len(out) == 2
