@@ -437,14 +437,19 @@ async def root():
 
 @app.get("/health", tags=["Service status"])
 async def health_check():
-    """Health check endpoint.
+    """Health check endpoint."""
+    return {"status": "healthy"}
 
-    hr#1782 (SCAN S1): also reports the build SHA and the newest accepted
-    data date so the web /api/version route can surface both without a
-    second probe. ``sha`` is the CJENA_BUILD_SHA env when set, else the
-    fork's short HEAD at first use (cached). ``data_date`` is the scalar
-    maximum of the importer-maintained chain_latest_price summary; null
-    when the probe fails (health must stay a 200).
+
+@app.get("/health/info", tags=["Service status"])
+async def health_info():
+    """hr#1782 (SCAN S1): build SHA + newest accepted data date.
+
+    Separate from /health so the existing /health contract (exactly
+    {"status": "healthy"}) is untouched. ``sha`` is the CJENA_BUILD_SHA
+    env when set, else the fork's short HEAD at first use (cached).
+    ``data_date`` is the scalar maximum of the importer-maintained
+    chain_latest_price summary; null when the probe fails.
     """
     sha = os.environ.get("CJENA_BUILD_SHA")
     if not sha:
@@ -460,7 +465,7 @@ async def health_check():
             data_date = row.isoformat()
     except Exception as exc:
         logging.warning("Health data-date probe failed: %s", exc)
-    return {"status": "healthy", "sha": sha, "data_date": data_date}
+    return {"sha": sha, "data_date": data_date}
 
 
 @app.get("/health/ready", tags=["Service status"])

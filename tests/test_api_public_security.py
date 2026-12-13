@@ -68,13 +68,10 @@ main.v2_db = AsyncMock()
 main.v2_db.fetchval.return_value = False
 with TestClient(main.app) as client:
     assert client.get('/health').status_code == 200
-main.v2_db.fetchval.assert_awaited()
-calls = [c.args for c in main.v2_db.fetchval.await_args_list]
-# startup category-index probe
-assert any(len(c) == 2 and 'pg_catalog.pg_index' in c[0]
-           and c[1] == 'public.idx_chain_products_category_trgm' for c in calls), calls
-# hr#1782: /health data-date probe (max latest_price from chain_latest_price)
-assert any(len(c) == 1 and 'max(latest_price)' in c[0] for c in calls), calls
+main.v2_db.fetchval.assert_awaited_once()
+sql, name = main.v2_db.fetchval.await_args.args
+assert 'pg_catalog.pg_index' in sql
+assert name == 'public.idx_chain_products_category_trgm'
 """
     process = subprocess.run(
         [sys.executable, "-c", script],
