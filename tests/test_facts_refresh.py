@@ -893,6 +893,15 @@ class TestFactsRefresh(unittest.TestCase):
         self.assertNotIn(105, {r["product_id"] for r in db.active_facts()})
         self.assertIn(101, {r["product_id"] for r in db.active_facts()})
 
+    def test_listings_query_selects_unit_and_quantity(self):
+        # Luna #619 round 24: the listings SELECT must carry cp.unit and
+        # cp.quantity — compute_offer_pack reads them for pack sizing.
+        from pathlib import Path
+
+        src = Path("scripts/facts/refresh.py").read_text(encoding="utf-8")
+        assert "cp.unit" in src, "listings SELECT omits cp.unit"
+        assert "cp.quantity" in src, "listings SELECT omits cp.quantity"
+
 
 if __name__ == "__main__":
     unittest.main()
