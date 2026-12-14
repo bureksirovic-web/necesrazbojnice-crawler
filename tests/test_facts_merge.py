@@ -310,7 +310,8 @@ class TestMergePure(unittest.TestCase):
         merged = merge_facts(rebuilt, by_id=_BY_ID)
         self.assertEqual(len(merged), 1)
         self.assertNotEqual(merged[0]["leaf_id"], "meso.piletina")
-        self.assertEqual(merged[0]["source"], "rule")
+        # silent+leaf group conflicts -> unknown with the quarantine source.
+        self.assertEqual(merged[0]["source"], "review")
 
     def test_qwen_overlay_coverage_counts_every_silent_product(self):
         # Coverage is measured over ALL fully-silent products, not just the
@@ -383,7 +384,10 @@ class TestMergePure(unittest.TestCase):
         merged = merge_facts(conflicting, by_id=_BY_ID)
         by_pid = {r["product_id"]: r for r in merged}
         self.assertEqual(by_pid[20]["review_status"], "unknown")
-        self.assertEqual(by_pid[20]["source"], "rule")
+        # Luna PR #605 round 19: the quarantined conflict carries the
+        # quarantine decision as its source (``review``), never a rule
+        # decision; the conflict count is reported separately.
+        self.assertEqual(by_pid[20]["source"], "review")
         self.assertEqual(_conflict_products(conflicting), 1)
 
     def test_overlay_malformed_confidence_never_crashes_load(self):

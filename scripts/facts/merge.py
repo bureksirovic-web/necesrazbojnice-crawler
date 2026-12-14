@@ -118,10 +118,13 @@ def merge_facts(
         first = dict(rows[0])
         if len(keys) > 1 or len(aux) > 1:
             # conflict across the group -> unknown, never a picked winner.
+            # The source records the quarantine decision (``review`` — the
+            # schema's CHECK set), so a quarantined conflict never looks like
+            # a rule decision (Luna PR #605 round 19).
             conflict = True
             leaf_id = None
             review_status = "unknown"
-            source = "rule"
+            source = "review"
             confidence = 0.0
         else:
             conflict = False
