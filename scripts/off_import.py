@@ -78,6 +78,7 @@ CREATE TABLE IF NOT EXISTS product_info (
     image_url     TEXT,
     image_license TEXT,
     sources       JSONB,
+    categories_tags TEXT,
     updated_at    TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 """
@@ -96,6 +97,7 @@ COPY_COLUMNS = [
     "image_url",
     "image_license",
     "sources",
+    "categories_tags",
 ]
 
 # OFF image license (world.openfoodfacts.org/data: product images are
@@ -237,6 +239,7 @@ def extract_facts(
         image_url,
         IMAGE_LICENSE if image_url else None,
         json.dumps(sources, ensure_ascii=False),
+        (get("categories_tags") or "").strip() or None,
     )
 
 
@@ -349,6 +352,13 @@ def main(argv: list[str] | None = None) -> int:
     if not args.dry_run:
         try:
             psql_run(args.dsn, PRODUCT_INFO_DDL)
+            # categories_tags is a newer column; CREATE TABLE IF NOT EXISTS
+            # leaves an existing table without it, so add it idempotently
+            # before the COPY (crawler#582).
+            psql_run(
+                args.dsn,
+                "ALTER TABLE product_info ADD COLUMN IF NOT EXISTS categories_tags TEXT",
+            )
         except RuntimeError as e:
             sys.stderr.write(f"DDL failed: {e}\n")
             return 3

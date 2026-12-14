@@ -45,9 +45,13 @@ branch code, kind=products, sha256 checksum) before the fetch. No other
 path under /api/ is fetched.
 
 Store identity is the branch_code the index publishes (stable across
-dated downloads; the dated file name is excluded from it). Addresses come
-from the published file-name slug; coordinates are never invented
-(issue #93) — geocoding and the staging load are deferred to issue #464.
+dated downloads; the dated file name is excluded from it). Addresses and
+coordinates come from enrichment/stores.csv via get_mapped_store (the
+#464 append, ids 10704–10711: census addresses, census/Nominatim
+coordinates — evidence/salus-436/geocoding.md); the census is the
+authority on the address, and the published file-name slug stays only
+where the map carries no row (the warehouse token 999). Coordinates are
+never invented (issue #93).
 
 Data clearance: public price-list data published under NN 132/2026,
 class public (ruling owner Tomi, 2026-12-11).
@@ -522,9 +526,11 @@ class SalusCrawler(BaseCrawler):
 
         The address comes from the published file name's slug; when the
         file name carries no address slug, the store keeps the name and
-        branch code so its prices are not lost. Coordinates stay None
-        (issue #93): the price files carry none, and a coordinate is
-        never invented — geocoding is deferred to issue #464.
+        branch code so its prices are not lost. This is the index-level
+        view: iter_stores overlays the verified census address and
+        coordinates from enrichment/stores.csv (get_mapped_store, the
+        #464 append). Coordinates stay None here (issue #93): the price
+        files carry none, and a coordinate is never invented.
 
         Returns:
             Store without products.
@@ -685,8 +691,12 @@ class SalusCrawler(BaseCrawler):
 
         Store ids are the branch codes the index publishes ("001" ...
         "999"), the stable identity across dated downloads. Addresses
-        come from the published file-name slugs; coordinates stay None
-        until issue #464 — never fabricated (issue #93).
+        and coordinates come from enrichment/stores.csv via
+        get_mapped_store (the #464 append, ids 10704–10711 — census
+        addresses, census/Nominatim coordinates; see
+        evidence/salus-436/geocoding.md). Where the map carries no row
+        (the warehouse token 999), the published file-name slug stays
+        and the coordinates stay None — never fabricated (issue #93).
 
         Args:
             date: The date for which to fetch the price lists.
@@ -716,6 +726,19 @@ class SalusCrawler(BaseCrawler):
             ) from e
 
         for url, store, source_file in entries:
+            # The census row is the authority on the address and the
+            # only source of coordinates (#464 append, ids 10704–10711).
+            # A token without a census row (the warehouse 999) keeps the
+            # published file-name slug and no coordinates (#93).
+            mapped = self.get_mapped_store(store.store_id, store.name)
+            if mapped.street_address:
+                store.street_address = mapped.street_address
+                store.city = mapped.city
+                store.zipcode = mapped.zipcode
+            if mapped.lat is not None:
+                store.lat = mapped.lat
+            if mapped.lon is not None:
+                store.lon = mapped.lon
             try:
                 text = self.fetch_price_file(url)
             except CrawlerBlocked:

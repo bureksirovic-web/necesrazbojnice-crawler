@@ -38,6 +38,13 @@ Behaviour (ticket + amendments)
 - Second prompt mode (``mode="branch"``): proposes clean branch names from
   the store queue (rows with chain/store/address/city); invalid slugs are
   quarantined.
+- Third prompt mode (``mode="facts"``, cjena-crawler#583): slim grocery
+  residue fill — leaf_id + confidence only, 20 names per request, residue
+  ordered by distinct available open offers in the gate towns
+  (djakovo/zagreb/drenje-2), kind/fresh derived locally via kind_rules,
+  TSV export matching leaf.tsv (facts-20261213/kind_qwen.tsv). Same
+  off-peak gate, same in-flight cap, same cache-resume semantics (facts
+  cache keys are isolated from product/branch keys).
 
 Queue-row schema (crawler#329, branch ai0-extract-329r2 / PR #357 — NOT
 merged into main yet; this module codes against the documented schema and
@@ -56,6 +63,7 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import csv
 import hashlib
 import json
 import math
@@ -67,6 +75,9 @@ from pathlib import Path
 from typing import Any
 
 import httpx
+
+from scripts.ai0 import kind_rules
+from scripts.ai0.validate import _check_confidence
 
 # Batch version stamps (amendment [B24]): a change in any one of them — or
 # of any other work_key part — invalidates cached proposals. They mirror
@@ -151,6 +162,49 @@ _BRANCH_SYSTEM_PROMPT = (
     "the queue rows."
 )
 
+# ---------------------------------------------------------------------------
+# Facts mode (cjena-crawler#583, epic cr#577 scope v2): slim leaf_id +
+# confidence fill for the grocery residue; 20 names per request.
+# ---------------------------------------------------------------------------
+
+FACTS_BATCH_SIZE = 20
+FACTS_SOURCE = "qwen"
+
+# Gate towns for the offer ranking (owner ruling, IMPLEMENTATION decision):
+# djakovo, zagreb, verified shopless drenje-2 (present in the frozen
+# snapshot's cjena.towns; a replacement town would be listed here).
+FACTS_TOWNS: tuple[str, ...] = ("djakovo", "zagreb", "drenje-2")
+
+# Sources excluded from the facts residue: everything the classifier or a
+# human already touched. The residue is the "everything silent" rows
+# (contract product-facts.md rule 3: Qwen only where all are silent).
+_FACTS_EXCLUDED_SOURCES = frozenset(
+    {"conflict-unknown", "review", "rule", "off", "retailer", "qwen"}
+)
+
+_FACTS_SCHEMA: dict[str, Any] = {
+    "type": "array",
+    "items": {
+        "type": "object",
+        "additionalProperties": False,
+        "required": ["leaf_id", "confidence"],
+        "properties": {
+            "leaf_id": {"type": "string"},
+            "confidence": {"type": "number"},
+        },
+    },
+}
+
+_FACTS_SYSTEM_PROMPT = (
+    "You are the grocery facts filler for a Croatian grocery price crawler. "
+    "For each named product you output ONE JSON object with exactly two "
+    "fields: leaf_id (a taxonomy_v1 leaf id such as 'voce.banane'; use "
+    "'unknown' when no leaf truly fits) and confidence (your honest 0-1 "
+    "estimate). Output a JSON array with exactly one object per input "
+    "product, in the same order as the input names. Do not invent prices, "
+    "EANs, brands or leaf ids that are not real taxonomy leaves."
+)
+
 
 # ---------------------------------------------------------------------------
 # Off-peak gate: engine-load exit 0 AND local clock inside 00:30-05:30
@@ -232,6 +286,30 @@ def branch_work_key(row: dict[str, Any]) -> str:
         row.get("store"),
         row.get("address"),
         row.get("city"),
+        row.get("prompt_version", PROMPT_VERSION),
+        row.get("validator_version", VALIDATOR_VERSION),
+        row.get("model_id", MODEL_ID),
+    ]
+    canonical = json.dumps(
+        parts, ensure_ascii=False, separators=(",", ":"), default=_json_default
+    )
+    return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+
+
+def facts_work_key(row: dict[str, Any]) -> str:
+    """Cache key for facts-mode rows (cjena-crawler#583).
+
+    Isolated from the product/branch keys by the leading ``"facts"`` tag
+    and by keying on product identity (product_id / chain_product_id —
+    non-EAN rows travel by product_id, never EAN, per the product-facts
+    contract rule 2). A change in any part invalidates the cached fact.
+    """
+    parts: list[Any] = [
+        "facts",
+        row.get("product_id"),
+        row.get("chain_product_id"),
+        row.get("chain"),
+        row.get("name"),
         row.get("prompt_version", PROMPT_VERSION),
         row.get("validator_version", VALIDATOR_VERSION),
         row.get("model_id", MODEL_ID),
@@ -435,6 +513,298 @@ def _validate_branch(proposal: Any) -> str | None:
 
 
 # ---------------------------------------------------------------------------
+# Facts mode: residue selection, town ranking, validation, TSV export
+# (cjena-crawler#583; kind_rules/fresh derivation delegated to kind_rules,
+# confidence floor reused from validate.py::_check_confidence)
+# ---------------------------------------------------------------------------
+
+
+def _is_facts_residue(row: dict[str, Any]) -> bool:
+    """True for a grocery row the rules left completely silent.
+
+    Exclusions (guide, #583): reviewed/published rows, conflict-collapsed
+    rows (``source == "conflict-unknown"``), weak-parent abstentions and
+    any other non-silent source (rule/OFF/retailer/qwen/review), already
+    classified rows, and rows whose classifier reason is recorded and is
+    not ``no_match`` (ambiguous_rule etc.). The no_match recheck happens
+    BEFORE deduplication.
+    """
+    if row.get("leaf"):
+        return False
+    if row.get("review_status") != "unknown":
+        return False
+    if (row.get("source") or "") in _FACTS_EXCLUDED_SOURCES:
+        return False
+    reason = row.get("classifier_reason")
+    if reason is not None and reason != "no_match":
+        return False
+    return True
+
+
+def _facts_residue(queue: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Residue rows in queue order, deduplicated to one per product_id
+    (first row wins, same collapse rule as kind_rules.dedupe_by_product).
+
+    Luna fix round 2 on PR #611: rows WITHOUT a valid product_id are never
+    deduped against each other (None-as-key collapsed them into one entry);
+    they pass through and are quarantined in :func:`run` before ranking.
+    """
+    seen: set[Any] = set()
+    out: list[dict[str, Any]] = []
+    for row in queue:
+        if not _is_facts_residue(row):
+            continue
+        pid = row.get("product_id")
+        if isinstance(pid, int) and not isinstance(pid, bool):
+            if pid in seen:
+                continue
+            seen.add(pid)
+        out.append(row)
+    return out
+
+
+async def _facts_offer_counts(
+    product_ids: list[Any], dsn: str | None = None
+) -> dict[int, int]:
+    """Distinct available open (chain_product_id, store_id) offers per
+    product in the gate towns, from the frozen snapshot (READ-ONLY).
+
+    IMPLEMENTATION decision (binding): count via cjena.price_spans joined
+    to cjena.v_store_town + cjena.towns; open = ``valid_to IS NULL`` and
+    ``available``. Towns: FACTS_TOWNS (djakovo, zagreb, verified shopless
+    drenje-2). Products with no offers simply get 0.
+    """
+    import asyncpg
+
+    dsn = dsn or kind_rules.SNAPSHOT_DSN
+    if not product_ids:
+        return {}
+    conn = await asyncpg.connect(dsn)
+    try:
+        counts: dict[int, int] = {}
+        async with conn.transaction():
+            query = (
+                "SELECT cp.product_id AS product_id, "
+                "COUNT(DISTINCT (ps.chain_product_id, ps.store_id)) AS offers "
+                "FROM cjena.price_spans ps "
+                "JOIN public.chain_products cp ON cp.id = ps.chain_product_id "
+                "JOIN cjena.v_store_town vst ON vst.store_id = ps.store_id "
+                "JOIN cjena.towns t ON t.id = vst.town_id "
+                "WHERE ps.available AND ps.valid_to IS NULL "
+                "AND t.slug = ANY($1::text[]) "
+                "AND cp.product_id = ANY($2::int[]) "
+                "GROUP BY cp.product_id"
+            )
+            async for rec in conn.cursor(query, list(FACTS_TOWNS), list(product_ids)):
+                counts[int(rec["product_id"])] = int(rec["offers"])
+        return counts
+    finally:
+        await conn.close()
+
+
+def _validate_facts_item(item: Any) -> str | None:
+    """None when the fact is publishable-as-proposed, else the reason.
+
+    Quarantine (guide): non-object, missing/extra fields, empty or unknown
+    leaf_id, boolean/non-numeric confidence, confidence out of [0, 1] or
+    below the 0.8 floor (validate.py::_check_confidence, rule 6).
+    """
+    if not isinstance(item, dict):
+        return "fact is not a JSON object"
+    missing = [field for field in ("leaf_id", "confidence") if field not in item]
+    if missing:
+        return f"missing fields: {missing}"
+    extra = [key for key in item if key not in ("leaf_id", "confidence")]
+    if extra:
+        return f"unexpected fields: {extra}"
+    leaf = item["leaf_id"]
+    if not isinstance(leaf, str) or not leaf.strip():
+        return f"leaf_id must be a non-empty string, got {leaf!r}"
+    if kind_rules.kind_of_leaf(leaf) is None:
+        return f"unknown leaf: {leaf!r}"
+    findings = _check_confidence(item)
+    if findings:
+        return findings[0][1]
+    return None
+
+
+def _facts_record(
+    row: dict[str, Any],
+    key: str,
+    batch_id: str,
+    status: str,
+    item: Any,
+    reason: str | None,
+    attempts: int,
+) -> dict[str, Any]:
+    """One terminal facts record per row (proposed | quarantined | rejected).
+
+    kind/fresh are derived LOCALLY from the proposed leaf via kind_rules
+    (guide: "Derive kind/fresh locally"); source is always ``qwen`` for a
+    proposed fact.
+    """
+    proposed = status == "proposed"
+    leaf_out: str | None = None
+    if proposed and isinstance(item, dict):
+        leaf = item.get("leaf_id")
+        leaf_out = leaf if isinstance(leaf, str) and leaf.strip() else None
+    return {
+        "work_key": key,
+        "key": row.get("key"),
+        "batch_id": batch_id,
+        "product_id": row.get("product_id"),
+        "chain_product_id": row.get("chain_product_id"),
+        "chain": row.get("chain"),
+        "name": row.get("name"),
+        "ean": row.get("ean", ""),
+        "category": row.get("category", ""),
+        "off_tags": row.get("off_tags", ""),
+        "mode": "facts",
+        "status": status,
+        "review_status": status,
+        "leaf": leaf_out,
+        "fresh": kind_rules.fresh_of_leaf(leaf_out) if proposed else None,
+        "kind": kind_rules.kind_of_leaf(leaf_out) if proposed else None,
+        "source": FACTS_SOURCE if proposed else (row.get("source") or ""),
+        "confidence": (
+            item.get("confidence") if proposed and isinstance(item, dict) else 0
+        ),
+        "proposal": item,
+        "reason": reason,
+        "attempts": attempts,
+        "provenance": {
+            "source": FACTS_SOURCE if proposed else "ai_proposal",
+            "batch_id": batch_id,
+            "model_id": row.get("model_id", MODEL_ID),
+            "prompt_version": row.get("prompt_version", PROMPT_VERSION),
+            "validator_version": row.get("validator_version", VALIDATOR_VERSION),
+            "review_status": status,
+            "reviewed_by": (
+                "validator" if status in ("quarantined", "rejected") else None
+            ),
+            "reviewed_at": (
+                datetime.now(timezone.utc).isoformat()
+                if status in ("quarantined", "rejected")
+                else None
+            ),
+        },
+    }
+
+
+async def _process_facts_batch(
+    batch: list[dict[str, Any]],
+    base_url: str,
+    timeout: float,
+    batch_id: str,
+) -> list[dict[str, Any]]:
+    """One request for up to FACTS_BATCH_SIZE names; returns one terminal
+    record per row, identities never shifted.
+
+    A wrong response length (array size != batch size) or malformed JSON is
+    retried at most MAX_RETRIES times against the SAME batch (the same
+    names, the same order); after that every row of the batch is rejected.
+    """
+    payload = {
+        "names": [
+            {"product_id": row.get("product_id"), "name": row.get("name")}
+            for row in batch
+        ]
+    }
+    last_error = "unknown error"
+    attempts = 0
+    for attempt in range(1, MAX_RETRIES + 2):  # 1 initial + up to 2 retries
+        attempts = attempt
+        try:
+            content = await _post_completion(payload, "facts", base_url, timeout)
+        except Exception as exc:  # transport/shape error: one failed attempt
+            last_error = f"{type(exc).__name__}: {exc}"
+            continue
+        try:
+            parsed = json.loads(content)
+        except (ValueError, TypeError):
+            last_error = "malformed JSON"
+            continue
+        if not isinstance(parsed, list) or len(parsed) != len(batch):
+            got = len(parsed) if isinstance(parsed, list) else type(parsed).__name__
+            last_error = f"response length {got} != {len(batch)} names"
+            continue
+        records: list[dict[str, Any]] = []
+        for row, item in zip(batch, parsed, strict=True):
+            key = facts_work_key(row)
+            reason = _validate_facts_item(item)
+            if reason is not None:
+                records.append(
+                    _facts_record(
+                        row, key, batch_id, "quarantined", item, reason, attempt
+                    )
+                )
+            else:
+                records.append(
+                    _facts_record(row, key, batch_id, "proposed", item, None, attempt)
+                )
+        return records
+    return [
+        _facts_record(
+            row, facts_work_key(row), batch_id, "rejected", None, last_error, attempts
+        )
+        for row in batch
+    ]
+
+
+_LEAF_TSV_COLUMNS = [
+    "product_id",
+    "chain_product_id",
+    "ean",
+    "chain",
+    "name",
+    "category",
+    "off_tags",
+    "leaf",
+    "fresh",
+    "kind",
+    "source",
+    "confidence",
+    "review_status",
+]
+
+
+def _write_facts_tsv(path: Path, records: list[dict[str, Any]]) -> None:
+    """Export facts records as TSV matching leaf.tsv's columns (guide:
+    facts-20261213/kind_qwen.tsv). kind/fresh were derived locally at
+    record time; a proposed fact is ``published`` in the TSV, a quarantined
+    one stays ``quarantined`` for the human queue."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with path.open("w", newline="", encoding="utf-8") as fh:
+        writer = csv.DictWriter(
+            fh, fieldnames=_LEAF_TSV_COLUMNS, delimiter="\t", lineterminator="\n"
+        )
+        writer.writeheader()
+        for rec in records:
+            fresh = rec.get("fresh")
+            writer.writerow(
+                {
+                    "product_id": rec.get("product_id"),
+                    "chain_product_id": rec.get("chain_product_id"),
+                    "ean": rec.get("ean", ""),
+                    "chain": rec.get("chain", ""),
+                    "name": rec.get("name", ""),
+                    "category": rec.get("category", ""),
+                    "off_tags": rec.get("off_tags", ""),
+                    "leaf": rec.get("leaf") or "",
+                    "fresh": "" if fresh is None else fresh,
+                    "kind": rec.get("kind") or "",
+                    "source": rec.get("source", ""),
+                    "confidence": rec.get("confidence", 0),
+                    "review_status": (
+                        "published"
+                        if rec.get("status") == "proposed"
+                        else rec["status"]
+                    ),
+                }
+            )
+
+
+# ---------------------------------------------------------------------------
 # Request building / HTTP
 # ---------------------------------------------------------------------------
 
@@ -448,6 +818,11 @@ def _build_request(row: dict[str, Any], mode: str) -> dict[str, Any]:
         schema = _SCHEMA
         schema_name = "ai0_proposal"
         system_prompt = _PRODUCT_SYSTEM_PROMPT
+    elif mode == "facts":
+        # row is a batch payload: {"names": [{"product_id", "name"}, ...]}.
+        schema = _FACTS_SCHEMA
+        schema_name = "ai0_facts"
+        system_prompt = _FACTS_SYSTEM_PROMPT
     else:
         raise ValueError(f"unknown mode: {mode!r}")
     return {
@@ -626,6 +1001,8 @@ async def run(
     mode: str = "product",
     base_url: str = DEFAULT_BASE_URL,
     request_timeout: float = DEFAULT_REQUEST_TIMEOUT,
+    offer_counts: dict[int, int] | None = None,
+    facts_tsv: Path | str | None = None,
 ) -> dict[str, Any]:
     """Run the batch over ``queue`` rows, resumable via ``cache_dir``.
 
@@ -634,6 +1011,14 @@ async def run(
     (any terminal status) are skipped. At most ``max_inflight`` requests
     are in flight. Every completed row appends its terminal record to the
     cache immediately, so an interrupted run resumes where it stopped.
+
+    Facts mode (``mode="facts"``, #583): the queue is the kind_rules row
+    shape; the residue (everything-silent rows, deduped by product_id) is
+    ordered by distinct available open offers in the gate towns
+    (descending count, ascending product_id), batched FACTS_BATCH_SIZE
+    names per request, and optionally exported to ``facts_tsv`` matching
+    leaf.tsv's columns. ``offer_counts`` may be injected (tests); when
+    None it is read from the frozen snapshot (READ-ONLY).
     """
     if (
         not isinstance(max_inflight, int)
@@ -641,7 +1026,7 @@ async def run(
         or max_inflight < 1
     ):
         raise ValueError(f"max_inflight must be a positive int, got {max_inflight!r}")
-    if mode not in ("product", "branch"):
+    if mode not in ("product", "branch", "facts"):
         raise ValueError(f"unknown mode: {mode!r}")
     cache = Path(cache_dir)
     cache.mkdir(parents=True, exist_ok=True)
@@ -660,6 +1045,85 @@ async def run(
     if not offpeak_ok():
         return summary
     summary["gate"] = "open"
+
+    if mode == "facts":
+        residue = _facts_residue(queue)
+        summary["residue"] = len(residue)
+        cached = _load_cache(cache)
+        todo = [row for row in residue if facts_work_key(row) not in cached]
+        summary["cached_skipped"] = len(residue) - len(todo)
+
+        def _valid_pid(row: dict[str, Any]) -> bool:
+            pid = row.get("product_id")
+            return isinstance(pid, int) and not isinstance(pid, bool)
+
+        # Luna fix round 2 on PR #611: rows without a VALID product_id are
+        # quarantined BEFORE dedup/ranking — None-as-dedup-key collapsed
+        # them into one residue entry and ranked them as product 0.
+        pid_quarantined = [
+            _facts_record(
+                row,
+                facts_work_key(row),
+                batch_id,
+                "quarantined",
+                None,
+                "row has no valid product_id — cannot fill facts",
+                1,
+            )
+            for row in todo
+            if not _valid_pid(row)
+        ]
+        for record in pid_quarantined:
+            _append_record(cache, record)
+        todo = [row for row in todo if _valid_pid(row)]
+        if offer_counts is None:
+            offer_counts = await _facts_offer_counts(
+                [row.get("product_id") for row in todo]
+            )
+        # Town ranking: descending offer count, ascending product_id.
+        todo.sort(
+            key=lambda row: (
+                -int(offer_counts.get(row.get("product_id"), 0) or 0),
+                int(row.get("product_id") or 0),
+            )
+        )
+        semaphore = asyncio.Semaphore(max_inflight)
+
+        async def facts_worker(batch: list[dict[str, Any]]) -> list[dict[str, Any]]:
+            async with semaphore:
+                records = await _process_facts_batch(
+                    batch, base_url, request_timeout, batch_id
+                )
+                for record in records:
+                    _append_record(cache, record)
+                return records
+
+        batches = [
+            todo[i : i + FACTS_BATCH_SIZE]
+            for i in range(0, len(todo), FACTS_BATCH_SIZE)
+        ]
+        groups = await asyncio.gather(*(facts_worker(batch) for batch in batches))
+        records = pid_quarantined + [record for group in groups for record in group]
+        for record in records:
+            summary[record["status"]] = summary.get(record["status"], 0) + 1
+        summary["processed"] = len(records)
+        if facts_tsv is not None:
+            # Luna r3 fix on PR #611: a partial rerun must export ALL cached
+            # facts-mode records — cached products absent from the current
+            # queue are NOT dropped — overlaid by the current run's records,
+            # deduplicated by work_key with the CURRENT records taking
+            # precedence, so a fresh proposal is never exported after a stale
+            # cached fact.
+            merged: dict[str, dict[str, Any]] = {
+                str(rec["work_key"]): rec
+                for rec in cached.values()
+                if rec.get("mode") == "facts"
+            }
+            for rec in records:
+                merged[str(rec["work_key"])] = rec
+            _write_facts_tsv(Path(facts_tsv), list(merged.values()))
+        return summary
+
     cached = _load_cache(cache)
     todo = [row for row in queue if _row_key(row, mode) not in cached]
     summary["cached_skipped"] = len(queue) - len(todo)
@@ -679,7 +1143,11 @@ async def run(
 
 
 def _row_key(row: dict[str, Any], mode: str) -> str:
-    return branch_work_key(row) if mode == "branch" else work_key(row)
+    if mode == "branch":
+        return branch_work_key(row)
+    if mode == "facts":
+        return facts_work_key(row)
+    return work_key(row)
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -687,7 +1155,15 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("queue", type=Path, help="JSONL queue file (#329 output)")
     parser.add_argument("--cache-dir", type=Path, default=Path("ai0-cache"))
     parser.add_argument("--max-inflight", type=int, default=DEFAULT_MAX_INFLIGHT)
-    parser.add_argument("--mode", choices=("product", "branch"), default="product")
+    parser.add_argument(
+        "--mode", choices=("product", "branch", "facts"), default="product"
+    )
+    parser.add_argument(
+        "--facts-tsv",
+        type=Path,
+        default=kind_rules.JOB / "facts-20261213" / "kind_qwen.tsv",
+        help="facts-mode TSV export (leaf.tsv columns; #583)",
+    )
     parser.add_argument("--base-url", default=DEFAULT_BASE_URL)
     parser.add_argument(
         "--request-timeout", type=float, default=DEFAULT_REQUEST_TIMEOUT
@@ -706,6 +1182,7 @@ def main(argv: list[str] | None = None) -> int:
             mode=args.mode,
             base_url=args.base_url,
             request_timeout=args.request_timeout,
+            facts_tsv=args.facts_tsv if args.mode == "facts" else None,
         )
     )
     print(json.dumps(summary, ensure_ascii=False))

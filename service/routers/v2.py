@@ -51,6 +51,7 @@ import datetime as dt
 import hmac
 import logging
 import math
+import os
 import re
 import time
 from collections import OrderedDict
@@ -79,10 +80,20 @@ from crawler.store.photo_store import (
     license_for,
 )
 from service import osm_municipality
-from service.basket_lines import BasketLinesRequest, basket_lines_response
+from service.basket_lines import (
+    BasketLinesRequest,
+    BasketLinesResponse,
+    basket_lines_response,
+    is_payable_retail,
+)
 from service.basket_opt import StorePrices, optimize_basket
 from service.category_search import CategoryIntent, category_intent
-from service.chain_categories import get_chain_category
+from service.chain_categories import (
+    CATEGORIES,
+    FUEL_SEARCH_CHAINS,
+    SEARCH_CATEGORY_PARAMS,
+    get_chain_category,
+)
 from service.chain_names import chain_display_name
 from service.compare_trip import (
     DEFAULT_KM_COST,
@@ -107,6 +118,7 @@ from service.listing_queries import (
     listing_rules,
 )
 from service.enrichment_names import lookup_enrichment_name
+from service.facts_rank import rank_by_facts
 from service.product_info import canonical_ean, fetch_product_info
 from service.product_names import NameSource, canonical_name
 from service.search_relevance import (
@@ -1629,6 +1641,15 @@ def _aggregate_chains(
             else None,
             "pack_quantity_conflict": canonical.disagreement,
             "wholesale_case": canonical.wholesale_case,
+            # crawler#608 (GOAL F3): additive per-row key — the row is an
+            # ordinary payable retail offer (priced, not a wholesale-case
+            # pack, no loyalty/conditional marker in the listing's own
+            # evidence). Strictly additive: ordering and every other field
+            # are unchanged; the "cheapest" selection ships in the hr
+            # companion (web/lib/scan-prices.ts).
+            "payable": is_payable_retail(
+                raw_name, canonical.wholesale_case, min_price is not None
+            ),
             "inner_pack_quantity": _f(canonical.inner_quantity)
             if has_outer_pack
             else None,
@@ -3665,6 +3686,10 @@ def _assemble_products(
         )
         chains_rows = [row for code in sorted(grouped) for row in grouped[code]]
         payload = _product_payload(product, chains_rows)
+        # cr#578: the private product id survives EAN grouping so the facts
+        # ranker can look the group up in product_facts; stripped before
+        # serialization together with the other private search fields.
+        payload["_product_id"] = pids[0]
         if locations is not None:
             payload["has_town_offer"] = any(
                 row["eff_price"] is not None
@@ -4033,6 +4058,31 @@ def _apply_town_relevance_tiering(
     )
 
 
+def _facts_enabled() -> bool:
+    """cr#578: SEARCH_FACTS=1 opts into facts-first ranking; default OFF
+    preserves the legacy response byte-for-byte."""
+    return os.environ.get("SEARCH_FACTS", "") == "1"
+
+
+async def _facts_rerank(
+    products: list[dict[str, Any]],
+    query: str,
+    lemma_lookup: dict[str, list[str]] | None,
+) -> list[dict[str, Any]]:
+    """cr#578: facts-first rerank (leaf + lemma ahead of text/price).
+
+    Bulk reads only (one facts_for call inside the ranker). Any failure —
+    DB, lexicon, malformed rows — degrades to the legacy order unchanged.
+    """
+    if not _facts_enabled() or not products:
+        return products
+    try:
+        return await rank_by_facts(products, query, lemma_lookup=lemma_lookup)
+    except Exception:
+        logger.exception("cjena-crawler#578 facts ranking failed; legacy order kept")
+        return products
+
+
 async def _search_store_details(store_ids: list[int]) -> dict[int, dict[str, Any]]:
     if not store_ids:
         return {}
@@ -4104,24 +4154,14 @@ async def _add_search_store_identity(
 # though bigbang/centar_tehnike/hgspot/instar/links carry the SKUs nationally.
 #
 # The param maps the web's retail-category names onto the chain registry
-# categories (service/chain_categories.py). Unknown values are a 422
+# categories. #593: the mapping is the single shared registry in
+# service/chain_categories.py (SEARCH_CATEGORY_PARAMS), which also carries the
+# 13 hr web tile slugs and the legacy aliases; the router's former duplicate
+# mapping 422'd six of those slugs. Unknown values are a 422
 # (IMPLEMENTATION decision for crawler#544: fail loudly rather than silently
 # ignore a typo'd filter — the web owns the user-facing wording).
 # --------------------------------------------------------------------------
-_SEARCH_CATEGORY_PARAMS: dict[str, str] = {
-    "elektronika": "electronics_home",
-    "namjestaj": "electronics_home",
-    "sport": "sport",
-    "odjeca": "fashion",
-    "auto": "auto",
-    "knjige": "books",
-    "drogerija": "drugstore",
-    "ljekarna": "pharmacy",
-    "beba": "baby_toys",
-    "ljubimci": "pets",
-    "grocery": "grocery",
-    "hrana": "grocery",
-}
+_SEARCH_CATEGORY_PARAMS = SEARCH_CATEGORY_PARAMS
 
 # Categories never eligible for the national fallback (guide decision: use
 # get_chain_category; exclude grocery and unknown "other").
@@ -4140,6 +4180,22 @@ def _resolve_search_category(category: str) -> str:
             ),
         )
     return mapped
+
+
+def _chain_matches_search_category(code: str, category_mapped: str) -> bool:
+    """Category eligibility of a chain code for a resolved `category` value.
+
+    "fuel" (gorivo) has no chain-registry membership: per the parent DECISION
+    on cr#593 it is a search-only selector restricted to FUEL_SEARCH_CHAINS.
+    """
+    if category_mapped == "fuel":
+        return code in FUEL_SEARCH_CHAINS
+    if category_mapped not in CATEGORIES:
+        # Fail closed: an unknown mapped value (not "fuel", not a registry
+        # category) matches no chain rather than silently falling into the
+        # fuel selector.
+        return False
+    return get_chain_category(code) == category_mapped
 
 
 @router.get(
@@ -4164,11 +4220,13 @@ async def search_products(
     category: str | None = Query(
         None,
         description=(
-            "Retail category (elektronika, namjestaj, sport, odjeca, auto, "
-            "knjige, drogerija, ljekarna, beba, ljubimci, grocery, hrana); "
-            "restricts candidates to chains of that registry category and "
-            "enables the national fallback for non-grocery chains. Unknown "
-            "value -> 422."
+            "Retail category; the 13 hr web slugs (namirnice, drogerija, "
+            "ljekarne, gradevinski-materijal, namjestaj, elektronika, sport, "
+            "odjeca-obuca, bebe, ljubimci, auto, knjige, gorivo) plus legacy "
+            "aliases (grocery, hrana, ljekarna, odjeca, beba). Restricts "
+            "candidates to chains of that registry category and enables the "
+            "national fallback for non-grocery chains; gorivo is a search-only "
+            "fuel selector restricted to ina and petrol. Unknown value -> 422."
         ),
     ),
     date: dt.date | None = Query(None, description="Price date, defaults to today"),
@@ -4238,7 +4296,7 @@ async def search_products(
         eligible = {
             r["id"]
             for r in chain_rows
-            if get_chain_category(r["code"]) == category_mapped
+            if _chain_matches_search_category(r["code"], category_mapped)
         }
         if chain_ids is not None:
             eligible &= set(chain_ids)
@@ -4388,7 +4446,7 @@ async def search_products(
                 if get_chain_category(r["code"]) not in _NATIONAL_EXCLUDED_CATEGORIES
                 and (
                     category_mapped is None
-                    or get_chain_category(r["code"]) == category_mapped
+                    or _chain_matches_search_category(r["code"], category_mapped)
                 )
                 and (chain_ids is None or r["id"] in chain_ids)
             ]
@@ -4489,12 +4547,17 @@ async def search_products(
                 product["ean"] or "",
             )
         )
+        # cr#578: facts-first rerank AFTER the legacy sort, BEFORE truncation,
+        # so the fact tiers decide which rows survive the cut.
+        products = await _facts_rerank(products, query, lemma_lookup)
         products = products[:limit]
         if intent.variant_requested and products and products[0]["_search_tier"] < 4:
             fuzzy_match = True
     elif town is not None:
         products = _apply_town_relevance_tiering(products, query)
         products.sort(key=lambda product: product.get("_outside_town_scope", False))
+        # cr#578: facts-first rerank AFTER the legacy sort, BEFORE truncation.
+        products = await _facts_rerank(products, query, lemma_lookup)
         products = products[:limit]
     if with_store_identity:
         try:
@@ -4509,6 +4572,7 @@ async def search_products(
     for product in products:
         product.pop("_search_tier", None)
         product.pop("_outside_town_scope", None)
+        product.pop("_product_id", None)
     body: dict[str, Any] = {
         "query": q,
         "town": town,
@@ -4540,6 +4604,10 @@ async def search_products(
     groups = group_search_cards(products)
     if groups:
         body["groups"] = groups
+    # cr#578: the private facts annotation fed the grouping above and is
+    # stripped before serialization.
+    for product in products:
+        product.pop("_facts", None)
     return body
 
 
@@ -7808,6 +7876,8 @@ async def basket_compare_trip(
 @router.post(
     "/basket/lines",
     summary="Generic-line basket comparison — paste a shopping list (public)",
+    response_model=BasketLinesResponse,
+    response_model_exclude_unset=True,
 )
 async def basket_lines(payload: BasketLinesRequest) -> dict[str, Any]:
     """Generic-line basket comparison (issue bureksirovic-web/cjena-hr#278,
@@ -7848,6 +7918,8 @@ class BasketLinesAliasRequest(BaseModel):
 @router.post(
     "/basket-lines/",
     summary="Alias of /v2/basket/lines — town as a query parameter (public)",
+    response_model=BasketLinesResponse,
+    response_model_exclude_unset=True,
 )
 async def basket_lines_alias(
     payload: BasketLinesAliasRequest,

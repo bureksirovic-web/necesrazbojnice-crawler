@@ -92,3 +92,14 @@ the trail is complete:
 Provenance: this note is a labeled reconstruction of the review-495
 narrative (original run outputs not preserved); the 21/21 matrix above
 is the verified current state.
+
+== Luna FIX (PR #495, issue #438): USLUGA pattern fix, 2026-12-13 ==
+New guards, both mutation-verified on the lane head:
+- M20: type alternatives dropped (pattern recognizes only ROBA) ->
+  test_usluga_services_files_are_recognized_and_excluded_from_selection FAILS
+  ("the USLUGA type token must be recognized by the pattern"); restored -> passes.
+- M21: explicit goods filter removed (services accepted as price lists) ->
+  test_usluga_services_files_are_recognized_and_excluded_from_selection and
+  test_file_pattern_rejects_services_and_foreign_shapes FAIL (2 failed); restored -> passes.
+Red-first log: evidence/dubrovnik-438/usluga-fix-red.log (assert None is not None
+on the pre-fix ROBA-only pattern); green: usluga-fix-green.log (40 passed).

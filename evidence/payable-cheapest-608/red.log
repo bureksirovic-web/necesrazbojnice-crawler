@@ -1,0 +1,321 @@
+FFFFFFF                                                                  [100%]
+=================================== FAILURES ===================================
+____________ test_payable_wins_each_case[wholesale_case_never_wins] ____________
+
+monkeypatch = <_pytest.monkeypatch.MonkeyPatch object at 0x7fe18cb19350>
+case = {'id': 'wholesale_case_never_wins', 'stores': [{'store_id': 1, 'chain_id': 1, 'chain_code': 'metro', 'store_code': 'S1...: 'MLIJEKO 6x1L GASTRO 2,4 L', ...}, {'id': 110, 'product_id': 11, 'code': 'c110', 'name': 'MLIJEKO 2,4 L', ...}], ...}
+
+    @pytest.mark.usefixtures("fresh_basket_limiter")
+    @pytest.mark.parametrize("case", CASES, ids=[c["id"] for c in CASES])
+    def test_payable_wins_each_case(monkeypatch, case):
+        client = _make_client(
+            monkeypatch,
+            case["stores"],
+            case["products"],
+            case["chain_products"],
+            case["prices"],
+            case["matches"],
+            case["chain_dates"],
+        )
+        resp = client.post(
+            "/v2/basket/lines",
+            json={"town": TOWN["slug"], "lines": [{"query": "mlijeko"}]},
+        )
+        assert resp.status_code == 200, resp.text
+        payload = resp.json()
+        rows = _line_rows(payload)
+        assert len(rows) == len(case["stores"])
+    
+        # The two additive keys are on EVERY line payload, with real values.
+        date_by_chain = {
+            s["chain_code"]: case["chain_dates"][s["chain_id"]].isoformat()
+            for s in case["stores"]
+        }
+        for r in rows:
+>           assert isinstance(r["payable"], bool), r
+E           AssertionError: {'chain': 'metro', 'store_id': 1, 'payable': None, 'price': 4.5, ...}
+E           assert False
+E            +  where False = isinstance(None, bool)
+
+tests/test_basket_lines_608.py:320: AssertionError
+------------------------------ Captured log call -------------------------------
+WARNING  pack_size:pack_size.py:1377 pack size disagreement (metro): 'MLIJEKO 6x1L GASTRO 2,4 L', '2,4', 'L'; using the name
+____________ test_payable_wins_each_case[loyalty_marker_never_wins] ____________
+
+monkeypatch = <_pytest.monkeypatch.MonkeyPatch object at 0x7fe18cb4efd0>
+case = {'id': 'loyalty_marker_never_wins', 'stores': [{'store_id': 1, 'chain_id': 3, 'chain_code': 'lidl', 'store_code': 'S1'...MLIJEKO VJERNOST KARTICA 1 L', ...}, {'id': 110, 'product_id': 11, 'code': 'c110', 'name': 'MLIJEKO 2,4 L', ...}], ...}
+
+    @pytest.mark.usefixtures("fresh_basket_limiter")
+    @pytest.mark.parametrize("case", CASES, ids=[c["id"] for c in CASES])
+    def test_payable_wins_each_case(monkeypatch, case):
+        client = _make_client(
+            monkeypatch,
+            case["stores"],
+            case["products"],
+            case["chain_products"],
+            case["prices"],
+            case["matches"],
+            case["chain_dates"],
+        )
+        resp = client.post(
+            "/v2/basket/lines",
+            json={"town": TOWN["slug"], "lines": [{"query": "mlijeko"}]},
+        )
+        assert resp.status_code == 200, resp.text
+        payload = resp.json()
+        rows = _line_rows(payload)
+        assert len(rows) == len(case["stores"])
+    
+        # The two additive keys are on EVERY line payload, with real values.
+        date_by_chain = {
+            s["chain_code"]: case["chain_dates"][s["chain_id"]].isoformat()
+            for s in case["stores"]
+        }
+        for r in rows:
+>           assert isinstance(r["payable"], bool), r
+E           AssertionError: {'chain': 'lidl', 'store_id': 1, 'payable': None, 'price': 3.99, ...}
+E           assert False
+E            +  where False = isinstance(None, bool)
+
+tests/test_basket_lines_608.py:320: AssertionError
+______________ test_payable_wins_each_case[stale_row_never_wins] _______________
+
+monkeypatch = <_pytest.monkeypatch.MonkeyPatch object at 0x7fe18cb557f0>
+case = {'id': 'stale_row_never_wins', 'stores': [{'store_id': 1, 'chain_id': 3, 'chain_code': 'lidl', 'store_code': 'S1', ......100', 'name': 'MLIJEKO 2,4 L', ...}, {'id': 110, 'product_id': 11, 'code': 'c110', 'name': 'MLIJEKO 2,4 L', ...}], ...}
+
+    @pytest.mark.usefixtures("fresh_basket_limiter")
+    @pytest.mark.parametrize("case", CASES, ids=[c["id"] for c in CASES])
+    def test_payable_wins_each_case(monkeypatch, case):
+        client = _make_client(
+            monkeypatch,
+            case["stores"],
+            case["products"],
+            case["chain_products"],
+            case["prices"],
+            case["matches"],
+            case["chain_dates"],
+        )
+        resp = client.post(
+            "/v2/basket/lines",
+            json={"town": TOWN["slug"], "lines": [{"query": "mlijeko"}]},
+        )
+        assert resp.status_code == 200, resp.text
+        payload = resp.json()
+        rows = _line_rows(payload)
+        assert len(rows) == len(case["stores"])
+    
+        # The two additive keys are on EVERY line payload, with real values.
+        date_by_chain = {
+            s["chain_code"]: case["chain_dates"][s["chain_id"]].isoformat()
+            for s in case["stores"]
+        }
+        for r in rows:
+>           assert isinstance(r["payable"], bool), r
+E           AssertionError: {'chain': 'lidl', 'store_id': 1, 'payable': None, 'price': 2.99, ...}
+E           assert False
+E            +  where False = isinstance(None, bool)
+
+tests/test_basket_lines_608.py:320: AssertionError
+___________ test_payable_wins_each_case[unavailable_row_never_wins] ____________
+
+monkeypatch = <_pytest.monkeypatch.MonkeyPatch object at 0x7fe18cb46140>
+case = {'id': 'unavailable_row_never_wins', 'stores': [{'store_id': 1, 'chain_id': 3, 'chain_code': 'lidl', 'store_code': 'S1...100', 'name': 'MLIJEKO 2,4 L', ...}, {'id': 110, 'product_id': 11, 'code': 'c110', 'name': 'MLIJEKO 2,4 L', ...}], ...}
+
+    @pytest.mark.usefixtures("fresh_basket_limiter")
+    @pytest.mark.parametrize("case", CASES, ids=[c["id"] for c in CASES])
+    def test_payable_wins_each_case(monkeypatch, case):
+        client = _make_client(
+            monkeypatch,
+            case["stores"],
+            case["products"],
+            case["chain_products"],
+            case["prices"],
+            case["matches"],
+            case["chain_dates"],
+        )
+        resp = client.post(
+            "/v2/basket/lines",
+            json={"town": TOWN["slug"], "lines": [{"query": "mlijeko"}]},
+        )
+        assert resp.status_code == 200, resp.text
+        payload = resp.json()
+        rows = _line_rows(payload)
+        assert len(rows) == len(case["stores"])
+    
+        # The two additive keys are on EVERY line payload, with real values.
+        date_by_chain = {
+            s["chain_code"]: case["chain_dates"][s["chain_id"]].isoformat()
+            for s in case["stores"]
+        }
+        for r in rows:
+>           assert isinstance(r["payable"], bool), r
+E           AssertionError: {'chain': 'lidl', 'store_id': 1, 'payable': None, 'price': None, ...}
+E           assert False
+E            +  where False = isinstance(None, bool)
+
+tests/test_basket_lines_608.py:320: AssertionError
+_______________ test_payable_wins_each_case[plain_payable_wins] ________________
+
+monkeypatch = <_pytest.monkeypatch.MonkeyPatch object at 0x7fe18cb479b0>
+case = {'id': 'plain_payable_wins', 'stores': [{'store_id': 1, 'chain_id': 3, 'chain_code': 'lidl', 'store_code': 'S1', ...},...100', 'name': 'MLIJEKO 2,4 L', ...}, {'id': 110, 'product_id': 11, 'code': 'c110', 'name': 'MLIJEKO 2,4 L', ...}], ...}
+
+    @pytest.mark.usefixtures("fresh_basket_limiter")
+    @pytest.mark.parametrize("case", CASES, ids=[c["id"] for c in CASES])
+    def test_payable_wins_each_case(monkeypatch, case):
+        client = _make_client(
+            monkeypatch,
+            case["stores"],
+            case["products"],
+            case["chain_products"],
+            case["prices"],
+            case["matches"],
+            case["chain_dates"],
+        )
+        resp = client.post(
+            "/v2/basket/lines",
+            json={"town": TOWN["slug"], "lines": [{"query": "mlijeko"}]},
+        )
+        assert resp.status_code == 200, resp.text
+        payload = resp.json()
+        rows = _line_rows(payload)
+        assert len(rows) == len(case["stores"])
+    
+        # The two additive keys are on EVERY line payload, with real values.
+        date_by_chain = {
+            s["chain_code"]: case["chain_dates"][s["chain_id"]].isoformat()
+            for s in case["stores"]
+        }
+        for r in rows:
+>           assert isinstance(r["payable"], bool), r
+E           AssertionError: {'chain': 'lidl', 'store_id': 1, 'payable': None, 'price': 5.49, ...}
+E           assert False
+E            +  where False = isinstance(None, bool)
+
+tests/test_basket_lines_608.py:320: AssertionError
+__________________ test_chain_data_date_null_on_probe_failure __________________
+
+monkeypatch = <_pytest.monkeypatch.MonkeyPatch object at 0x7fe18bc1d250>
+
+    @pytest.mark.usefixtures("fresh_basket_limiter")
+    def test_chain_data_date_null_on_probe_failure(monkeypatch):
+        """Probe failure -> chain_data_date null on every line, payable kept,
+        no crash (the /health/info probe-failure pattern)."""
+        case = next(c for c in CASES if c["id"] == "plain_payable_wins")
+        client = _make_client(
+            monkeypatch,
+            case["stores"],
+            case["products"],
+            case["chain_products"],
+            case["prices"],
+            case["matches"],
+            case["chain_dates"],
+            probe_fail=True,
+        )
+        resp = client.post(
+            "/v2/basket/lines",
+            json={"town": TOWN["slug"], "lines": [{"query": "mlijeko"}]},
+        )
+        assert resp.status_code == 200, resp.text
+        rows = _line_rows(resp.json())
+        for r in rows:
+            assert r["chain_data_date"] is None, r
+        # payable is independent of the probe.
+>       assert next(r for r in rows if r["chain"] == "lidl")["payable"] is True
+E       assert None is True
+
+tests/test_basket_lines_608.py:373: AssertionError
+___________________ test_aggregate_chain_rows_expose_payable ___________________
+
+    def test_aggregate_chain_rows_expose_payable():
+        """The /v2/search-side per-chain rows (the shape _aggregate_chains
+        builds — wholesale_case already at service/routers/v2.py L1631) carry
+        the same additive ``payable`` key."""
+        cps = [
+            {
+                "id": 100,
+                "chain_id": 1,
+                "product_id": 10,
+                "code": "c100",
+                "name": "MLIJEKO 6x1L GASTRO 2,4 L",
+                "brand": None,
+                "category": None,
+                "unit": "L",
+                "quantity": "2,4",
+            },
+            {
+                "id": 110,
+                "chain_id": 2,
+                "product_id": 11,
+                "code": "c110",
+                "name": "MLIJEKO VJERNOST KARTICA 1 L",
+                "brand": None,
+                "category": None,
+                "unit": "L",
+                "quantity": "1",
+            },
+            {
+                "id": 120,
+                "chain_id": 3,
+                "product_id": 12,
+                "code": "c120",
+                "name": "MLIJEKO 2,4 L",
+                "brand": None,
+                "category": None,
+                "unit": "L",
+                "quantity": "2,4",
+            },
+        ]
+        latest_rows = [
+            {
+                "chain_product_id": 100,
+                "store_id": 1,
+                "eff_price": Decimal("4.50"),
+                "price_date": D_NEW,
+                "unit_price": None,
+                "regular_price": None,
+                "special_price": None,
+            },
+            {
+                "chain_product_id": 110,
+                "store_id": 2,
+                "eff_price": Decimal("3.99"),
+                "price_date": D_NEW,
+                "unit_price": None,
+                "regular_price": None,
+                "special_price": None,
+            },
+            {
+                "chain_product_id": 120,
+                "store_id": 3,
+                "eff_price": Decimal("6.90"),
+                "price_date": D_NEW,
+                "unit_price": None,
+                "regular_price": None,
+                "special_price": None,
+            },
+        ]
+        out = v2mod._aggregate_chains(cps, latest_rows, {1: "metro", 2: "lidl", 3: "konzum"})
+        metro = out["metro"][0]
+        assert metro["wholesale_case"] is True
+>       assert metro["payable"] is False
+               ^^^^^^^^^^^^^^^^
+E       KeyError: 'payable'
+
+tests/test_basket_lines_608.py:451: KeyError
+------------------------------ Captured log call -------------------------------
+WARNING  pack_size:pack_size.py:1377 pack size disagreement (metro): 'MLIJEKO 6x1L GASTRO 2,4 L', '2,4', 'L'; using the name
+=============================== warnings summary ===============================
+.venv/lib/python3.13/site-packages/fastapi/testclient.py:1
+  /home/tomi/worktrees/necesrazbojnice-crawler/payable-cheapest-608/.venv/lib/python3.13/site-packages/fastapi/testclient.py:1: StarletteDeprecationWarning: Using `httpx` with `starlette.testclient` is deprecated; install `httpx2` instead.
+    from starlette.testclient import TestClient as TestClient  # noqa
+
+-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html
+=========================== short test summary info ============================
+FAILED tests/test_basket_lines_608.py::test_payable_wins_each_case[wholesale_case_never_wins]
+FAILED tests/test_basket_lines_608.py::test_payable_wins_each_case[loyalty_marker_never_wins]
+FAILED tests/test_basket_lines_608.py::test_payable_wins_each_case[stale_row_never_wins]
+FAILED tests/test_basket_lines_608.py::test_payable_wins_each_case[unavailable_row_never_wins]
+FAILED tests/test_basket_lines_608.py::test_payable_wins_each_case[plain_payable_wins]
+FAILED tests/test_basket_lines_608.py::test_chain_data_date_null_on_probe_failure
+FAILED tests/test_basket_lines_608.py::test_aggregate_chain_rows_expose_payable
+7 failed, 1 warning in 1.12s

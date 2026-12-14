@@ -503,10 +503,19 @@ def test_iter_stores_yields_one_store_per_location_with_provenance(monkeypatch):
         assert {p.published_date for p in store.items} == {
             published_by_store[store.store_id]
         }
-        # The guide: census coordinates are blank — never fabricate town
-        # centroids. Coordinates stay None until the location is geocoded.
-        assert store.lat is None
-        assert store.lon is None
+        # Coordinates come from enrichment/stores.csv (issue #464 deferred
+        # AC, LEPEŠ item; appended 2026-12-13): the Veliko Trgovišće location
+        # carries its street-level point, the Tuhelj Gajeva 4 address is
+        # register-verified but OSM has no "Gajeva" street there (measured
+        # 2026-12-13), so its lat/lon stay blank — issue #93: never invent a
+        # coordinate, never use a town centroid. The synthetic 88888 store has
+        # no row and stays blank too.
+        if store.store_id.endswith("TRG-S-I-F-TUĐMANA-4_100"):
+            assert store.lat == pytest.approx(46.0024981)
+            assert store.lon == pytest.approx(15.8447028)
+        else:
+            assert store.lat is None
+            assert store.lon is None
 
 
 def test_failed_branch_download_marks_chain_incomplete(monkeypatch):
@@ -592,7 +601,7 @@ def test_robots_404_allows_everything(monkeypatch):
         monkeypatch,
         httpx.HTTPStatusError("404", request=request, response=httpx.Response(404)),
     )
-    # RFC 9309: 4xx except 429 is treated as "no rules" — allow all.
+    # RFC 9309: only a 404 robots.txt is "no rules" — allow all.
     assert crawler.fetch_polite("https://ljekarne-lepes.hr/x.csv") == "price,data"
 
 
@@ -610,6 +619,32 @@ def test_robots_403_fails_closed(monkeypatch):
     # The base reads a 403 as a ban (BLOCKED_STATUS): fail closed rather
     # than the locator's looser allow-all for a site that refuses robots.txt.
     crawler, _ = robots_crawler(monkeypatch, CrawlerBlocked("403"))
+    with pytest.raises(CrawlerBlocked):
+        crawler.fetch_polite("https://ljekarne-lepes.hr/x.csv")
+
+
+def test_robots_403_as_httpstatuserror_fails_closed(monkeypatch):
+    # Issue #448 design question, finding 1: a 403 delivered as an
+    # HTTPStatusError (not via the base's CrawlerBlocked path) used to slip
+    # through the "4xx except 429 = no rules" branch as allow-all. RFC 9309
+    # says only a 404 means "no rules"; a 403 means the site refuses or
+    # hides its rules — fail closed.
+    request = httpx.Request("GET", ROBOTS_URL)
+    crawler, _ = robots_crawler(
+        monkeypatch,
+        httpx.HTTPStatusError("403", request=request, response=httpx.Response(403)),
+    )
+    with pytest.raises(CrawlerBlocked):
+        crawler.fetch_polite("https://ljekarne-lepes.hr/x.csv")
+
+
+def test_robots_401_as_httpstatuserror_fails_closed(monkeypatch):
+    # Same posture as the 403: a 401 robots.txt is a refusal, not "no rules".
+    request = httpx.Request("GET", ROBOTS_URL)
+    crawler, _ = robots_crawler(
+        monkeypatch,
+        httpx.HTTPStatusError("401", request=request, response=httpx.Response(401)),
+    )
     with pytest.raises(CrawlerBlocked):
         crawler.fetch_polite("https://ljekarne-lepes.hr/x.csv")
 
@@ -637,6 +672,45 @@ def test_registered_in_crawlers():
 def test_display_name_and_category():
     assert CHAIN_DISPLAY_NAMES["lepes"] == "Ljekarne LEPEŠ"
     assert CHAIN_CATEGORIES["lepes"] == "pharmacy"
+
+
+def test_stores_csv_maps_both_verified_locations(monkeypatch):
+    # Issue #448 guide: enrichment/stores.csv carries the verified branch
+    # rows (issue #464 deferred AC, LEPEŠ item). The two physical locations
+    # under branch id 70300524887 resolve through get_mapped_store to their
+    # census/HZZO addresses. The Tuhelj Gajeva 4 address is register-verified
+    # (HZZO hzzo.csv) but OSM publishes no "Gajeva" street in Tuhelj (measured
+    # 2026-12-13: self-hosted and public Nominatim both empty), so its
+    # lat/lon stay blank — issue #93: a coordinate is never invented.
+    from crawler.store import utils
+
+    utils.load_store_map.cache_clear()
+    try:
+        crawler = LepesCrawler()
+        vt = crawler.get_mapped_store(
+            "70300524887-LJEKARNE-LEPES_VELIKO-TRGOVISCE-TRG-S-I-F-TUĐMANA-4_100",
+            "Ljekarne LEPEŠ",
+        )
+        assert vt.street_address == "Trg S.Tuđmana 4"
+        assert vt.city == "Veliko Trgovišće"
+        assert vt.zipcode == "49214"
+        # Street-level point of Trg Stjepana i Franje Tuđmana (the square the
+        # HZZO register names "Trg S.Tuđmana"), both Nominatim instances
+        # agree; geo quality "street", not an exact house-number pin.
+        assert vt.lat == pytest.approx(46.0024981)
+        assert vt.lon == pytest.approx(15.8447028)
+
+        th = crawler.get_mapped_store(
+            "70300524887-LJEKARNE-LEPES_VELIKO-TRGOVISCE-LJEK-JED-TUH-TOPLICE_101",
+            "Ljekarne LEPEŠ",
+        )
+        assert th.street_address == "Gajeva 4"
+        assert th.city == "Tuhelj"
+        assert th.zipcode == "49215"
+        assert th.lat is None
+        assert th.lon is None
+    finally:
+        utils.load_store_map.cache_clear()
 
 
 def test_daily_expected_entry_exists():

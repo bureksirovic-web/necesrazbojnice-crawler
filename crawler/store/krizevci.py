@@ -498,8 +498,8 @@ class KrizevciCrawler(BaseCrawler):
         name "Ljekarna Križevci <store-token>" rather than an invented
         name; addresses and
         coordinates come from enrichment/stores.csv via get_mapped_store
-        (the append is deferred to #464), and lat/lon stay None until
-        then — never fabricated (issue #93).
+        (rows 10701–10703, appended 2026-12-13: census Nominatim values,
+        evidence/krizevci439/geocoding.md) — never fabricated (issue #93).
 
         Args:
             date: The date for which to fetch the price lists.

@@ -1,0 +1,16 @@
+== pytest tests/test_basket_lines_schema.py -q ==
+-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html
+7 passed, 1 warning in 0.66s
+
+== openapi BasketLinesResponse refs ==
+4
+
+== full suite ==
+4351 passed, 474 skipped (uv run pytest -q -o addopts=, 2026-12-13)
+
+== ruff ==
+All checks passed!
+5 files already formatted
+
+== ty ==
+All checks passed!

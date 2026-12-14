@@ -429,28 +429,51 @@ def group_search_cards(products: list[dict[str, Any]]) -> list[dict[str, Any]]:
         return []
     buckets: dict[tuple[Any, ...], dict[str, Any]] = {}
     for index, product in enumerate(products):
-        leaf = classify_kava_leaf(
-            product.get("name"), product.get("unit"), product.get("chains")
-        )
-        if leaf is None:
-            # UNCLASSIFIED rows never group (Luna finding on PR #426): with no
-            # resolved leaf, grouping by brand alone would present unrelated
-            # products (e.g. multiple SONAX "Sprej kava" sprays) as one
-            # pack-size card. They stay in ``products`` — grouping is
-            # additive — and simply form no card.
-            continue
-        brand, candidates = _resolve_brand(product)
-        if brand is None:
-            # NO BRAND rows never group (rule 5: never guess); they stay in
-            # ``products`` and simply form no card.
-            continue
-        folded_name = _fold(product.get("name"))
+        # cr#578: when the facts ranker annotated the row with its private
+        # ``_facts`` dict (published product facts), leaf, commodity, brand
+        # and variant come from the facts instead of the name-driven
+        # classifiers. The commodity joins the key so distinct commodities
+        # of one leaf (krastavac vs tikvica under povrce.krastavci) never
+        # collapse into one card. Rows without facts keep the legacy path
+        # exactly, and the emitted card fields are identical either way.
+        facts = product.get("_facts")
+        facts_key = isinstance(facts, dict) and bool(facts)
+        if facts_key:
+            leaf = facts.get("leaf_id") or None
+            if leaf is None:
+                continue
+            commodity = _fold(facts.get("commodity"))
+            brand = _normalize_brand(facts.get("brand"))
+            if brand is None:
+                continue
+            variant = _fold(facts.get("variant"))
+            candidates: list[str] = []
+        else:
+            leaf = classify_kava_leaf(
+                product.get("name"), product.get("unit"), product.get("chains")
+            )
+            if leaf is None:
+                # UNCLASSIFIED rows never group (Luna finding on PR #426): with no
+                # resolved leaf, grouping by brand alone would present unrelated
+                # products (e.g. multiple SONAX "Sprej kava" sprays) as one
+                # pack-size card. They stay in ``products`` — grouping is
+                # additive — and simply form no card.
+                continue
+            brand, candidates = _resolve_brand(product)
+            if brand is None:
+                # NO BRAND rows never group (rule 5: never guess); they stay in
+                # ``products`` and simply form no card.
+                continue
+            folded_name = _fold(product.get("name"))
+            variant = _variant_of(folded_name)
+            commodity = ""
         key = (
             leaf,
+            commodity,
             brand,
-            _variant_of(folded_name),
+            variant,
             _unit_family(product.get("unit")),
-            _is_wholesale(folded_name, product.get("chains")),
+            _is_wholesale(_fold(product.get("name")), product.get("chains")),
         )
         bucket = buckets.setdefault(
             key,
@@ -475,7 +498,7 @@ def group_search_cards(products: list[dict[str, Any]]) -> list[dict[str, Any]]:
     for key, bucket in buckets.items():
         if len(bucket["members"]) < 2:
             continue
-        leaf, brand, variant, unit_family, wholesale = key
+        leaf, commodity, brand, variant, unit_family, wholesale = key
         sizes = sorted(set(bucket["quantities"]))
         candidates = sorted(bucket["candidates"])
         result.append(

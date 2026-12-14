@@ -1,0 +1,11 @@
+# green run 2026-12-13T15:46:14+01:00
+## proving command: uv run pytest tests/test_query_intent.py -q
+.........                                                                [100%]
+9 passed in 1.11s
+## full suite: uv run pytest -q -o addopts=
+-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html
+4349 passed, 474 skipped, 7 warnings in 403.82s (0:06:43)
+## ruff
+All checks passed!
+3 files already formatted
+## baseline note: full suite at base 82c93518 (/tmp/base-82c93518) = 4344 passed, 474 skipped; lane head = 4349 passed (+5 net new tests), 474 skipped. The first lane full run showed 1 failed + 3 errors in docker scratch-pg tests (tests/ai0/test_migration_336.py, tests/test_ai_enrichment.py) under concurrent load; all 31 pass in isolation and in the clean rerun.

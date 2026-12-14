@@ -1,0 +1,568 @@
+"""cr#584 (GROCERY F5·D, epic cr#577 scope v2 ruling 1): merge the #582
+classification into a ``cjena.product_facts`` batch, deterministically, and
+load it into a staging DB.
+
+``merge_facts(classified)`` collapses the per-product classification rows into
+product_facts batch rows:
+
+  * one row per ``product_id`` — a repeated product_id whose group disagrees on
+    (leaf_id, review_status) is a conflict and collapses to unknown
+    (confidence 0), never a picked winner;
+  * ``source`` normalised to the CHECK set (rule->rule, off->OFF, retailer /
+    qwen / review pass through, anything else -> rule);
+  * ``commodity`` = the leaf's taxonomy parent (no new generator);
+  * ``clean_name`` / ``variant`` / ``brand`` come from the row when supplied
+    (clean_name v1 = ``products.display_name``; batch 1 leaves them NULL);
+  * ``input_hash`` = sha256 over the canonical row, so shuffling the input
+    yields identical rows and identical hashes (deterministic merge).
+
+``load_staging(dsn, rows, taxonomy_sha, rules_sha, ...)`` applies
+``service/db/migrations/2026-12-13_product_facts.sql``, inserts ``facts_batch``
++ ``product_facts`` (+ ``offer_pack``) for one batch and flips
+``cjena.facts_head`` to it. Flipping the head back to NULL restores the empty
+(batch 0) active set.
+
+Read-only against the frozen snapshot; writes only the target DSN.
+"""
+
+from __future__ import annotations
+
+import argparse
+import asyncio
+import csv
+import hashlib
+import json
+import sys
+from pathlib import Path
+from typing import Any
+
+
+REPO = Path(__file__).resolve().parents[2]
+JOB = Path("/home/tomi/Research/jobs/2026-12-06-cjena-hr")
+MIGRATION = REPO / "service" / "db" / "migrations" / "2026-12-13_product_facts.sql"
+TAXONOMY = REPO / "data" / "taxonomy.yaml"
+OFF_MAP = REPO / "data" / "off_map.yaml"
+
+# source values the product_facts.source CHECK accepts.
+_SOURCES = {"rule", "OFF", "retailer", "qwen", "review"}
+
+
+def _leaf_by_id() -> dict[str, dict]:
+    import yaml
+
+    doc = yaml.safe_load(TAXONOMY.read_text(encoding="utf-8"))
+    return {leaf["id"]: leaf for leaf in doc["leaves"]}
+
+
+def _norm_source(raw: str | None) -> str:
+    """Map a classification source onto the product_facts CHECK set."""
+    s = (raw or "").strip()
+    if s == "off":
+        return "OFF"
+    if s in _SOURCES:
+        return s
+    # blank (abstain) or conflict-unknown etc. -> rule; review_status carries
+    # the unknown/conflict state, source only names the last evidence kind.
+    return "rule"
+
+
+def _input_hash(rec: dict) -> str:
+    parts = [
+        str(rec["product_id"]),
+        rec["leaf_id"] or "",
+        rec["commodity"] or "",
+        rec["variant"] or "",
+        rec["brand"] or "",
+        rec["clean_name"] or "",
+        f"{float(rec['confidence']):.4f}",
+        rec["source"],
+        rec["review_status"],
+    ]
+    return hashlib.sha256("|".join(parts).encode("utf-8")).hexdigest()
+
+
+def merge_facts(
+    classified: list[dict], *, by_id: dict[str, dict] | None = None
+) -> list[dict]:
+    """Merge classification rows into product_facts rows, sorted by product_id.
+
+    Deterministic: the output (and each row's input_hash) is identical no
+    matter how the input rows are ordered.
+    """
+    if by_id is None:
+        by_id = _leaf_by_id()
+    groups: dict[int, list[dict]] = {}
+    for row in classified:
+        groups.setdefault(int(row["product_id"]), []).append(row)
+
+    out: list[dict] = []
+    for product_id in sorted(groups):
+        rows = groups[product_id]
+        # Conflict is disagreement on (leaf_id, review_status) OR on the
+        # product details (commodity/variant/brand/clean_name): a group whose
+        # rows describe different products is quarantined to unknown, never a
+        # picked winner. Rows agreeing everywhere are combined deterministically
+        # — source: OFF wins over rule; confidence: the maximum — so shuffling
+        # the input yields identical rows and identical hashes.
+        keys = {(r.get("leaf"), r.get("review_status")) for r in rows}
+        aux = {
+            (
+                r.get("commodity"),
+                r.get("variant"),
+                r.get("brand"),
+                r.get("clean_name"),
+            )
+            for r in rows
+        }
+        first = dict(rows[0])
+        if len(keys) > 1 or len(aux) > 1:
+            # conflict across the group -> unknown, never a picked winner.
+            # The source records the quarantine decision (``review`` — the
+            # schema's CHECK set), so a quarantined conflict never looks like
+            # a rule decision (Luna PR #605 round 19).
+            conflict = True
+            leaf_id = None
+            review_status = "unknown"
+            source = "review"
+            confidence = 0.0
+        else:
+            conflict = False
+            leaf_id = first.get("leaf") or None
+            review_status = first.get("review_status") or "unknown"
+            sources = {_norm_source(r.get("source")) for r in rows}
+            # Deterministic precedence: the strongest corroborating source wins.
+            source = next(
+                s for s in ("OFF", "retailer", "qwen", "review", "rule") if s in sources
+            )
+            confidence = max(float(r.get("confidence") or 0) for r in rows)
+        leaf = by_id.get(leaf_id) if leaf_id else None
+        rec = {
+            "product_id": product_id,
+            "leaf_id": leaf_id,
+            # commodity is always the leaf's taxonomy parent (Luna PR #605
+            # round 6): a supplied value can misgroup products.
+            "commodity": leaf.get("parent") if leaf else None,
+            "variant": None if conflict else first.get("variant"),
+            "brand": None if conflict else first.get("brand"),
+            "clean_name": None if conflict else first.get("clean_name"),
+            "confidence": confidence,
+            "source": source,
+            "review_status": review_status,
+        }
+        rec["input_hash"] = _input_hash(rec)
+        out.append(rec)
+    return out
+
+
+def _conflict_products(classified: list[dict]) -> int:
+    """Luna PR #605 round 19: a conflicting group collapses to unknown with
+    source='rule' — the product_facts CHECK set has no conflict value, so the
+    provenance is reported SEPARATELY instead of silently stored as a rule
+    decision. Counts products whose group disagrees on (leaf, review_status)
+    or on the product details, exactly as merge_facts groups them."""
+    groups: dict[int, list[dict]] = {}
+    for r in classified:
+        groups.setdefault(int(r["product_id"]), []).append(r)
+    n = 0
+    for rows in groups.values():
+        keys = {(r.get("leaf"), r.get("review_status")) for r in rows}
+        aux = {
+            (r.get("commodity"), r.get("variant"), r.get("brand"), r.get("clean_name"))
+            for r in rows
+        }
+        if len(keys) > 1 or len(aux) > 1:
+            n += 1
+    return n
+
+
+def merge_packs(pack_rows: list[dict]) -> list[dict]:
+    """Map pack.tsv rows onto cjena.offer_pack rows (one per chain_product_id).
+
+    Deterministic: sorted by chain_product_id, input_hash over the canonical
+    row. family/price fields default for batch 1 (no Qwen).
+    """
+    out: list[dict] = []
+    seen: dict[int, list[dict]] = {}
+    for row in pack_rows:
+        cp = int(row["chain_product_id"])
+        raw_count = row.get("pack_count")
+        pack_count = _int(raw_count)
+        # A supplied-but-fractional pack_count is quarantined, never truncated
+        # (Luna PR #605 round 7). An absent one stays None.
+        if raw_count not in (None, "") and pack_count is None:
+            continue
+        inner_qty = _num(row.get("pack_qty"))
+        size = _num(row.get("base_quantity"))
+        # Non-finite supplied quantities/sizes quarantine the row (Luna PR
+        # #605 round 12); an absent one stays None.
+        if row.get("pack_qty") not in (None, "") and inner_qty is None:
+            continue
+        if row.get("base_quantity") not in (None, "") and size is None:
+            continue
+        # Supplied non-positive quantities/sizes quarantine the row (Luna PR
+        # #605 round 15): a 0/negative pack size would poison the unit-price
+        # comparison downstream. Absent stays None; only a SUPPLIED value is
+        # rejected.
+        if inner_qty is not None and inner_qty <= 0:
+            continue
+        if size is not None and size <= 0:
+            continue
+        rec = {
+            "chain_product_id": cp,
+            "family": row.get("family") or None,
+            "inner_qty": inner_qty,
+            "pack_count": pack_count,
+            "size": size,
+            "wholesale_case": False,
+            "evidence": row.get("rule") or None,
+            "price_dependent": False,
+            "price_basis_date": None,
+        }
+        rec["input_hash"] = hashlib.sha256(
+            "|".join(
+                [
+                    str(cp),
+                    rec["family"] or "",
+                    str(rec["inner_qty"]),
+                    str(rec["pack_count"]),
+                    str(rec["size"]),
+                    rec["evidence"] or "",
+                ]
+            ).encode("utf-8")
+        ).hexdigest()
+        seen.setdefault(cp, []).append(rec)
+    for cp in sorted(seen):
+        recs = seen[cp]
+        # Canonical winner: sort the group's rows by their input_hash so the
+        # choice is a pure function of the multiset. If the group disagrees on
+        # any pack field, no row wins — a conflicting chain_product_id is
+        # rejected (quarantined) rather than guessing a package size.
+        keys = {
+            (r["family"], r["inner_qty"], r["pack_count"], r["size"], r["evidence"])
+            for r in recs
+        }
+        if len(keys) > 1:
+            continue
+        recs.sort(key=lambda r: r["input_hash"])
+        out.append(recs[0])
+    return out
+
+
+def _num(v: Any) -> float | None:
+    if v is None or v == "":
+        return None
+    try:
+        f = float(str(v).replace(",", "."))
+    except ValueError:
+        return None
+    # Non-finite quantities/sizes are quarantined, never published (Luna
+    # PR #605 round 12).
+    if f != f or f in (float("inf"), float("-inf")):
+        return None
+    return f
+
+
+def _int(v: Any) -> int | None:
+    """Strict integer parse: a fractional value is NOT truncated (Luna PR
+    #605 round 7 — 1.5 must not become 1); it yields None and the row is
+    quarantined by the caller."""
+    if v is None or v == "":
+        return None
+    s = str(v).strip().replace(",", ".")
+    try:
+        f = float(s)
+    except ValueError:
+        return None
+    if f != f or f in (float("inf"), float("-inf")):
+        return None  # NaN / ±inf are quarantined, never converted (Luna r8)
+    if f != int(f):
+        return None
+    return int(f)
+
+
+async def load_staging(
+    dsn: str,
+    rows: list[dict],
+    taxonomy_sha: str,
+    rules_sha: str,
+    report: dict | None = None,
+    pack_rows: list[dict] | None = None,
+) -> int:
+    """Apply the migration to ``dsn``, insert one facts batch, flip the head."""
+    import asyncpg
+
+    conn = await asyncpg.connect(dsn)
+    try:
+        await conn.execute(MIGRATION.read_text(encoding="utf-8"))
+        batch_id = await conn.fetchval(
+            "INSERT INTO cjena.facts_batch (taxonomy_sha, rules_sha, report) "
+            "VALUES ($1, $2, $3::jsonb) RETURNING id",
+            taxonomy_sha,
+            rules_sha,
+            json.dumps(report or {}),
+        )
+        await conn.executemany(
+            "INSERT INTO cjena.product_facts "
+            "(batch_id, product_id, leaf_id, commodity, variant, brand, "
+            " clean_name, confidence, source, review_status, input_hash) "
+            "VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)",
+            [
+                (
+                    batch_id,
+                    r["product_id"],
+                    r["leaf_id"],
+                    r["commodity"],
+                    r["variant"],
+                    r["brand"],
+                    r["clean_name"],
+                    r["confidence"],
+                    r["source"],
+                    r["review_status"],
+                    r["input_hash"],
+                )
+                for r in rows
+            ],
+        )
+        if pack_rows:
+            await conn.executemany(
+                "INSERT INTO cjena.offer_pack "
+                "(batch_id, chain_product_id, family, inner_qty, pack_count, size, "
+                " wholesale_case, evidence, price_dependent, price_basis_date, input_hash) "
+                "VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)",
+                [
+                    (
+                        batch_id,
+                        p["chain_product_id"],
+                        p["family"],
+                        p["inner_qty"],
+                        p["pack_count"],
+                        p["size"],
+                        p["wholesale_case"],
+                        p["evidence"],
+                        p["price_dependent"],
+                        p["price_basis_date"],
+                        p["input_hash"],
+                    )
+                    for p in pack_rows
+                ],
+            )
+        await conn.execute(
+            "UPDATE cjena.facts_head SET batch_id = $1 WHERE singleton", batch_id
+        )
+        return batch_id
+    finally:
+        await conn.close()
+
+
+def _read_tsv(path: Path) -> list[dict]:
+    with path.open(newline="", encoding="utf-8") as fh:
+        return list(csv.DictReader(fh, delimiter="\t"))
+
+
+def _read_qwen_overlay(path: Path) -> dict[int, dict]:
+    """product_id -> Qwen residue row (the #583 kind_qwen.tsv overlay).
+
+    Published Qwen facts with a leaf participate, plus quarantined rows that
+    carry a leaf and an honest confidence ≥ 0.4 (the 0.8 runner floor held
+    back 176,760 valid-leaf facts; the AC2 criterion DECISION on cr#584
+    relaxes the merge floor to 0.4 — Qwen's honest estimates cluster 0.4-0.78).
+    A product with several rows keeps the highest-confidence one (leaf
+    tie-broken, so the choice is order-independent). Rows with no leaf or a
+    malformed confidence are ignored.
+    """
+    if not path.exists():
+        return {}
+    best: dict[int, dict] = {}
+    for row in _read_tsv(path):
+        if not (row.get("leaf") or "").strip():
+            continue
+        if row.get("review_status") not in ("published", "quarantined"):
+            continue
+        try:
+            pid = int(row["product_id"])
+        except (KeyError, ValueError):
+            continue
+        # Luna PR #605 round 19: a malformed confidence must not crash the
+        # staging load — skip the row (the human queue decides those).
+        try:
+            conf = float(str(row.get("confidence") or ""))
+        except ValueError:
+            continue
+        if conf != conf or conf < 0.4 or conf > 1.0:
+            continue
+        cur = best.get(pid)
+        if cur is None or (conf, row["leaf"]) > (
+            float(cur.get("confidence") or 0),
+            cur["leaf"],
+        ):
+            best[pid] = row
+    return best
+
+
+def _apply_qwen_overlay(
+    classified: list[dict], overlay: dict[int, dict]
+) -> tuple[list[dict], int, int]:
+    """Overlay the Qwen residue onto the rule classification, per PRODUCT.
+
+    Luna PR #605 (BLOCK): the overlay replaces a product's rule rows ONLY
+    when the ENTIRE group is leaf-silent. A single silent row swapping in the
+    Qwen fact while a sibling row still carries a leaf would conflict the
+    group to unknown (or lose the published Qwen fact behind a leaf-bearing
+    sibling). Returns ``(rebuilt_rows, qwen_applied, silent_total)``:
+    ``qwen_applied`` counts products whose silent group the overlay replaced,
+    ``silent_total`` counts every fully-silent product (overlay or not), so
+    the CLI report can state the overlay's real coverage instead of merely
+    claiming it was loaded. Rows are regrouped deterministically by
+    product_id; the merge stays a pure function of the multiset.
+    """
+    groups: dict[int, list[dict]] = {}
+    for r in classified:
+        groups.setdefault(int(r["product_id"]), []).append(r)
+    rebuilt: list[dict] = []
+    applied = 0
+    silent_total = 0
+    for pid in sorted(groups):
+        rows = groups[pid]
+        silent = all(not (r.get("leaf") or "").strip() for r in rows)
+        if silent:
+            silent_total += 1
+        if silent and pid in overlay:
+            rebuilt.append(overlay[pid])
+            applied += 1
+        else:
+            rebuilt.extend(rows)
+    return rebuilt, applied, silent_total
+
+
+def _read_overrides(path: Path) -> dict[int, str]:
+    """product_id -> leaf from data/facts_overrides.tsv (cr#588).
+
+    Human overrides replace word-list patches (owner ruling: the defect loop
+    fixes a product row, not a query rule). Columns: product_id, leaf, source
+    (literal ``human``), note. A malformed row is skipped, never fatal.
+    """
+    if not path.exists():
+        return {}
+    valid = set(_leaf_by_id())
+    out: dict[int, str] = {}
+    for row in _read_tsv(path):
+        if (row.get("source") or "").strip().lower() != "human":
+            continue
+        leaf = (row.get("leaf") or "").strip()
+        if not leaf:
+            continue
+        # Luna PR #617: a typo or invalid category must not publish a product
+        # under a nonexistent leaf — invalid rows are skipped.
+        if leaf not in valid:
+            continue
+        try:
+            out[int(row["product_id"])] = leaf
+        except (KeyError, ValueError):
+            continue
+    return out
+
+
+def _apply_overrides(
+    classified: list[dict], overrides: dict[int, str]
+) -> tuple[list[dict], int]:
+    """Human overrides win over rule/OFF/Qwen (scope-review fable52 ruling).
+
+    An overridden product's rows are REPLACED by a single published fact with
+    the override leaf — the owner case turns green with no classifier change.
+    Returns ``(rebuilt_rows, overrides_applied)``.
+    """
+    groups: dict[int, list[dict]] = {}
+    for r in classified:
+        groups.setdefault(int(r["product_id"]), []).append(r)
+    rebuilt: list[dict] = []
+    applied = 0
+    for pid in sorted(groups):
+        if pid in overrides:
+            rebuilt.append(
+                {
+                    "product_id": pid,
+                    "leaf": overrides[pid],
+                    "review_status": "published",
+                    "source": "review",
+                    "confidence": 1.0,
+                }
+            )
+            applied += 1
+        else:
+            rebuilt.extend(groups[pid])
+    return rebuilt, applied
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser.add_argument(
+        "--dsn", default="postgresql:///cjena_stage_grocery?host=/run/postgresql"
+    )
+    parser.add_argument("--leaf", default=str(JOB / "facts-20261213" / "leaf.tsv"))
+    parser.add_argument("--pack", default=str(JOB / "facts-20261213" / "pack.tsv"))
+    parser.add_argument(
+        "--qwen",
+        default=str(JOB / "facts-20261213" / "kind_qwen.tsv"),
+        help="Qwen residue overlay (#583); merged over the rule classification",
+    )
+    parser.add_argument(
+        "--qwen-retry",
+        default=str(JOB / "facts-20261213" / "kind_qwen_v3.tsv"),
+        help="v3 transport-reject retry overlay (#583); merged after --qwen",
+    )
+    parser.add_argument(
+        "--overrides",
+        default=str(REPO / "data" / "facts_overrides.tsv"),
+        help="human product overrides (#588); win over rule/OFF/Qwen",
+    )
+    parser.add_argument("--no-pack", action="store_true")
+    args = parser.parse_args(argv)
+
+    classified = _read_tsv(Path(args.leaf))
+    overlay = _read_qwen_overlay(Path(args.qwen))
+    # The v3 retry overlay (transport-reject rerun) adds to the v2 overlay:
+    # a product present in both keeps the higher-confidence row (the retry is
+    # a re-answer, not a replacement of the whole set — Luna PR #605 round 20).
+    retry = _read_qwen_overlay(Path(args.qwen_retry))
+    for pid, row in retry.items():
+        cur = overlay.get(pid)
+        if cur is None or float(row.get("confidence") or 0) > float(
+            cur.get("confidence") or 0
+        ):
+            overlay[pid] = row
+    classified, qwen_applied, silent_total = _apply_qwen_overlay(classified, overlay)
+    classified, overrides_applied = _apply_overrides(
+        classified, _read_overrides(Path(args.overrides))
+    )
+    rows = merge_facts(classified)
+    pack_rows = [] if args.no_pack else merge_packs(_read_tsv(Path(args.pack)))
+
+    taxonomy_sha = hashlib.sha256(TAXONOMY.read_bytes()).hexdigest()
+    rules_sha = hashlib.sha256(OFF_MAP.read_bytes()).hexdigest()
+    report = {
+        "products": len(rows),
+        "published": sum(1 for r in rows if r["review_status"] == "published"),
+        "unknown": sum(1 for r in rows if r["review_status"] == "unknown"),
+        "packs": len(pack_rows),
+        "qwen_overlay": len(overlay),
+        "overrides_applied": overrides_applied,
+        "qwen_applied": qwen_applied,
+        "qwen_coverage": (qwen_applied / silent_total) if silent_total else None,
+        "conflicts": _conflict_products(classified),
+    }
+    batch_id = asyncio.run(
+        load_staging(args.dsn, rows, taxonomy_sha, rules_sha, report, pack_rows)
+    )
+    qwen_coverage = report["qwen_coverage"]
+    cov = f"{qwen_coverage:.2%}" if qwen_coverage is not None else "n/a"
+    print(
+        f"loaded batch {batch_id}: {report['products']} product_facts "
+        f"({report['published']} published), {report['packs']} offer_pack, "
+        f"qwen overlay applied to {qwen_applied}/{silent_total} silent products "
+        f"({cov}) -> {args.dsn}"
+    )
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
