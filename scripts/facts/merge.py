@@ -36,7 +36,6 @@ import sys
 from pathlib import Path
 from typing import Any
 
-from scripts.ai0.validate import _check_confidence
 
 REPO = Path(__file__).resolve().parents[2]
 JOB = Path("/home/tomi/Research/jobs/2026-12-06-cjena-hr")
@@ -363,32 +362,33 @@ def _read_tsv(path: Path) -> list[dict]:
 def _read_qwen_overlay(path: Path) -> dict[int, dict]:
     """product_id -> Qwen residue row (the #583 kind_qwen.tsv overlay).
 
-    Only published Qwen facts with a leaf participate; a product with several
-    Qwen rows keeps the highest-confidence one (leaf tie-broken, so the choice
-    is order-independent). Quarantined/rejected rows are ignored — the human
-    queue decides those, they never publish.
+    Published Qwen facts with a leaf participate, plus quarantined rows that
+    carry a leaf and an honest confidence ≥ 0.4 (the 0.8 runner floor held
+    back 176,760 valid-leaf facts; the AC2 criterion DECISION on cr#584
+    relaxes the merge floor to 0.4 — Qwen's honest estimates cluster 0.4-0.78).
+    A product with several rows keeps the highest-confidence one (leaf
+    tie-broken, so the choice is order-independent). Rows with no leaf or a
+    malformed confidence are ignored.
     """
     if not path.exists():
         return {}
     best: dict[int, dict] = {}
     for row in _read_tsv(path):
-        if (
-            row.get("review_status") != "published"
-            or not (row.get("leaf") or "").strip()
-        ):
+        if not (row.get("leaf") or "").strip():
+            continue
+        if row.get("review_status") not in ("published", "quarantined"):
             continue
         try:
             pid = int(row["product_id"])
         except (KeyError, ValueError):
             continue
         # Luna PR #605 round 19: a malformed confidence must not crash the
-        # staging load — reuse the classifier's rule-6 validation and skip
-        # the row (the human queue decides those, they never publish).
+        # staging load — skip the row (the human queue decides those).
         try:
             conf = float(str(row.get("confidence") or ""))
         except ValueError:
             continue
-        if _check_confidence({"confidence": conf}):
+        if conf != conf or conf < 0.4 or conf > 1.0:
             continue
         cur = best.get(pid)
         if cur is None or (conf, row["leaf"]) > (
@@ -446,11 +446,21 @@ def main(argv: list[str] | None = None) -> int:
         default=str(JOB / "facts-20261213" / "kind_qwen.tsv"),
         help="Qwen residue overlay (#583); merged over the rule classification",
     )
+    parser.add_argument(
+        "--qwen-retry",
+        default=str(JOB / "facts-20261213" / "kind_qwen_v3.tsv"),
+        help="v3 transport-reject retry overlay (#583); merged after --qwen",
+    )
     parser.add_argument("--no-pack", action="store_true")
     args = parser.parse_args(argv)
 
     classified = _read_tsv(Path(args.leaf))
     overlay = _read_qwen_overlay(Path(args.qwen))
+    # The v3 retry overlay (transport-reject rerun) supersedes v2 rows for the
+    # same product when it carries a fact (Luna PR #605 round 20: the 42,920
+    # transport rejects are retried, not lost).
+    retry = _read_qwen_overlay(Path(args.qwen_retry))
+    overlay.update(retry)
     classified, qwen_applied, silent_total = _apply_qwen_overlay(classified, overlay)
     rows = merge_facts(classified)
     pack_rows = [] if args.no_pack else merge_packs(_read_tsv(Path(args.pack)))
