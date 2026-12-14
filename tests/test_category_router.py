@@ -34,12 +34,19 @@ import os
 import asyncpg
 import httpx
 
-# Resolve the DSN like tests/conftest.py: CJENA_V2_TEST_DSN / V2_DB_DSN win.
-# Default cjena_api_test (CI's runner is postgres, which owns it); when the
-# OS user lacks CREATE on it (local runs), fall back to a DB the user owns —
-# created on demand — so the fixture DDL always has a home.
-DSN = os.getenv("CJENA_V2_TEST_DSN") or os.getenv("V2_DB_DSN") or ""
-FALLBACK_DSN = "postgresql:///cjena_category_594"
+# The test is fully self-contained: it connects to a POSTGRES MAINTENANCE db
+# (CI: CJENA_CI_DSN=postgresql://postgres:postgres@localhost:5432/postgres;
+# local: peer auth as the OS user), creates the scratch database
+# cjena_category_594 on demand, seeds the guide fixture there and patches the
+# v2 pool to that connection — the shared cjena_api_test is never touched, so
+# the real cjena.product_facts_active VIEW and seeded chain_products/chains
+# there cannot interfere.
+SCRATCH_DB = "cjena_category_594"
+MAINTENANCE_DSNS = (
+    os.getenv("CJENA_CI_DSN"),
+    "postgresql://postgres:postgres@localhost:5432/postgres",
+    "postgresql:///postgres",
+)
 
 # (product_id, leaf_id, review_status, chain_code, listing_name, chain_product_id)
 FIXTURES = [
@@ -122,31 +129,29 @@ def test_category_returns_published_grocery_products_by_parent():
     from service.config import settings
 
     async def _connect_with_fallback() -> asyncpg.Connection:
-        for dsn in (DSN or "postgresql:///cjena_api_test", FALLBACK_DSN):
+        last_exc: BaseException | None = None
+        for maint in filter(None, MAINTENANCE_DSNS):
             try:
-                conn = await asyncpg.connect(dsn)
-            except asyncpg.exceptions.InsufficientPrivilegeError:
-                if dsn == FALLBACK_DSN:
-                    raise
-                # The DB exists but the OS user cannot CREATE in it: use the
-                # user-owned fallback (created on demand below).
-                admin = await asyncpg.connect("postgresql:///postgres")
+                admin = await asyncpg.connect(maint)
+            except (OSError, asyncpg.PostgresError) as exc:
+                last_exc = exc
+                continue
+            try:
                 try:
-                    await admin.execute(
-                        f'CREATE DATABASE "{FALLBACK_DSN.rsplit("/", 1)[1]}"'
-                    )
+                    await admin.execute(f'CREATE DATABASE "{SCRATCH_DB}"')
                 except asyncpg.exceptions.DuplicateDatabaseError:
                     pass
-                finally:
-                    await admin.close()
-                conn = await asyncpg.connect(FALLBACK_DSN)
+                conn = await asyncpg.connect(maint.rsplit("/", 1)[0] + f"/{SCRATCH_DB}")
+            finally:
+                await admin.close()
             try:
                 await _seed(conn)
-            except asyncpg.exceptions.InsufficientPrivilegeError:
+            except asyncpg.PostgresError as exc:
                 await conn.close()
+                last_exc = exc
                 continue
             return conn
-        raise AssertionError("unreachable: every candidate was tried")
+        raise AssertionError(f"no writable maintenance database: {last_exc}")
 
     async def main() -> None:
         conn = await _connect_with_fallback()
