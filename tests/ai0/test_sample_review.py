@@ -46,9 +46,11 @@ from typing import Any, cast
 import pytest
 
 from scripts.ai0.sample_review import (
+    FOUR_AXIS_GATE_THRESHOLD,
     GATE_THRESHOLD,
     PUBLISHABLE_FIELDS,
     SAMPLE_REVIEW_VERSION,
+    SMALL_STRATUM_MAX,
     gate,
     make_packet,
 )
@@ -143,8 +145,8 @@ def test_packet_groups_by_chain_and_category() -> None:
     ]
     packet = make_packet(validated, rate=1.0, seed=3)
     assert packet.strata == (
-        '["konzum","mliječni proizvodi"]',
-        '["spar","mliječni proizvodi"]',
+        '["mliječni proizvodi","unknown","konzum","unit"]',
+        '["mliječni proizvodi","unknown","spar","unit"]',
     )
 
 
@@ -686,7 +688,7 @@ def test_packet_backtick_in_untrusted_value_cannot_break_code_span() -> None:
     assert len(parts) == 3, f"code span broken by untrusted value: {line!r}"
     # The link rides INSIDE the code span as inert text: the span content
     # is the fully encoded key, backtick included.
-    assert parts[1] == '["evil&#96;[x](http://evil.example)",null]'
+    assert parts[1] == '[null,"unknown","evil&#96;[x](http://evil.example)","unit"]'
     # Nothing from the value leaks past the closing delimiter.
     assert "[x](" not in parts[2]
     assert parts[2].startswith(": ")
@@ -705,7 +707,10 @@ def test_packet_backtick_runs_cannot_break_code_span() -> None:
     line = next(ln for ln in packet.markdown.splitlines() if '"a' in ln)
     parts = line.split("`")
     assert len(parts) == 3, f"code span broken by untrusted value: {line!r}"
-    assert parts[1] == '["a&#96;&#96;b&#96;&#96;&#96;c","mliječni proizvodi"]'
+    assert (
+        parts[1]
+        == '["mliječni proizvodi","unknown","a&#96;&#96;b&#96;&#96;&#96;c","unit"]'
+    )
     assert "a``b```c" in packet.jsonl
 
 
@@ -1851,3 +1856,157 @@ def test_gate_rejects_non_standard_json_constants_in_packet_artifact() -> None:
         packet_jsonl=good_jsonl,
     )
     assert list(result) == ['["s","x"]']
+
+
+# ---------------------------------------------------------------------------
+# cr#589 GROCERY Q4·F — four-axis strata (leaf_parent × source × chain ×
+# pack_family), offers-weighted 2 % draw, small-stratum-all, forced
+# confidence-unknown rows, ≥95 % per-stratum gate, quarantined.jsonl.
+# ---------------------------------------------------------------------------
+
+
+def test_four_axis_strata_95_gate(tmp_path) -> None:
+    """cr#589 binding fixture: 3 strata over the 4-axis key
+    ``[leaf_parent, source, chain, pack_family]``.
+
+    * ``["mlijeko","crawl","lidl","unit"]`` — 25 items, offers-weighted
+      (5 items at offers=20, 20 items at offers=1, ~3:1... the heavy
+      group carries 100/120 of the weight): the 2 % draw is
+      offers-proportional, so the heavy group takes the majority of the
+      sample; deterministic under ``seed``.
+    * ``["mlijeko","crawl","lidl","case"]`` — 12 items ≤
+      ``SMALL_STRATUM_MAX``: EVERY row is reviewed.
+    * ``["kava","unknown","spar","unit"]`` — 30 items, 5 with UNKNOWN
+      confidence: forced INTO the packet (they count in the coverage
+      denominator, like the 0.8–0.9 band).
+
+    Gate: a four-axis stratum publishes at EXACTLY 95.0 % (19/20
+    accepted); 189/200 = 94.5 % < 95 % fails. ``quarantined.jsonl`` is
+    emitted beside the outputs and carries the rejected rows with their
+    decisions (the cr#588 override feed)."""
+    # --- stratum 1: offers-weighted draw -------------------------------
+    items1 = []
+    for i in range(25):
+        e = make_entry("lidl", "mlijeko.trajno", 0.95, f"m-{i:02d}")
+        e["leaf_parent"] = "mlijeko"
+        e["source"] = "crawl"
+        e["offers"] = 20 if i < 5 else 1
+        items1.append(e)
+    key1 = '["mlijeko","crawl","lidl","unit"]'
+    packet = make_packet(items1, rate=0.02, seed=17)
+    assert key1 in packet.strata
+    # Seed determinism: same seed -> byte-identical packet.
+    again = make_packet(items1, rate=0.02, seed=17)
+    assert again.jsonl == packet.jsonl
+    assert again.sha256 == packet.sha256
+    # 5 items at offers=20 + 20 at offers=1 -> total 120 offers ->
+    # max(1, floor(0.02 * 120)) = 2 random picks; the heavy group
+    # (100/120 of the weight) takes the majority of the draw across
+    # seeds.
+    heavy_ids = {f"m-{i:02d}" for i in range(5)}
+    heavy_picks = 0
+    total_picks = 0
+    for seed in range(10):
+        p = make_packet(items1, rate=0.02, seed=seed)
+        recs = [json.loads(ln) for ln in p.jsonl.splitlines()]
+        assert len(recs) == 2
+        for r in recs:
+            total_picks += 1
+            if r["identity"] in heavy_ids:
+                heavy_picks += 1
+    assert heavy_picks * 2 > total_picks  # majority of the draw is heavy
+
+    # --- stratum 2: small stratum -> every row reviewed ----------------
+    items2 = []
+    for i in range(12):
+        e = make_entry(
+            "lidl",
+            "mlijeko.trajno",
+            0.95,
+            f"c-{i:02d}",
+            proposal={"pack": {"qty": 6, "unit": "kom", "multipack": None}},
+        )
+        e["leaf_parent"] = "mlijeko"
+        e["source"] = "crawl"
+        e["pack_family"] = "case"
+        items2.append(e)
+    key2 = '["mlijeko","crawl","lidl","case"]'
+    packet2 = make_packet(items1 + items2, rate=0.02, seed=17)
+    assert key2 in packet2.strata
+    recs2 = [json.loads(ln) for ln in packet2.jsonl.splitlines()]
+    small_recs = [r for r in recs2 if r["stratum"] == key2]
+    assert len(small_recs) == 12  # SMALL_STRATUM_MAX = 20 >= 12 -> ALL
+    assert SMALL_STRATUM_MAX == 20
+    for r in small_recs:
+        assert "small_stratum" in r["selected_by"]
+
+    # --- stratum 3: unknown confidence forced into the packet ----------
+    items3 = []
+    for i in range(30):
+        conf = None if i < 5 else 0.95  # 5 confidence-UNKNOWN rows
+        e = make_entry(
+            "spar", "kava.zrno", conf if conf is not None else 0.95, f"k-{i:02d}"
+        )
+        if conf is None:
+            e["confidence"] = None  # unknown — forced in, counts in denominator
+        items3.append(e)
+    key3 = '["kava","unknown","spar","unit"]'
+    packet3 = make_packet(items1 + items2 + items3, rate=0.02, seed=17)
+    assert key3 in packet3.strata
+    recs3 = [json.loads(ln) for ln in packet3.jsonl.splitlines()]
+    third = [r for r in recs3 if r["stratum"] == key3]
+    unknown_ids = {f"k-{i:02d}" for i in range(5)}
+    assert unknown_ids <= {r["identity"] for r in third}  # all forced in
+    for r in third:
+        if r["identity"] in unknown_ids:
+            assert "confidence_unknown" in r["selected_by"]
+            assert r["confidence"] is None
+
+    # --- gate: 95.0 % publishes, 94.5 % (189/200) fails ----------------
+    assert FOUR_AXIS_GATE_THRESHOLD == Fraction(95, 100)
+    assert float(FOUR_AXIS_GATE_THRESHOLD) == 0.95
+    # Legacy 98 % chain×category gate stays available.
+    assert GATE_THRESHOLD == Fraction(98, 100)
+
+    key_pass = '["mlijeko","crawl","lidl","unit"]'
+    key_fail = '["kava","crawl","spar","unit"]'
+    dec = [
+        {"stratum": key_pass, "accepted": True, "identity": f"p-{i}"} for i in range(19)
+    ]
+    dec.append({"stratum": key_pass, "accepted": False, "identity": "p-rej"})
+    dec += [
+        {"stratum": key_fail, "accepted": True, "identity": f"f-{i}"}
+        for i in range(189)
+    ]
+    dec += [
+        {"stratum": key_fail, "accepted": False, "identity": f"f-rej-{i}"}
+        for i in range(11)
+    ]
+    items_map = trusted_items_for(dec)
+    jsonl, digest = trusted_artifact(items_map)
+    bind_all(dec, digest)
+    qpath = tmp_path / "quarantined.jsonl"
+    result = gate(
+        dec,
+        packet_sha256=digest,
+        packet_items=items_map,
+        packet_jsonl=jsonl,
+        quarantine_path=qpath,
+    )
+    # 19/20 = 95.0 % publishes; 189/200 = 94.5 % < 95 % fails.
+    assert list(result) == [key_pass]
+    assert len(result[key_pass]) == 19
+    # quarantined.jsonl: rejected rows + decisions beside the outputs.
+    assert qpath.exists()
+    qrecs = [json.loads(ln) for ln in qpath.read_text().splitlines()]
+    # The published stratum's rejected row, plus EVERY decision of the
+    # failed stratum (none of its items publish).
+    expected_ids = (
+        {"p-rej"} | {f"f-{i}" for i in range(189)} | {f"f-rej-{i}" for i in range(11)}
+    )
+    assert {r["identity"] for r in qrecs} == expected_ids
+    assert len(qrecs) == len(expected_ids)
+    for r in qrecs:
+        assert r["stratum"] in (key_pass, key_fail)
+        assert isinstance(r["accepted"], bool)
+        assert r["quarantine_reason"]

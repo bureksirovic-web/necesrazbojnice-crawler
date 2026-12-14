@@ -1,0 +1,17 @@
+ERROR: found no collectors for /home/tomi/worktrees/necesrazbojnice-crawler/facts-review-589/tests/ai0/test_sample_review.py::test_four_axis_strata_95_gate
+
+
+==================================== ERRORS ====================================
+_______________ ERROR collecting tests/ai0/test_sample_review.py _______________
+ImportError while importing test module '/home/tomi/worktrees/necesrazbojnice-crawler/facts-review-589/tests/ai0/test_sample_review.py'.
+Hint: make sure your test modules/packages have valid Python names.
+Traceback:
+../../../.local/share/uv/python/cpython-3.13.15-linux-x86_64-gnu/lib/python3.13/importlib/__init__.py:88: in import_module
+    return _bootstrap._gcd_import(name[level:], package, level)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+tests/ai0/test_sample_review.py:48: in <module>
+    from scripts.ai0.sample_review import (
+E   ImportError: cannot import name 'FOUR_AXIS_GATE_THRESHOLD' from 'scripts.ai0.sample_review' (/home/tomi/worktrees/necesrazbojnice-crawler/facts-review-589/scripts/ai0/sample_review.py)
+=========================== short test summary info ============================
+ERROR tests/ai0/test_sample_review.py
+1 error in 0.08s

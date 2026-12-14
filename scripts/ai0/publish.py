@@ -71,7 +71,13 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
-from scripts.ai0.sample_review import _project_publishable, _stratum_key, gate
+from scripts.ai0.sample_review import (
+    _derive_leaf_parent,
+    _derive_pack_family,
+    _project_publishable,
+    _stratum_key,
+    gate,
+)
 from scripts.ai0.validate import batch_sha256
 
 __all__ = ["PublishResult", "publish"]
@@ -186,13 +192,34 @@ def _parse_entries(validated: Iterable[object]) -> list[dict[str, Any]]:
             raise ValueError(
                 f"validated entry #{index}: proposal must be a mapping or null"
             )
+        # cr#589: derive the four-axis stratum key exactly the way
+        # ``make_packet`` does for an entry carrying no explicit axis
+        # fields, so the entry stratum matches the packet record's.
+        source_raw = _entry_field(raw, "source")
+        source = (
+            source_raw
+            if isinstance(source_raw, str) and source_raw.strip()
+            else "unknown"
+        )
+        leaf_parent_raw = _entry_field(raw, "leaf_parent")
+        leaf_parent = (
+            leaf_parent_raw
+            if isinstance(leaf_parent_raw, str) and leaf_parent_raw.strip()
+            else _derive_leaf_parent(category)
+        )
         entries.append(
             {
                 "chain": chain,
                 "category": category,
                 "confidence": float(confidence),
                 "identity": identity,
-                "stratum": _stratum_key(chain, category),
+                "stratum": _stratum_key(
+                    chain,
+                    category,
+                    leaf_parent,
+                    source,
+                    _derive_pack_family(raw, proposal),
+                ),
                 "route": str(route),
                 "raw_name": raw.get("raw_name"),
                 "ean": raw.get("ean"),
