@@ -1,0 +1,2 @@
+FAILED tests/test_facts_refresh.py::TestFactsRefresh::test_correction_scan_excludes_listings_newer_than_checkpoint
+1 failed, 14 passed in 1.22s

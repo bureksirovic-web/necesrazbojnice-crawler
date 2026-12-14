@@ -1,0 +1,4 @@
+tests/test_facts_refresh.py:569: AssertionError
+=========================== short test summary info ============================
+FAILED tests/test_facts_refresh.py::TestFactsRefresh::test_correction_scan_detects_price_only_change
+1 failed, 1 passed in 0.39s
