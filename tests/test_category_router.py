@@ -141,7 +141,16 @@ def test_category_returns_published_grocery_products_by_parent():
                     await admin.execute(f'CREATE DATABASE "{SCRATCH_DB}"')
                 except asyncpg.exceptions.DuplicateDatabaseError:
                     pass
-                conn = await asyncpg.connect(maint.rsplit("/", 1)[0] + f"/{SCRATCH_DB}")
+                # Replace ONLY the database name, preserving every other
+                # connection parameter of the maintenance DSN. Split on the
+                # last "/": the prefix keeps scheme+credentials+host (and the
+                # empty-host peer-auth form "postgresql://"), then append the
+                # scratch DB name. "postgresql:///postgres" ->
+                # "postgresql:///cjena_category_594" (peer auth);
+                # "postgresql://postgres:pw@host:5432/postgres" ->
+                # "postgresql://postgres:pw@host:5432/cjena_category_594".
+                prefix = maint.rsplit("/", 1)[0]
+                conn = await asyncpg.connect(f"{prefix}/{SCRATCH_DB}")
             finally:
                 await admin.close()
             try:
