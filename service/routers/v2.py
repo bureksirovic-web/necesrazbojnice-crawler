@@ -82,7 +82,12 @@ from service import osm_municipality
 from service.basket_lines import BasketLinesRequest, basket_lines_response
 from service.basket_opt import StorePrices, optimize_basket
 from service.category_search import CategoryIntent, category_intent
-from service.chain_categories import get_chain_category
+from service.chain_categories import (
+    CATEGORIES,
+    FUEL_SEARCH_CHAINS,
+    SEARCH_CATEGORY_PARAMS,
+    get_chain_category,
+)
 from service.chain_names import chain_display_name
 from service.compare_trip import (
     DEFAULT_KM_COST,
@@ -4104,24 +4109,14 @@ async def _add_search_store_identity(
 # though bigbang/centar_tehnike/hgspot/instar/links carry the SKUs nationally.
 #
 # The param maps the web's retail-category names onto the chain registry
-# categories (service/chain_categories.py). Unknown values are a 422
+# categories. #593: the mapping is the single shared registry in
+# service/chain_categories.py (SEARCH_CATEGORY_PARAMS), which also carries the
+# 13 hr web tile slugs and the legacy aliases; the router's former duplicate
+# mapping 422'd six of those slugs. Unknown values are a 422
 # (IMPLEMENTATION decision for crawler#544: fail loudly rather than silently
 # ignore a typo'd filter — the web owns the user-facing wording).
 # --------------------------------------------------------------------------
-_SEARCH_CATEGORY_PARAMS: dict[str, str] = {
-    "elektronika": "electronics_home",
-    "namjestaj": "electronics_home",
-    "sport": "sport",
-    "odjeca": "fashion",
-    "auto": "auto",
-    "knjige": "books",
-    "drogerija": "drugstore",
-    "ljekarna": "pharmacy",
-    "beba": "baby_toys",
-    "ljubimci": "pets",
-    "grocery": "grocery",
-    "hrana": "grocery",
-}
+_SEARCH_CATEGORY_PARAMS = SEARCH_CATEGORY_PARAMS
 
 # Categories never eligible for the national fallback (guide decision: use
 # get_chain_category; exclude grocery and unknown "other").
@@ -4140,6 +4135,17 @@ def _resolve_search_category(category: str) -> str:
             ),
         )
     return mapped
+
+
+def _chain_matches_search_category(code: str, category_mapped: str) -> bool:
+    """Category eligibility of a chain code for a resolved `category` value.
+
+    "fuel" (gorivo) has no chain-registry membership: per the parent DECISION
+    on cr#593 it is a search-only selector restricted to FUEL_SEARCH_CHAINS.
+    """
+    if category_mapped not in CATEGORIES:
+        return code in FUEL_SEARCH_CHAINS
+    return get_chain_category(code) == category_mapped
 
 
 @router.get(
@@ -4164,11 +4170,13 @@ async def search_products(
     category: str | None = Query(
         None,
         description=(
-            "Retail category (elektronika, namjestaj, sport, odjeca, auto, "
-            "knjige, drogerija, ljekarna, beba, ljubimci, grocery, hrana); "
-            "restricts candidates to chains of that registry category and "
-            "enables the national fallback for non-grocery chains. Unknown "
-            "value -> 422."
+            "Retail category; the 13 hr web slugs (namirnice, drogerija, "
+            "ljekarne, gradevinski-materijal, namjestaj, elektronika, sport, "
+            "odjeca-obuca, bebe, ljubimci, auto, knjige, gorivo) plus legacy "
+            "aliases (grocery, hrana, ljekarna, odjeca, beba). Restricts "
+            "candidates to chains of that registry category and enables the "
+            "national fallback for non-grocery chains; gorivo is a search-only "
+            "fuel selector restricted to ina and petrol. Unknown value -> 422."
         ),
     ),
     date: dt.date | None = Query(None, description="Price date, defaults to today"),
@@ -4238,7 +4246,7 @@ async def search_products(
         eligible = {
             r["id"]
             for r in chain_rows
-            if get_chain_category(r["code"]) == category_mapped
+            if _chain_matches_search_category(r["code"], category_mapped)
         }
         if chain_ids is not None:
             eligible &= set(chain_ids)
@@ -4388,7 +4396,7 @@ async def search_products(
                 if get_chain_category(r["code"]) not in _NATIONAL_EXCLUDED_CATEGORIES
                 and (
                     category_mapped is None
-                    or get_chain_category(r["code"]) == category_mapped
+                    or _chain_matches_search_category(r["code"], category_mapped)
                 )
                 and (chain_ids is None or r["id"] in chain_ids)
             ]
