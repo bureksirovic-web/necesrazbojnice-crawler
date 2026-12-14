@@ -415,12 +415,40 @@ jobs:
         # tests/test_grocery_scope.py pins it against the committed snapshot of
         # web main's ops/oracle/grocery_chains.json (tests/fixtures/...). The
         # snapshot is refreshed by the web-side reconciliation PR (hr#1764),
-        # which regenerates the JSON from this YAML. The grocery-scope-parity
-        # job below is the enforced drift check: it fetches web main's JSON and
-        # fails this run when the fixture no longer matches.
+        # which regenerates the JSON from this YAML. This job ALSO compares the
+        # fixture against web main's live JSON when a token can read the private
+        # web repo (CJENA_WEB_READ_TOKEN, needs-admin cr#612; the runner token
+        # 404s until then), so fixture staleness fails the PR. The
+        # grocery-scope-parity job below is the scheduled/dispatch variant of
+        # the same live comparison.
+        env:
+          WEB_TOKEN: ${{ secrets.CJENA_WEB_READ_TOKEN }}
+          GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
           uv run pytest tests/test_grocery_scope.py -q
+          TOKEN="${WEB_TOKEN:-$GH_TOKEN}"
+          if curl -fsSL -H "Authorization: Bearer $TOKEN" \
+               -H "Accept: application/vnd.github.raw+json" \
+               "https://api.github.com/repos/bureksirovic-web/necesrazbojnice/contents/ops/oracle/grocery_chains.json?ref=main" \
+               -o web_grocery_chains.json; then
+            python3 - <<'PY'
+          import json, sys
+          web = json.load(open("web_grocery_chains.json"))
+          fixture = json.load(open("tests/fixtures/grocery_chains_web.json"))
+          if not isinstance(web, list) or not all(isinstance(c, str) for c in web):
+              print("web main's grocery_chains.json is not a JSON list of strings", file=sys.stderr)
+              sys.exit(1)
+          if sorted(web) != sorted(fixture):
+              print("DRIFT: web main != committed fixture", file=sys.stderr)
+              print("web-only:", sorted(set(web) - set(fixture)), file=sys.stderr)
+              print("fixture-only:", sorted(set(fixture) - set(web)), file=sys.stderr)
+              sys.exit(1)
+          print(f"live parity OK: {len(web)} chains identical")
+          PY
+          else
+            echo "::warning::web repo not readable by the available token — live parity deferred to grocery-scope-parity (cr#612)"
+          fi
 
   grocery-scope-parity:
     name: grocery-scope-parity (web main JSON == committed fixture)
