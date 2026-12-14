@@ -29,6 +29,11 @@ def _bucket(task: dict) -> str:
     pid = (task.get("product_id") or "").strip()
     if pid and not leaf:
         return "facts"
+    # Luna PR #617 round 3: a known product whose leaf is present but WRONG
+    # (expected_leaf given and different) is a facts defect, not presentation.
+    expected = (task.get("expected_leaf") or "").strip()
+    if pid and leaf and expected and expected != leaf:
+        return "facts"
     if not pid and (task.get("query") or "").strip():
         return "intent"
     if (

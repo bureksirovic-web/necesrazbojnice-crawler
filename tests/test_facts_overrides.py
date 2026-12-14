@@ -137,3 +137,26 @@ class TestTriageCli(unittest.TestCase):
             encoding="utf-8",
         )
         self.assertEqual(_read_overrides(p), {9584: "voce.banane"})
+
+    def test_wrong_leaf_routes_to_facts(self):
+        # Luna PR #617 round 3: a known product with an explicitly wrong leaf
+        # is a facts defect, not presentation.
+        tasks = [
+            {
+                "task": "t1",
+                "product_id": "5",
+                "leaf": "meso.piletina",
+                "expected_leaf": "voce.banane",
+                "query": "banane",
+            },
+            {
+                "task": "t2",
+                "product_id": "6",
+                "leaf": "voce.banane",
+                "expected_leaf": "voce.banane",
+                "query": "banane",
+            },
+        ]
+        groups = triage(tasks)
+        self.assertEqual([t["task"] for t in groups["facts"]], ["t1"])
+        self.assertEqual([t["task"] for t in groups["web"]], ["t2"])
