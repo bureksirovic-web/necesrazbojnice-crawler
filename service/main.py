@@ -11,7 +11,7 @@ from fastapi.exceptions import HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 import uvicorn
 
-from service.routers import v2, users
+from service.routers import category, v2, users
 from service.config import settings
 
 # ---------------------------------------------------------------------------
@@ -414,6 +414,8 @@ if not settings.public_mode:
     app.include_router(v1.router, prefix="/v1")
 # Cjena.hr public read-only API (unauthenticated, cjena_ro, rate-limited).
 app.include_router(v2.router, prefix="/v2")
+# cr#594 [GROCERY R2·B]: category pages by leaf — products by taxonomy parent.
+app.include_router(category.router, prefix="/v2")
 # Cjena.hr registration (issue #66): the first unauthenticated WRITE route.
 # Mounted under /v2 so it shares the v2 rate limiter and OpenAPI grouping;
 # the write path itself is the INSERT-only cjena_reg pool, never cjena_rw.
