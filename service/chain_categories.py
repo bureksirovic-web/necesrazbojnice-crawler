@@ -168,6 +168,94 @@ CHAIN_CATEGORIES: dict[str, str] = {
 }
 
 
+# ---------------------------------------------------------------------------
+# #593 (GROCERY R0·B): the single category registry shared by the crawler API
+# (/v2/search/ `category` param) and the hr web tiles (web/lib/categories.ts).
+# Before #593 the router carried a duplicate mapping that only knew the older
+# slug set, so six hr tile slugs (namirnice, ljekarne, gradevinski-materijal,
+# odjeca-obuca, bebe, gorivo) 422'd.
+#
+# Parent DECISION on cr#593: gorivo stays a search-only fuel selector
+# restricted to chains ina and petrol (they map to grocery in
+# CHAIN_CATEGORIES above). The grocery-scope YAML exclusion (#577 ruling 4)
+# applies to the grocery chain list, NOT to this search-category parameter
+# surface: the fuel selector is a search affordance that never yields grocery
+# lines. "fuel" is therefore a resolver value with no chain-registry
+# membership; the router special-cases it against FUEL_SEARCH_CHAINS.
+# ---------------------------------------------------------------------------
+
+#: hr web tile slug (and legacy alias) -> chain-registry category (or "fuel").
+#: Keys not in WEB_CATEGORY_CODES are legacy aliases, excluded from the
+#: generated web codes but still accepted by the resolver.
+SEARCH_CATEGORY_PARAMS: dict[str, str] = {
+    "namirnice": "grocery",
+    "grocery": "grocery",
+    "hrana": "grocery",
+    "drogerija": "drugstore",
+    "ljekarna": "pharmacy",
+    "ljekarne": "pharmacy",
+    "gradevinski-materijal": "electronics_home",
+    "namjestaj": "electronics_home",
+    "elektronika": "electronics_home",
+    "sport": "sport",
+    "odjeca": "fashion",
+    "odjeca-obuca": "fashion",
+    "beba": "baby_toys",
+    "bebe": "baby_toys",
+    "ljubimci": "pets",
+    "auto": "auto",
+    "knjige": "books",
+    "gorivo": "fuel",
+}
+
+#: The 13 web-facing slugs exported to the hr generator; exactly the slugs of
+#: web/lib/categories.ts CHAIN_CATEGORIES (ENRICHED guide, cr#593).
+WEB_CATEGORY_CODES: frozenset[str] = frozenset(
+    {
+        "namirnice",
+        "drogerija",
+        "ljekarne",
+        "gradevinski-materijal",
+        "namjestaj",
+        "elektronika",
+        "sport",
+        "odjeca-obuca",
+        "bebe",
+        "ljubimci",
+        "auto",
+        "knjige",
+        "gorivo",
+    }
+)
+
+#: Chains the search-only `gorivo` fuel selector is restricted to (parent
+#: DECISION on cr#593: "exactly as today (chain_categories.py:51,63)").
+FUEL_SEARCH_CHAINS: tuple[str, ...] = ("ina", "petrol")
+
+
+def registry_export() -> dict[str, object]:
+    """Deterministic JSON-serializable export of the shared registry.
+
+    Consumed by the hr generator (web/scripts/generate-category-codes.mjs)
+    to produce web/lib/category-codes.generated.ts. Sorted keys everywhere so
+    repeated generations are byte-identical (ENRICHED edge case 5).
+    """
+    web_codes = {
+        slug: SEARCH_CATEGORY_PARAMS[slug] for slug in sorted(WEB_CATEGORY_CODES)
+    }
+    aliases = {
+        alias: SEARCH_CATEGORY_PARAMS[alias]
+        for alias in sorted(
+            key for key in SEARCH_CATEGORY_PARAMS if key not in WEB_CATEGORY_CODES
+        )
+    }
+    return {
+        "aliases": aliases,
+        "search_only_fuel": {"chains": list(FUEL_SEARCH_CHAINS), "codes": ["gorivo"]},
+        "web_codes": web_codes,
+    }
+
+
 def get_chain_category(code: str) -> str:
     """Return the category of a chain code; unknown chains are "other".
 
@@ -182,3 +270,13 @@ def get_chain_category(code: str) -> str:
         One of :data:`CATEGORIES`.
     """
     return CHAIN_CATEGORIES.get(code.strip().lower(), "other")
+
+
+if __name__ == "__main__":  # pragma: no cover - deterministic export entrypoint
+    import json
+    import sys
+
+    json.dump(
+        registry_export(), sys.stdout, ensure_ascii=False, indent=2, sort_keys=True
+    )
+    sys.stdout.write("\n")
