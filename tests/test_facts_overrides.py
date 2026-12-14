@@ -93,3 +93,28 @@ class TestTriage(unittest.TestCase):
         self.assertEqual([t["task"] for t in groups["intent"]], ["t2"])
         self.assertEqual([t["task"] for t in groups["ranking"]], ["t3"])
         self.assertEqual([t["task"] for t in groups["web"]], ["t4"])
+
+
+class TestTriageCli(unittest.TestCase):
+    def test_cli_single_arg_opens_the_file(self):
+        import subprocess
+        import sys
+        import tempfile
+        from pathlib import Path
+
+        with tempfile.TemporaryDirectory() as td:
+            p = Path(td) / "tasks.tsv"
+            p.write_text(
+                "task\tproduct_id\tleaf\tquery\ndefect\n"
+                "t1\t9584\t\tbanane\t\n"
+                "t2\t\t\tcokolino\tintent\n",
+                encoding="utf-8",
+            )
+            r = subprocess.run(
+                [sys.executable, "scripts/facts/triage.py", str(p)],
+                capture_output=True, text=True,
+            )
+            self.assertEqual(r.returncode, 0, r.stderr)
+            self.assertIn("== facts (1) ==", r.stdout)
+            self.assertIn("t1", r.stdout)
+            self.assertIn("== intent (1) ==", r.stdout)

@@ -56,10 +56,10 @@ def triage(tasks: list[dict]) -> dict[str, list[dict]]:
 
 def main(argv: list[str] | None = None) -> int:
     args = sys.argv[1:] if argv is None else argv
-    if len(args) != 2:
+    if len(args) != 1:
         print("usage: triage.py <tasks.tsv>", file=sys.stderr)
         return 2
-    tasks = list(csv.DictReader(open(args[1], encoding="utf-8"), delimiter="\t"))
+    tasks = list(csv.DictReader(open(args[0], encoding="utf-8"), delimiter="\t"))
     groups = triage(tasks)
     for name in ("facts", "intent", "ranking", "web"):
         print(f"== {name} ({len(groups[name])}) ==")
