@@ -91,8 +91,10 @@ class TestTriage(unittest.TestCase):
         groups = triage(tasks)
         self.assertEqual([t["task"] for t in groups["facts"]], ["t1"])
         self.assertEqual([t["task"] for t in groups["intent"]], ["t2"])
-        self.assertEqual([t["task"] for t in groups["ranking"]], ["t3"])
-        self.assertEqual([t["task"] for t in groups["web"]], ["t4"])
+        # Luna PR #617: pid+leaf with no explicit defect/reason is
+        # presentation-only (web), never silently ranking.
+        self.assertEqual([t["task"] for t in groups["ranking"]], [])
+        self.assertEqual([t["task"] for t in groups["web"]], ["t3", "t4"])
 
 
 class TestTriageCli(unittest.TestCase):
@@ -119,3 +121,19 @@ class TestTriageCli(unittest.TestCase):
             self.assertIn("== facts (1) ==", r.stdout)
             self.assertIn("t1", r.stdout)
             self.assertIn("== intent (1) ==", r.stdout)
+
+    def test_override_invalid_leaf_is_skipped(self):
+        # Luna PR #617: a typo or invalid category must not publish a product
+        # under a nonexistent leaf.
+        import tempfile
+        from pathlib import Path
+
+        td = tempfile.mkdtemp()
+        p = Path(td) / "facts_overrides.tsv"
+        p.write_text(
+            "product_id\tleaf\tsource\tnote\n"
+            "9584\tvoce.banane\thuman\tvalid\n"
+            "1234\tvoce.bananaa\thuman\ttypo\n",
+            encoding="utf-8",
+        )
+        self.assertEqual(_read_overrides(p), {9584: "voce.banane"})

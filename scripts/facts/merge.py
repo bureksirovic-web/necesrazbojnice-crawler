@@ -443,12 +443,17 @@ def _read_overrides(path: Path) -> dict[int, str]:
     """
     if not path.exists():
         return {}
+    valid = set(_leaf_by_id())
     out: dict[int, str] = {}
     for row in _read_tsv(path):
         if (row.get("source") or "").strip().lower() != "human":
             continue
         leaf = (row.get("leaf") or "").strip()
         if not leaf:
+            continue
+        # Luna PR #617: a typo or invalid category must not publish a product
+        # under a nonexistent leaf — invalid rows are skipped.
+        if leaf not in valid:
             continue
         try:
             out[int(row["product_id"])] = leaf

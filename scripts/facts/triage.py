@@ -37,8 +37,8 @@ def _bucket(task: dict) -> str:
         and (task.get("reason") or "").strip() in ("order", "ranking", "cheapest")
     ):
         return "ranking"
-    if pid and leaf:
-        return "ranking"
+    # Luna PR #617: a product with a known, correct leaf and no explicit
+    # defect is presentation-only by default — never silently ranking.
     return "web"
 
 
