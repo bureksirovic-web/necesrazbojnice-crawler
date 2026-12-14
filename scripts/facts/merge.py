@@ -456,11 +456,16 @@ def main(argv: list[str] | None = None) -> int:
 
     classified = _read_tsv(Path(args.leaf))
     overlay = _read_qwen_overlay(Path(args.qwen))
-    # The v3 retry overlay (transport-reject rerun) supersedes v2 rows for the
-    # same product when it carries a fact (Luna PR #605 round 20: the 42,920
-    # transport rejects are retried, not lost).
+    # The v3 retry overlay (transport-reject rerun) adds to the v2 overlay:
+    # a product present in both keeps the higher-confidence row (the retry is
+    # a re-answer, not a replacement of the whole set — Luna PR #605 round 20).
     retry = _read_qwen_overlay(Path(args.qwen_retry))
-    overlay.update(retry)
+    for pid, row in retry.items():
+        cur = overlay.get(pid)
+        if cur is None or float(row.get("confidence") or 0) > float(
+            cur.get("confidence") or 0
+        ):
+            overlay[pid] = row
     classified, qwen_applied, silent_total = _apply_qwen_overlay(classified, overlay)
     rows = merge_facts(classified)
     pack_rows = [] if args.no_pack else merge_packs(_read_tsv(Path(args.pack)))
