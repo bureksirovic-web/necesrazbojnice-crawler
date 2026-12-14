@@ -160,6 +160,7 @@ from service.price_flags import (
     PriceRow,
     classify_akcija,
 )
+from service.product_facts import OfferPack, pack_for
 from service.ratelimit import SlidingWindowRateLimiter
 
 logger = logging.getLogger(__name__)
@@ -1453,6 +1454,67 @@ def _representative_distance(
     return float(meters) if meters is not None else math.inf
 
 
+#: cr#597 (GROCERY R6·B): the reviewed pack fact's family token -> the base
+#: unit token ``canonicalise_pack`` resolves through its own alias table.
+_REVIEWED_FAMILY_UNIT = {"mass": "kg", "volume": "l", "piece": "kom"}
+
+
+async def _reviewed_packs(cp_ids: Sequence[int]) -> dict[int, OfferPack]:
+    """ONE request-scoped ``pack_for`` read keyed by the quoted listings.
+
+    cr#597: the search/product/basket views read the reviewed offer pack
+    (``cjena.offer_pack_active`` via service.product_facts) instead of
+    re-parsing listing names at request time. The basket-lines pattern
+    (cr#579): ONE bulk call per request, never a query per row; unknown,
+    stale and quarantined listings map to no entry and keep today's
+    listing-parse fallback.
+    """
+    ids = [int(i) for i in cp_ids]
+    if not ids:
+        return {}
+    try:
+        rows = await pack_for(ids)
+    except Exception:  # noqa: BLE001 - #1210 convention: fail open
+        # The facts read is unavailability-tolerant BY DESIGN: a DB error
+        # reads as "no published pack row" and keeps today's listing-name
+        # parse, never a failed request.
+        logger.warning(
+            "cr#597 reviewed pack read failed for %d listings — falling "
+            "back to listing-name parse",
+            len(ids),
+            exc_info=True,
+        )
+        return {}
+    return {p.chain_product_id: p for p in rows if p is not None}
+
+
+def _reviewed_pack_inputs(
+    pack: OfferPack, head: Mapping[str, Any] | None
+) -> tuple[str, str] | None:
+    """(quantity, unit) canonicalise inputs from a published OfferPack row.
+
+    The reviewed size is the TOTAL pack size in the family's base unit
+    (``size``, falling back to inner_qty x pack_count); it is fed as an
+    explicit sold quantity with the family's base unit (the pack row's
+    ``family`` when set, else the listing's own unit token). The listing
+    NAME is deliberately not an input: a measured name size would otherwise
+    outrank the reviewed fact in a conflicting dimension (pack_size rule),
+    and the reviewed pack IS the ruling. None when the row carries no usable
+    size or no resolvable unit — the caller then keeps today's parse.
+    """
+    size = pack.size
+    if size is None and pack.inner_qty is not None:
+        size = Decimal(str(pack.inner_qty)) * Decimal(pack.pack_count or 1)
+    if size is None or size <= 0:
+        return None
+    unit = _REVIEWED_FAMILY_UNIT.get((pack.family or "").strip().lower())
+    if unit is None:
+        unit = (head or {}).get("unit")
+    if not unit:
+        return None
+    return str(size), unit
+
+
 def _aggregate_chains(
     cps: list[dict[str, Any]],
     latest_rows: list[dict[str, Any]],
@@ -1463,6 +1525,7 @@ def _aggregate_chains(
     locations: dict[int, dict[str, Any]] | None = None,
     search_offer_identity: bool = False,
     search_store_id: int | None = None,
+    packs_by_cp: dict[int, OfferPack] | None = None,
 ) -> dict[str, list[dict[str, Any]]]:
     """Group per-chain-product latest-price rows into per-chain response rows.
 
@@ -1547,17 +1610,42 @@ def _aggregate_chains(
             )
             ref_price = best["anchor_price"]
             ref_date = best["anchor_price_date"]
-        head = cp_by_id[
-            (cheapest if cheapest is not None else rows[0])["chain_product_id"]
+        # cr#597 (Luna FIX): price and pack travel together — the quoted
+        # price row AND the reviewed pack are read for THE SAME listing
+        # (the one supplying the chain's cheapest positive price; the first
+        # row when nothing is priced). A chain listing the same product
+        # under several codes with DIFFERENT reviewed packs must publish
+        # the cheapest listing's pack size, never another listing's.
+        quoted_cp_id = (cheapest if cheapest is not None else rows[0])[
+            "chain_product_id"
         ]
-        canonical = canonicalise_pack(
-            name=head["name"],
-            quantity=head["quantity"],
-            unit=head["unit"],
-            chain_code=code,
-            price_row=cheapest,
-            product_name=product_name,
+        head = cp_by_id[quoted_cp_id]
+        # cr#597: a published OfferPack row for the quoted listing is the
+        # canonical pack input (the reviewed fact wins); unknown/stale/
+        # quarantined (no row) keeps today's listing-name parse unchanged.
+        reviewed = (
+            _reviewed_pack_inputs(packs_by_cp[quoted_cp_id], head)
+            if packs_by_cp is not None and quoted_cp_id in packs_by_cp
+            else None
         )
+        if reviewed is not None:
+            canonical = canonicalise_pack(
+                name=None,
+                quantity=reviewed[0],
+                unit=reviewed[1],
+                chain_code=code,
+                price_row=cheapest,
+                product_name=product_name,
+            )
+        else:
+            canonical = canonicalise_pack(
+                name=head["name"],
+                quantity=head["quantity"],
+                unit=head["unit"],
+                chain_code=code,
+                price_row=cheapest,
+                product_name=product_name,
+            )
         base_quantity = canonical.size
         unit = canonical.unit_base
         if unit == "l":
@@ -1934,6 +2022,7 @@ def _pack_parity_fields(
     chain_code: str,
     price_row: dict[str, Any],
     product_name: str | None,
+    pack: OfferPack | None = None,
 ) -> dict[str, Any]:
     """Canonical pack projection for one priced basket item (#285, RC3-T3a).
 
@@ -1950,7 +2039,11 @@ def _pack_parity_fields(
     ``basket()``): both paths feed the SAME ``canonicalise_pack`` inputs —
     the quoted row's listing ``name``/``quantity``/``unit``, the chain code,
     the quoted price row (for the #45 fallback signature) and the product
-    title. ``unit_price_min`` divides the quoted row's effective price by
+    title. cr#597 (GROCERY R6·B): when the quoted listing has a published
+    ``OfferPack`` row (read with the SAME request-scoped ``pack_for``
+    answer on both paths), the reviewed pack replaces the listing-name
+    parse as the canonicalise inputs — the invariant stays: the same pack
+    answer on every view. ``unit_price_min`` divides the quoted row's effective price by
     ``base_quantity`` — the search row's ``min_price / base_quantity``
     computation. The legacy field names (``unit``, ``base_quantity``,
     ``unit_price_min``) are the search path's names; ``price``/``unit_price``
@@ -1967,14 +2060,29 @@ def _pack_parity_fields(
     """
     name = cp.get("name") if cp else None
     raw_unit = cp.get("unit") if cp else None
-    canonical = canonicalise_pack(
-        name=name,
-        quantity=cp.get("quantity") if cp else None,
-        unit=raw_unit,
-        chain_code=chain_code,
-        price_row=price_row,
-        product_name=product_name,
-    )
+    # cr#597: the SAME reviewed-pack-first rule as ``_aggregate_chains`` —
+    # a published OfferPack row for the quoted listing is the canonical
+    # input; no row keeps today's listing-name parse unchanged, so both
+    # paths keep answering with the SAME pack for the same listing.
+    reviewed = _reviewed_pack_inputs(pack, cp) if pack is not None else None
+    if reviewed is not None:
+        canonical = canonicalise_pack(
+            name=None,
+            quantity=reviewed[0],
+            unit=reviewed[1],
+            chain_code=chain_code,
+            price_row=price_row,
+            product_name=product_name,
+        )
+    else:
+        canonical = canonicalise_pack(
+            name=name,
+            quantity=cp.get("quantity") if cp else None,
+            unit=raw_unit,
+            chain_code=chain_code,
+            price_row=price_row,
+            product_name=product_name,
+        )
     base_quantity = canonical.size
     unit = canonical.unit_base
     if unit == "l":
@@ -3612,6 +3720,12 @@ async def _build_products_response(
                 )
             )
     chain_id_to_code = await _chain_id_to_code()
+    # cr#597: ONE request-scoped reviewed-pack read keyed by the listings
+    # that can actually be QUOTED — the chain_product_ids of the price rows
+    # (Luna FIX: not every cp_row candidate; unpriced listings never reach
+    # the assembled response). The cr#579 basket-lines pattern; listings
+    # without a published pack row keep today's listing-name parse.
+    packs_by_cp = await _reviewed_packs(sorted({r["chain_product_id"] for r in latest}))
 
     return _assemble_products(
         product_ids,
@@ -3628,6 +3742,7 @@ async def _build_products_response(
         search_store_id=search_store_id,
         canonical_names=canonical_names,
         national_product_ids=national_product_ids,
+        packs_by_cp=packs_by_cp,
     )
 
 
@@ -3647,6 +3762,7 @@ def _assemble_products(
     search_store_id: int | None = None,
     canonical_names: dict[str, tuple[str, str | None]] | None = None,
     national_product_ids: frozenset[int] = frozenset(),
+    packs_by_cp: dict[int, OfferPack] | None = None,
 ) -> list[dict[str, Any]]:
     listings_by_product: dict[int, list[dict[str, Any]]] = {}
     for cp in cp_rows:
@@ -3683,6 +3799,7 @@ def _assemble_products(
             locations=locations,
             search_offer_identity=search_offer_identity,
             search_store_id=search_store_id,
+            packs_by_cp=packs_by_cp,
         )
         chains_rows = [row for code in sorted(grouped) for row in grouped[code]]
         payload = _product_payload(product, chains_rows)
@@ -5985,6 +6102,18 @@ async def basket(
     price_index: dict[tuple[int, str], dict[str, Any]] = _cheapest_price_rows(
         price_rows, ean_by_cp
     )
+    # cr#597: ONE request-scoped reviewed-pack read keyed by the listings
+    # that can actually be QUOTED for an item — the chain_product_ids of
+    # the parity pool and of the item price rows (Luna FIX: not every cp
+    # candidate). The cr#579 basket-lines pattern; the quoted row's pack is
+    # looked up here, listings without a published pack row keep today's
+    # listing-name parse.
+    packs_by_cp = await _reviewed_packs(
+        sorted(
+            {r["chain_product_id"] for r in parity_pool}
+            | {r["chain_product_id"] for r in price_rows}
+        )
+    )
 
     # cjena-crawler#285 (RC3-T3a) + Luna FIX #7 (PR #383): the basket's
     # parity fields quote the SAME price row a town-scoped /v2/search
@@ -6062,6 +6191,7 @@ async def basket(
                             chain_code=sr["chain_code"],
                             price_row=quote_row,
                             product_name=product_name_by_ean.get(ean),
+                            pack=packs_by_cp.get(quote_row["chain_product_id"]),
                         ),
                         **_offer_location(
                             locations.get(sr["store_id"], {"town_name": t["name"]})
