@@ -34,14 +34,12 @@ import os
 import asyncpg
 import httpx
 
-# Resolve the DSN like tests/conftest.py: CJENA_V2_TEST_DSN wins, then
-# TEST_DB (default cjena_api_test). In CI the runner is postgres, which owns
-# cjena_api_test; locally, pass V2_DB_DSN pointing at a DB the OS user owns.
-DSN = (
-    os.getenv("CJENA_V2_TEST_DSN")
-    or os.getenv("V2_DB_DSN")
-    or "postgresql:///cjena_api_test"
-)
+# Resolve the DSN like tests/conftest.py: CJENA_V2_TEST_DSN / V2_DB_DSN win.
+# Default cjena_api_test (CI's runner is postgres, which owns it); when the
+# OS user lacks CREATE on it (local runs), fall back to a DB the user owns —
+# created on demand — so the fixture DDL always has a home.
+DSN = os.getenv("CJENA_V2_TEST_DSN") or os.getenv("V2_DB_DSN") or ""
+FALLBACK_DSN = "postgresql:///cjena_category_594"
 
 # (product_id, leaf_id, review_status, chain_code, listing_name, chain_product_id)
 FIXTURES = [
@@ -121,8 +119,31 @@ async def _seed(conn: asyncpg.Connection) -> None:
 def test_category_returns_published_grocery_products_by_parent():
     from service.config import settings
 
+    async def _connect_with_fallback():
+        for dsn in filter(None, [DSN, "", FALLBACK_DSN]):
+            try:
+                conn = await asyncpg.connect(dsn or "postgresql:///cjena_api_test")
+            except asyncpg.exceptions.InsufficientPrivilegeError:
+                # The DB exists but the OS user cannot CREATE in it: use the
+                # user-owned fallback (created on demand below).
+                admin = await asyncpg.connect("postgresql:///postgres")
+                try:
+                    await admin.execute(f'CREATE DATABASE "{FALLBACK_DSN.rsplit("/", 1)[1]}"')
+                except asyncpg.exceptions.DuplicateDatabaseError:
+                    pass
+                finally:
+                    await admin.close()
+                conn = await asyncpg.connect(FALLBACK_DSN)
+            try:
+                await _seed(conn)
+                return conn
+            except asyncpg.exceptions.InsufficientPrivilegeError:
+                await conn.close()
+                continue
+        raise RuntimeError("no writable test database available")
+
     async def main() -> dict:
-        conn = await asyncpg.connect(DSN)
+        conn = await _connect_with_fallback()
         try:
             await _seed(conn)
             settings._v2_db = _FakeV2Pool(conn)
