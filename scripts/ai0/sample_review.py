@@ -115,10 +115,13 @@ from scripts.ai0.validate import VALID_UNITS, batch_sha256
 
 __all__ = [
     "DEFAULT_RATE",
+    "FOUR_AXIS_GATE_THRESHOLD",
     "GATE_THRESHOLD",
     "LOW_CONFIDENCE_BAND",
+    "PACK_FAMILIES",
     "PUBLISHABLE_FIELDS",
     "SAMPLE_REVIEW_VERSION",
+    "SMALL_STRATUM_MAX",
     "Packet",
     "gate",
     "make_packet",
@@ -181,6 +184,16 @@ __all__ = [
 #: ``scripts/ai0/schema.json`` (the single source of truth), grounded in
 #: validate.py rule 3 (qty > 0; multipack >= 1) (Luna finding on #394,
 #: issue #332).
+#: v16: cr#589 GROCERY Q4·F — the stratum key is the four-axis tuple
+#: ``[leaf_parent, source, chain, pack_family]``; the random draw is
+#: offers-weighted within a stratum (deterministic under ``seed``);
+#: strata of at most ``SMALL_STRATUM_MAX`` items review EVERY row;
+#: confidence-UNKNOWN rows are forced into the packet and count in the
+#: coverage denominator; the gate publishes a four-axis stratum at
+#: ≥95 % (``FOUR_AXIS_GATE_THRESHOLD``) while the legacy chain×category
+#: (2-element) key keeps the ≥98 % gate; ``gate`` can emit
+#: ``quarantined.jsonl`` (rejected rows + decisions — the cr#588
+#: override feed) beside the markdown/JSONL outputs.
 #: v14: ``branch_names`` is SUSPENDED from the publishable allowlist
 #: until an authoritative approved-branch registry exists (Luna review
 #: FIX on #394, head c52d0c9, issue #332). The v5 registry was a 3-
@@ -195,7 +208,7 @@ __all__ = [
 #: re-seeded: inventing a registry is refused. Branch proposals are
 #: still generated and validated upstream; only the packet/gate
 #: projection stops carrying the field.
-SAMPLE_REVIEW_VERSION = "15"
+SAMPLE_REVIEW_VERSION = "16"
 
 _SCHEMA_PATH = Path(__file__).resolve().parent / "schema.json"
 _SCHEMA_CACHE: dict[str, Any] | None = None
@@ -213,6 +226,23 @@ LOW_CONFIDENCE_BAND: tuple[float, float] = (0.8, 0.9)
 #: #394, head 33694d9). Exact rational arithmetic — at the boundary
 #: 97.9 % does NOT publish, 98.0 % MUST.
 GATE_THRESHOLD = Fraction(98, 100)
+
+#: The cr#589 gate: a FOUR-AXIS stratum (the ``[leaf_parent, source,
+#: chain, pack_family]`` key ``make_packet`` emits) publishes only when
+#: ≥95 % of its reviewed items are accepted, with the same exact
+#: rational boundary discipline as the legacy gate: 94.9 % (e.g.
+#: 189/200 = 94.5 %) does NOT publish, exactly 95.0 % (19/20) MUST.
+#: The legacy 2-element chain×category key keeps :data:`GATE_THRESHOLD`
+#: (98 %) for existing callers (publish.py's contract is untouched).
+FOUR_AXIS_GATE_THRESHOLD = Fraction(95, 100)
+
+#: cr#589: a stratum with at most this many items reviews EVERY row
+#: (ticket: "Review all rows in small strata") instead of the 2 % draw.
+SMALL_STRATUM_MAX = 20
+
+#: The canonical pack families of the four-axis stratum key: a case, an
+#: inner pack, or a single unit. No pack evidence → ``"unit"``.
+PACK_FAMILIES: tuple[str, ...] = ("case", "inner", "unit")
 
 #: [B25] The CLOSED allowlist of publishable fields. Every entry is a
 #: closed-structure field (numbers, registry tags, or token lists the
@@ -259,29 +289,97 @@ class Packet:
     seed: int | None
 
 
-def _stratum_key(chain: str, category: str | None) -> str:
-    """The stratum key as an unambiguous JSON tuple ``[chain, category]``
-    (Luna round-6 finding on #394, head 889e7891): the former
-    ``chain|category`` join collided when either value contained ``|`` —
-    chain ``spar|zagreb`` + category ``centar`` and chain ``spar`` +
-    category ``zagreb|centar`` both yielded ``spar|zagreb|centar``,
-    merging two DISTINCT strata into one and mixing their review
-    decisions. A JSON tuple is injective over (chain, category): distinct
-    pairs always produce distinct keys, and quotes/newlines/control
+def _derive_leaf_parent(category: str | None) -> str | None:
+    """The leaf-parent axis of a category (cr#589).
+
+    An explicit ``leaf_parent`` field on the entry/proposal wins
+    (:func:`_entry_field`); otherwise the leaf family is derived from
+    the category: a taxonomy leaf id (``"mlijeko.trajno"``) contributes
+    its segment before the first dot (``"mlijeko"``); a dotless category
+    IS its own leaf family; ``None`` stays ``None`` and ``""`` stays
+    ``""`` — the v9 null-vs-empty preservation rule survives the
+    derivation (JSON keeps ``null`` distinct from ``""``)."""
+    if category is None:
+        return None
+    return category.split(".", 1)[0]
+
+
+def _derive_pack_family(
+    raw: Mapping[str, Any], proposal: Mapping[str, Any] | None
+) -> str:
+    """The pack-family axis of a validated item (cr#589).
+
+    An explicit ``pack_family`` field in :data:`PACK_FAMILIES` wins;
+    otherwise the family is derived from the item's pack evidence:
+    ``qty >= 6`` → ``"case"`` (a standard crate), ``2 <= qty <= 5`` →
+    ``"inner"``, ``qty >= 1`` → ``"unit"``; no usable qty but a
+    ``multipack >= 2`` → ``"inner"``; NO pack evidence → ``"unit"``
+    (ticket: "no pack evidence → unit")."""
+    declared = _entry_field(raw, "pack_family")
+    if declared in PACK_FAMILIES:
+        return str(declared)
+    pack = raw.get("pack")
+    if pack is None and proposal is not None:
+        pack = proposal.get("pack")
+    if isinstance(pack, Mapping):
+        qty = pack.get("qty")
+        if isinstance(qty, (int, float)) and not isinstance(qty, bool):
+            if qty >= 6:
+                return "case"
+            if qty >= 2:
+                return "inner"
+            return "unit"
+        multipack = pack.get("multipack")
+        if (
+            isinstance(multipack, int)
+            and not isinstance(multipack, bool)
+            and multipack >= 2
+        ):
+            return "inner"
+    return "unit"
+
+
+def _stratum_key(
+    chain: str,
+    category: str | None,
+    leaf_parent: str | None = None,
+    source: str | None = None,
+    pack_family: str | None = None,
+) -> str:
+    """The stratum key as an unambiguous JSON FOUR-AXIS tuple
+    ``[leaf_parent, source, chain, pack_family]`` (cr#589 GROCERY Q4·F:
+    "stratified by leaf parent × source × chain × pack family").
+
+    The JSON encoding keeps the tuple injective (Luna round-6 finding on
+    #394, head 889e7891): the former ``chain|category`` join collided
+    when either value contained ``|``, merging two DISTINCT strata into
+    one and mixing their review decisions. Quotes/newlines/control
     characters inside a value are escaped by ``json.dumps``, so the key
     stays a single unambiguous token. The SAME encoding flows into the
     packet output (JSONL ``stratum`` field, ``Packet.strata``, markdown
     summary) and the gate input (decision ``stratum`` and ``packet_items``
     keys are compared against these keys). ``ensure_ascii=False`` and the
     compact separators match the JSONL record serialization. Luna
-    round-7 finding on #394 (head 8db62d7b): the category was coerced
-    with ``category or ""``, so ``category=None`` and ``category=""``
-    produced the SAME key and their items/review decisions merged across
-    two DISTINCT strata. JSON encoding naturally keeps ``null`` distinct
-    from ``""``, so the category is encoded as-is and the distinction is
-    preserved (a blank ``""`` category is valid per the schema — it is a
-    string, not "unknown" — so it is kept, not rejected)."""
-    return json.dumps([chain, category], ensure_ascii=False, separators=(",", ":"))
+    round-7 finding on #394 (head 8db62d7b): ``None`` and ``""`` must
+    stay distinct keys — JSON encoding naturally keeps ``null`` distinct
+    from ``""``, and the leaf-parent derivation preserves that (a blank
+    ``""`` category is valid per the schema, kept, not rejected).
+
+    The optional axes default to the derivation ``make_packet`` applies
+    to an entry carrying no explicit axis fields (leaf_parent from the
+    category, source ``"unknown"``, pack family ``"unit"``), so the
+    legacy two-argument call shape (publish.py) yields the same key."""
+    if leaf_parent is None:
+        leaf_parent = _derive_leaf_parent(category)
+    if source is None:
+        source = "unknown"
+    if pack_family is None:
+        pack_family = "unit"
+    return json.dumps(
+        [leaf_parent, source, chain, pack_family],
+        ensure_ascii=False,
+        separators=(",", ":"),
+    )
 
 
 def _markdown_escape(text: str) -> str:
@@ -344,14 +442,26 @@ def _parse_entry(entry: object, index: int) -> dict[str, Any]:
     if category is not None and not isinstance(category, str):
         raise ValueError(f"validated entry #{index}: category must be a string or null")
     confidence = _entry_field(raw, "confidence")
-    if isinstance(confidence, bool) or not isinstance(confidence, (int, float)):
-        raise ValueError(
-            f"validated entry #{index}: confidence must be a number, got {confidence!r}"
-        )
-    if not (0.0 <= float(confidence) <= 1.0):
-        raise ValueError(
-            f"validated entry #{index}: confidence out of range [0, 1]: {confidence!r}"
-        )
+    # cr#589: confidence may be UNKNOWN (absent/null) — those rows are
+    # the least-sure items, forced into the packet and counted in the
+    # coverage denominator (ticket: "unknowns count in the coverage
+    # denominator"). A confidence that is present must still be a
+    # number in [0, 1] (fail-closed as before).
+    confidence_value: float | None
+    if confidence is None:
+        confidence_value = None
+    else:
+        if isinstance(confidence, bool) or not isinstance(confidence, (int, float)):
+            raise ValueError(
+                f"validated entry #{index}: confidence must be a number or "
+                f"null, got {confidence!r}"
+            )
+        if not (0.0 <= float(confidence) <= 1.0):
+            raise ValueError(
+                f"validated entry #{index}: confidence out of range [0, 1]: "
+                f"{confidence!r}"
+            )
+        confidence_value = float(confidence)
     identity = raw.get("work_key") or raw.get("key")
     if not isinstance(identity, str) or not identity.strip():
         raise ValueError(
@@ -379,13 +489,42 @@ def _parse_entry(entry: object, index: int) -> dict[str, Any]:
     raw_name = raw.get("raw_name")
     if raw_name is not None and not isinstance(raw_name, str):
         raise ValueError(f"validated entry #{index}: raw_name must be a string or null")
+    # cr#589: the four-axis stratum inputs and the offers weight. An
+    # explicit axis field wins; the fallbacks match the _stratum_key
+    # defaults so a legacy two-argument key call yields the same key.
+    source_raw = _entry_field(raw, "source")
+    source = (
+        source_raw if isinstance(source_raw, str) and source_raw.strip() else "unknown"
+    )
+    leaf_parent_raw = _entry_field(raw, "leaf_parent")
+    leaf_parent = (
+        leaf_parent_raw
+        if isinstance(leaf_parent_raw, str) and leaf_parent_raw.strip()
+        else _derive_leaf_parent(category)
+    )
+    pack_family = _derive_pack_family(raw, proposal)
+    offers_raw = _entry_field(raw, "offers")
+    if offers_raw is None:
+        offers = 1
+    elif isinstance(offers_raw, bool) or not isinstance(offers_raw, int):
+        raise ValueError(
+            f"validated entry #{index}: offers must be an integer or null, "
+            f"got {offers_raw!r}"
+        )
+    else:
+        offers = max(1, offers_raw)
     return {
         "chain": chain,
         "category": category,
-        "confidence": float(confidence),
+        "confidence": confidence_value,
         "identity": identity,
         "route": str(route),
         "raw_name": raw_name,
+        # cr#589 four-axis stratum axes + offers weight.
+        "leaf_parent": leaf_parent,
+        "source": source,
+        "pack_family": pack_family,
+        "offers": offers,
         # Luna FIX round 5 on #333 (parent repro, hr#1611 comment
         # 7662433785): the SOURCE-ONLY row fields ride along so the
         # packet record binds them to the reviewed item — the publisher
@@ -703,7 +842,9 @@ def _project_publishable(proposal: Mapping[str, Any] | None) -> dict[str, Any]:
     return projected
 
 
-def _in_band(confidence: float) -> bool:
+def _in_band(confidence: float | None) -> bool:
+    if confidence is None:  # cr#589: unknown confidence is NOT in the band
+        return False
     low, high = LOW_CONFIDENCE_BAND
     return low <= confidence <= high
 
@@ -713,14 +854,21 @@ def make_packet(
     rate: float = DEFAULT_RATE,
     seed: int | None = None,
 ) -> Packet:
-    """Build the review packet: per chain×category stratum, a ``rate``
-    random sample PLUS every item with confidence in the 0.8–0.9 band.
+    """Build the review packet: per FOUR-AXIS stratum (cr#589:
+    ``[leaf_parent, source, chain, pack_family]``) a ``rate`` random
+    sample PLUS every item with confidence in the 0.8–0.9 band PLUS
+    every item with UNKNOWN confidence (the least-sure items — they
+    count in the coverage denominator), and small strata (at most
+    ``SMALL_STRATUM_MAX`` items) review EVERY row.
 
-    The random sample size per stratum is ``max(1, floor(rate * n))`` —
-    every non-empty stratum contributes at least one random item. With
-    ``seed`` set the selection (and therefore the packet bytes) is
-    deterministic: same seed → same bytes. Returns a :class:`Packet`
-    whose ``sha256`` fingerprints the JSONL bytes.
+    The random draw is OFFERS-WEIGHTED: within a stratum the sample size
+    is ``max(1, floor(rate * total_offers))`` and the items are drawn
+    proportional to their ``offers`` counts (weighted sampling without
+    replacement; equal weights fall back to the plain draw and keep the
+    input order). Every non-empty stratum contributes at least one
+    random item. With ``seed`` set the selection (and therefore the
+    packet bytes) is deterministic: same seed → same bytes. Returns a
+    :class:`Packet` whose ``sha256`` fingerprints the JSONL bytes.
 
     Item identities must be UNIQUE within a stratum (Luna finding on
     #394, head c9110ef): a duplicate identity inside one stratum raises
@@ -742,7 +890,13 @@ def make_packet(
     strata: dict[str, list[dict[str, Any]]] = {}
     seen_identities: dict[str, set[str]] = {}
     for entry in entries:
-        key = _stratum_key(entry["chain"], entry["category"])
+        key = _stratum_key(
+            entry["chain"],
+            entry["category"],
+            entry["leaf_parent"],
+            entry["source"],
+            entry["pack_family"],
+        )
         # Luna finding on #394 (head c9110ef): identity uniqueness is
         # validated WITHIN each stratum BEFORE sampling — sampling by
         # identity collapses duplicates in ``selected_ids`` (keyed by
@@ -766,14 +920,42 @@ def make_packet(
     for key in sorted(strata):
         items = sorted(strata[key], key=lambda item: item["identity"])
         n = len(items)
-        sample_size = max(1, math.floor(float(rate) * n))
-        sampled_ids = {item["identity"] for item in rng.sample(items, sample_size)}
+        # cr#589: small strata (≤ SMALL_STRATUM_MAX items) review EVERY
+        # row; otherwise the draw is OFFERS-WEIGHTED — the sample size
+        # scales with the stratum's total offers and the items are drawn
+        # proportional to their offers counts (weighted sampling without
+        # replacement, Efraimidis–Spirakis keys u^(1/w); equal weights
+        # fall back to the plain draw, which keeps the input order).
+        if n <= SMALL_STRATUM_MAX:
+            sampled = list(items)
+        else:
+            total_offers = sum(item["offers"] for item in items)
+            sample_size = min(n, max(1, math.floor(float(rate) * total_offers)))
+            if len({item["offers"] for item in items}) == 1:
+                sampled = rng.sample(items, sample_size)
+            else:
+                keyed = sorted(
+                    range(n),
+                    key=lambda i: (
+                        -(rng.random() ** (1.0 / items[i]["offers"])),
+                        i,
+                    ),
+                )
+                sampled = [items[i] for i in keyed[:sample_size]]
+        sampled_ids = {item["identity"] for item in sampled}
         selected_ids: dict[str, list[str]] = {}
         for item in items:
             reasons: list[str] = []
+            if n <= SMALL_STRATUM_MAX:
+                reasons.append("small_stratum")
             if item["identity"] in sampled_ids:
                 reasons.append("random")
-            if _in_band(item["confidence"]):
+            if item["confidence"] is None:
+                # cr#589: confidence-unknown rows are forced INTO the
+                # packet — they are the least-sure items and count in
+                # the coverage denominator (same spirit as the band).
+                reasons.append("confidence_unknown")
+            elif _in_band(item["confidence"]):
                 reasons.append("low_confidence")
             if reasons:
                 selected_ids[item["identity"]] = reasons
@@ -785,6 +967,12 @@ def make_packet(
                 "stratum": key,
                 "chain": item["chain"],
                 "category": item["category"],
+                # cr#589: the four-axis stratum axes ride along so a
+                # reviewer sees WHY an item landed in this stratum.
+                "leaf_parent": item["leaf_parent"],
+                "source": item["source"],
+                "pack_family": item["pack_family"],
+                "offers": item["offers"],
                 "identity": item["identity"],
                 "confidence": item["confidence"],
                 "route": item["route"],
@@ -834,9 +1022,16 @@ def make_packet(
             f"- seed: {seed if seed is not None else 'none (random run)'}",
             f"- strata: {len(strata)}; items selected: {len(jsonl_lines)}",
             f"- artifact sha256 (JSONL bytes): {digest}",
-            f"- publish gate: a stratum publishes only at ≥{float(GATE_THRESHOLD):.0%} "
-            "accepted AND every decision bound to this digest — an "
-            "invalidly bound (or unbound) decision voids the stratum",
+            f"- strata key: [leaf_parent, source, chain, pack_family] "
+            f"(cr#589); small strata ≤{SMALL_STRATUM_MAX} items review "
+            "every row; the draw is offers-weighted",
+            f"- publish gate: a four-axis stratum publishes only at "
+            f"≥{float(FOUR_AXIS_GATE_THRESHOLD):.0%} accepted; a legacy "
+            f"chain×category stratum at ≥{float(GATE_THRESHOLD):.0%} — AND "
+            "every decision bound to this digest — an invalidly bound (or "
+            "unbound) decision voids the stratum",
+            "- quarantine: the gate can emit quarantined.jsonl (rejected "
+            "rows + decisions) beside these outputs — the cr#588 feed",
             "- [B25]: approval binds to the exact artifact — a changed byte voids it",
             "",
             *stratum_summary,
@@ -920,8 +1115,23 @@ def gate(
     *,
     packet_items: Mapping[str, Iterable[str]],
     packet_jsonl: str,
+    threshold: Fraction | int | float | None = None,
+    quarantine_path: Path | str | None = None,
 ) -> dict[str, list[dict[str, Any]]]:
-    """The ≥98 % stratum publish gate.
+    """The stratum publish gate: ≥95 % for four-axis strata (cr#589),
+    ≥98 % for the legacy chain×category key.
+
+    cr#589 (GROCERY Q4·F): the effective threshold is per stratum — a
+    FOUR-AXIS key (a JSON list of four elements, the shape
+    ``make_packet`` emits) publishes at ≥``FOUR_AXIS_GATE_THRESHOLD``
+    (95 %, exact rational boundary: 189/200 = 94.5 % fails, 19/20 =
+    95.0 % MUST); a legacy 2-element chain×category key keeps
+    ``GATE_THRESHOLD`` (98 %). An explicit ``threshold`` override wins
+    for every stratum. ``quarantine_path``, when given, writes
+    ``quarantined.jsonl`` beside the markdown/JSONL outputs: every
+    decision that does NOT end up published (rejected rows, and every
+    decision of a stratum that fails the gate) with its
+    ``quarantine_reason`` — the cr#588 override feedback feed.
 
     Every decision MUST carry a non-empty ``identity`` (the reviewed
     item's key) and identities MUST be unique WITHIN a stratum (Luna
@@ -1170,7 +1380,34 @@ def gate(
         identities.add(identity)
         grouped.setdefault(stratum, []).append(dict(decision))
 
+    # cr#589: threshold override validation (fail-closed) and the
+    # per-stratum effective threshold: a FOUR-AXIS key (a JSON list of
+    # four elements — the shape ``make_packet`` emits) gates at 95 %,
+    # a legacy 2-element chain×category key at 98 %; an explicit
+    # ``threshold`` wins for every stratum.
+    threshold_override: Fraction | None = None
+    if threshold is not None:
+        if isinstance(threshold, bool) or not isinstance(
+            threshold, (int, float, Fraction)
+        ):
+            raise ValueError(f"threshold must be a number or null, got {threshold!r}")
+        threshold_override = Fraction(threshold)
+        if threshold_override <= 0 or threshold_override > 1:
+            raise ValueError(f"threshold must be in (0, 1], got {threshold!r}")
+
+    def _effective_threshold(stratum_key: str) -> Fraction:
+        if threshold_override is not None:
+            return threshold_override
+        try:
+            parsed = json.loads(stratum_key)
+        except (ValueError, TypeError):
+            parsed = None
+        if isinstance(parsed, list) and len(parsed) == 4:
+            return FOUR_AXIS_GATE_THRESHOLD
+        return GATE_THRESHOLD
+
     publishable: dict[str, list[dict[str, Any]]] = {}
+    quarantine: list[dict[str, Any]] = []
     for stratum in sorted(grouped):
         items = grouped[stratum]
         total = len(items)
@@ -1181,8 +1418,12 @@ def gate(
         # the denominator would let a stratum publish at 98 % even though
         # the invalidly bound items were never validly reviewed —
         # contradicting "voided approvals never publish" and "a stratum
-        # cannot publish without reviewing all items".
+        # cannot publish without reviewing all items". cr#589: unknown-
+        # confidence rows are countable, but a VOID decision still voids
+        # the stratum (fail-closed kept).
         if not all(_decision_binding_ok(item, packet_sha256) for item in items):
+            for item in items:
+                quarantine.append({**item, "quarantine_reason": "void_binding"})
             continue
         # Luna finding on #394 (head 5d8e62c) + Luna round-5 finding on
         # #394 (head 192911b): ``packet_items`` is MANDATORY, so the
@@ -1194,10 +1435,37 @@ def gate(
         # stratum whose other items were never reviewed (fail-closed).
         packet_identities = expected.get(stratum)
         if packet_identities is None:
-            continue  # stratum not in the trusted packet — fail closed
+            # stratum not in the trusted packet — fail closed
+            for item in items:
+                quarantine.append({**item, "quarantine_reason": "coverage_mismatch"})
+            continue
         if {item["identity"] for item in items} != packet_identities:
-            continue  # not an exact identity match — fail closed
+            # not an exact identity match — fail closed
+            for item in items:
+                quarantine.append({**item, "quarantine_reason": "coverage_mismatch"})
+            continue
         valid = [item for item in items if item["accepted"] is True]
-        if total > 0 and Fraction(len(valid), total) >= GATE_THRESHOLD:
+        gate_threshold = _effective_threshold(stratum)
+        if total > 0 and Fraction(len(valid), total) >= gate_threshold:
             publishable[stratum] = [_published_decision(item) for item in valid]
+            # cr#588 feed: the rejected rows of a PUBLISHING stratum.
+            for item in items:
+                if item["accepted"] is not True:
+                    quarantine.append({**item, "quarantine_reason": "rejected"})
+        else:
+            # The stratum fails the gate: NONE of its items publish —
+            # every decision goes to the quarantine feed (the accepted
+            # ones are the override candidates).
+            for item in items:
+                reason = (
+                    "rejected" if item["accepted"] is not True else "below_threshold"
+                )
+                quarantine.append({**item, "quarantine_reason": reason})
+    if quarantine_path is not None:
+        quarantine_lines = "".join(
+            json.dumps(row, sort_keys=True, ensure_ascii=False, separators=(",", ":"))
+            + "\n"
+            for row in quarantine
+        )
+        Path(quarantine_path).write_text(quarantine_lines, encoding="utf-8")
     return publishable

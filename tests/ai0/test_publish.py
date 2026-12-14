@@ -61,7 +61,12 @@ from typing import Any
 import pytest
 
 from scripts.ai0.publish import publish
-from scripts.ai0.sample_review import make_packet
+from scripts.ai0.sample_review import (
+    _derive_leaf_parent,
+    _derive_pack_family,
+    _stratum_key,
+    make_packet,
+)
 from scripts.ai0.validate import batch_sha256
 from service.enrichment_names import (
     enrichment_names_table,
@@ -120,8 +125,17 @@ def make_entry(**over: Any) -> dict[str, Any]:
 
 
 def stratum_of(entry: dict[str, Any]) -> str:
-    return json.dumps(
-        [entry["chain"], entry["category"]], ensure_ascii=False, separators=(",", ":")
+    # cr#589: the four-axis stratum key, derived the same way
+    # ``make_packet`` derives it for an entry carrying no explicit axis
+    # fields (leaf_parent from the category, source "unknown", pack
+    # family from the pack evidence).
+    proposal = entry.get("proposal")
+    return _stratum_key(
+        entry["chain"],
+        entry["category"],
+        _derive_leaf_parent(entry.get("category")),
+        "unknown",
+        _derive_pack_family(entry, proposal),
     )
 
 
