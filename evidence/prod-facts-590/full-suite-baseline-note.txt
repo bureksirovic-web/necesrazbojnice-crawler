@@ -1,0 +1,1 @@
+8 failed, 33 passed, 27 errors — identical 8 failed + 27 error set; all environmental: direct 'sudo -n -u postgres psql' paths fail with 'sudo: a password is required' on this rig (passwordless sudo removed, incident hr#1528). No lane-attributable failures; test_product_facts 8/8 green.
