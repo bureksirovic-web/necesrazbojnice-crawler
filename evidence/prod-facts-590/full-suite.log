@@ -1,0 +1,1704 @@
+........................................................................ [  1%]
+........................................................................ [  2%]
+........................................................................ [  4%]
+........................................................................ [  5%]
+........................................................................ [  7%]
+.......F................F..........F.................................... [  8%]
+........................................................................ [ 10%]
+.....................................................F.................. [ 11%]
+...........................................................F............ [ 13%]
+.........................................F.............................. [ 14%]
+........................................................................ [ 15%]
+........................................................................ [ 17%]
+........................................................................ [ 18%]
+............................................F........................... [ 20%]
+........................................................................ [ 21%]
+..................sss....................................ssss.s......... [ 23%]
+.............................................s.......................... [ 24%]
+............................................sss......................... [ 26%]
+.............................................ss......................... [ 27%]
+........................................................................ [ 28%]
+........................................................................ [ 30%]
+........................................................................ [ 31%]
+........................................................................ [ 33%]
+........................................................................ [ 34%]
+........................................................................ [ 36%]
+........................................................................ [ 37%]
+..........................................................ssEEE......... [ 39%]
+.........sssssss.s............s.....F................................... [ 40%]
+........................................................................ [ 41%]
+........................................................................ [ 43%]
+........................................................................ [ 44%]
+.....................ssss....s.......................................... [ 46%]
+...............................EEEEEEE.................................. [ 47%]
+........................................................................ [ 49%]
+........................................................................ [ 50%]
+........................................................................ [ 52%]
+........................................................................ [ 53%]
+........................................................................ [ 54%]
+........................................................................ [ 56%]
+........................................................................ [ 57%]
+........................................................................ [ 59%]
+........................................................................ [ 60%]
+........................................................................ [ 62%]
+........................................................................ [ 63%]
+........................................................................ [ 65%]
+........................................................................ [ 66%]
+........................................................................ [ 67%]
+........................................................................ [ 69%]
+........................................................................ [ 70%]
+........................................................................ [ 72%]
+...................................................ssss................. [ 73%]
+........................................................................ [ 75%]
+...ssss................................................................. [ 76%]
+...................EEE.................................................. [ 78%]
+.............ssssssssssssssssssssss..s........................sssss..... [ 79%]
+........................................................................ [ 80%]
+..............................................EEE..E.sss................ [ 82%]
+.....................................................................sss [ 83%]
+sss..........ssssssss.......EEE............s............s............... [ 85%]
+........................................................................ [ 86%]
+...................................ssssss............................... [ 88%]
+........................................................................ [ 89%]
+.....................................................................sss [ 91%]
+ssss........EEEEEEE..................................................... [ 92%]
+....................................................................sss. [ 93%]
+ssss...........................................ssssss................... [ 95%]
+......ss........................................................ssssssss [ 96%]
+.....ssssssssss.ss...........ssssssss..sssssssssssssss.......ssss....s.. [ 98%]
+........................................................................ [ 99%]
+...........                                                              [100%]
+==================================== ERRORS ====================================
+___________ ERROR at setup of test_scenario_is_genuinely_incomplete ____________
+
+    @pytest.fixture(scope="module")
+    def seeded_pg():
+        """Scratch DB with the real schema + the #618 scenario seeded."""
+        require_local_postgres()
+        provision = provision_scratch(with_schema=True)
+        try:
+>           _seed_scratch_db(provision)
+
+tests/test_compare618_basket.py:171: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+tests/test_compare618_basket.py:162: in _seed_scratch_db
+    _pg_superuser(sql, provision.database)
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+sql = '\nCREATE SCHEMA IF NOT EXISTS cjena;\nCREATE TABLE IF NOT EXISTS cjena.towns (\n    id SERIAL PRIMARY KEY,\n    slug ...a TO cjena_scratch_3832461_c90a70f6;\nGRANT SELECT ON ALL TABLES IN SCHEMA public TO cjena_scratch_3832461_c90a70f6;\n'
+database = 'cjena_scratchdb_3832461_b009a748'
+
+    def _pg_superuser(sql: str, database: str) -> None:
+        """Run SQL as the postgres superuser via sudo; fail loudly on error."""
+        cmd = [
+            "sudo",
+            "-n",
+            "-u",
+            "postgres",
+            "psql",
+            "-d",
+            database,
+            "-v",
+            "ON_ERROR_STOP=1",
+            "-tAc",
+            sql,
+        ]
+        r = subprocess.run(cmd, capture_output=True, text=True, timeout=120)
+>       assert r.returncode == 0, f"seed SQL failed: {r.stderr}"
+E       AssertionError: seed SQL failed: sudo: a password is required
+E         
+E       assert 1 == 0
+E        +  where 1 = CompletedProcess(args=['sudo', '-n', '-u', 'postgres', 'psql', '-d', 'cjena_scratchdb_3832461_b009a748', '-v', 'ON_ERR...SCHEMA public TO cjena_scratch_3832461_c90a70f6;\n"], returncode=1, stdout='', stderr='sudo: a password is required\n').returncode
+
+tests/test_compare618_basket.py:81: AssertionError
+_______ ERROR at setup of test_incomplete_basket_never_labelled_cheapest _______
+
+    @pytest.fixture(scope="module")
+    def seeded_pg():
+        """Scratch DB with the real schema + the #618 scenario seeded."""
+        require_local_postgres()
+        provision = provision_scratch(with_schema=True)
+        try:
+>           _seed_scratch_db(provision)
+
+tests/test_compare618_basket.py:171: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+tests/test_compare618_basket.py:162: in _seed_scratch_db
+    _pg_superuser(sql, provision.database)
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+sql = '\nCREATE SCHEMA IF NOT EXISTS cjena;\nCREATE TABLE IF NOT EXISTS cjena.towns (\n    id SERIAL PRIMARY KEY,\n    slug ...a TO cjena_scratch_3832461_c90a70f6;\nGRANT SELECT ON ALL TABLES IN SCHEMA public TO cjena_scratch_3832461_c90a70f6;\n'
+database = 'cjena_scratchdb_3832461_b009a748'
+
+    def _pg_superuser(sql: str, database: str) -> None:
+        """Run SQL as the postgres superuser via sudo; fail loudly on error."""
+        cmd = [
+            "sudo",
+            "-n",
+            "-u",
+            "postgres",
+            "psql",
+            "-d",
+            database,
+            "-v",
+            "ON_ERROR_STOP=1",
+            "-tAc",
+            sql,
+        ]
+        r = subprocess.run(cmd, capture_output=True, text=True, timeout=120)
+>       assert r.returncode == 0, f"seed SQL failed: {r.stderr}"
+E       AssertionError: seed SQL failed: sudo: a password is required
+E         
+E       assert 1 == 0
+E        +  where 1 = CompletedProcess(args=['sudo', '-n', '-u', 'postgres', 'psql', '-d', 'cjena_scratchdb_3832461_b009a748', '-v', 'ON_ERR...SCHEMA public TO cjena_scratch_3832461_c90a70f6;\n"], returncode=1, stdout='', stderr='sudo: a password is required\n').returncode
+
+tests/test_compare618_basket.py:81: AssertionError
+______ ERROR at setup of test_three_store_plan_includes_all_three_stores _______
+
+    @pytest.fixture(scope="module")
+    def seeded_pg():
+        """Scratch DB with the real schema + the #618 scenario seeded."""
+        require_local_postgres()
+        provision = provision_scratch(with_schema=True)
+        try:
+>           _seed_scratch_db(provision)
+
+tests/test_compare618_basket.py:171: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+tests/test_compare618_basket.py:162: in _seed_scratch_db
+    _pg_superuser(sql, provision.database)
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+sql = '\nCREATE SCHEMA IF NOT EXISTS cjena;\nCREATE TABLE IF NOT EXISTS cjena.towns (\n    id SERIAL PRIMARY KEY,\n    slug ...a TO cjena_scratch_3832461_c90a70f6;\nGRANT SELECT ON ALL TABLES IN SCHEMA public TO cjena_scratch_3832461_c90a70f6;\n'
+database = 'cjena_scratchdb_3832461_b009a748'
+
+    def _pg_superuser(sql: str, database: str) -> None:
+        """Run SQL as the postgres superuser via sudo; fail loudly on error."""
+        cmd = [
+            "sudo",
+            "-n",
+            "-u",
+            "postgres",
+            "psql",
+            "-d",
+            database,
+            "-v",
+            "ON_ERROR_STOP=1",
+            "-tAc",
+            sql,
+        ]
+        r = subprocess.run(cmd, capture_output=True, text=True, timeout=120)
+>       assert r.returncode == 0, f"seed SQL failed: {r.stderr}"
+E       AssertionError: seed SQL failed: sudo: a password is required
+E         
+E       assert 1 == 0
+E        +  where 1 = CompletedProcess(args=['sudo', '-n', '-u', 'postgres', 'psql', '-d', 'cjena_scratchdb_3832461_b009a748', '-v', 'ON_ERR...SCHEMA public TO cjena_scratch_3832461_c90a70f6;\n"], returncode=1, stdout='', stderr='sudo: a password is required\n').returncode
+
+tests/test_compare618_basket.py:81: AssertionError
+__________ ERROR at setup of test_full_source_order_and_town_flagging __________
+
+request = <SubRequest 'backfill_db' for <Function test_full_source_order_and_town_flagging>>
+
+    @pytest.fixture
+    def backfill_db(request):
+        """Scratch DB with psql.sql + the geo migration + the towns mirror.
+    
+        Tests that need different fake-lane setups monkeypatch the module's
+        loader hooks; the DB itself is shared per test (fresh per test so the
+        incremental assertions cannot leak between tests).
+        """
+        from tests._db_provision import provision_scratch
+    
+        prov = provision_scratch(with_schema=True)
+        try:
+>           _su(MIGRATION_SQL, prov.database)
+
+tests/test_geo_backfill_177.py:223: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+sql = "-- geo_migration_177.sql — issue #177 (store map locations), lane 3.\n--\n-- WHAT\n--     Adds the geo-provenance col...           'Zagrebačka županija',\n                'Šibensko-kninska županija'\n            ));\n    END IF;\nEND\n$$;"
+database = 'cjena_scratchdb_3832461_ba994611'
+
+    def _su(sql: str, database: str) -> str:
+        """Run SQL as the provisioning superuser; return stdout."""
+        cmd = ["sudo", "-n", "-u", "postgres", "psql", "-v", "ON_ERROR_STOP=1", "-tAc", sql]
+        if database:
+            cmd[7:7] = ["-d", database]
+        r = subprocess.run(cmd, capture_output=True, text=True, timeout=30)
+>       assert r.returncode == 0, f"psql failed: {r.stderr.strip()}"
+E       AssertionError: psql failed: sudo: a password is required
+E       assert 1 == 0
+E        +  where 1 = CompletedProcess(args=['sudo', '-n', '-u', 'postgres', 'psql', '-v', 'ON_ERROR_STOP=1', '-d', 'cjena_scratchdb_3832461... županija'\n            ));\n    END IF;\nEND\n$$;"], returncode=1, stdout='', stderr='sudo: a password is required\n').returncode
+
+tests/test_geo_backfill_177.py:81: AssertionError
+______ ERROR at setup of test_incremental_rerun_processes_only_new_stores ______
+
+request = <SubRequest 'backfill_db' for <Function test_incremental_rerun_processes_only_new_stores>>
+
+    @pytest.fixture
+    def backfill_db(request):
+        """Scratch DB with psql.sql + the geo migration + the towns mirror.
+    
+        Tests that need different fake-lane setups monkeypatch the module's
+        loader hooks; the DB itself is shared per test (fresh per test so the
+        incremental assertions cannot leak between tests).
+        """
+        from tests._db_provision import provision_scratch
+    
+        prov = provision_scratch(with_schema=True)
+        try:
+>           _su(MIGRATION_SQL, prov.database)
+
+tests/test_geo_backfill_177.py:223: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+sql = "-- geo_migration_177.sql — issue #177 (store map locations), lane 3.\n--\n-- WHAT\n--     Adds the geo-provenance col...           'Zagrebačka županija',\n                'Šibensko-kninska županija'\n            ));\n    END IF;\nEND\n$$;"
+database = 'cjena_scratchdb_3832461_e6d17a51'
+
+    def _su(sql: str, database: str) -> str:
+        """Run SQL as the provisioning superuser; return stdout."""
+        cmd = ["sudo", "-n", "-u", "postgres", "psql", "-v", "ON_ERROR_STOP=1", "-tAc", sql]
+        if database:
+            cmd[7:7] = ["-d", database]
+        r = subprocess.run(cmd, capture_output=True, text=True, timeout=30)
+>       assert r.returncode == 0, f"psql failed: {r.stderr.strip()}"
+E       AssertionError: psql failed: sudo: a password is required
+E       assert 1 == 0
+E        +  where 1 = CompletedProcess(args=['sudo', '-n', '-u', 'postgres', 'psql', '-v', 'ON_ERROR_STOP=1', '-d', 'cjena_scratchdb_3832461... županija'\n            ));\n    END IF;\nEND\n$$;"], returncode=1, stdout='', stderr='sudo: a password is required\n').returncode
+
+tests/test_geo_backfill_177.py:81: AssertionError
+________________ ERROR at setup of test_dry_run_writes_nothing _________________
+
+request = <SubRequest 'backfill_db' for <Function test_dry_run_writes_nothing>>
+
+    @pytest.fixture
+    def backfill_db(request):
+        """Scratch DB with psql.sql + the geo migration + the towns mirror.
+    
+        Tests that need different fake-lane setups monkeypatch the module's
+        loader hooks; the DB itself is shared per test (fresh per test so the
+        incremental assertions cannot leak between tests).
+        """
+        from tests._db_provision import provision_scratch
+    
+        prov = provision_scratch(with_schema=True)
+        try:
+>           _su(MIGRATION_SQL, prov.database)
+
+tests/test_geo_backfill_177.py:223: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+sql = "-- geo_migration_177.sql — issue #177 (store map locations), lane 3.\n--\n-- WHAT\n--     Adds the geo-provenance col...           'Zagrebačka županija',\n                'Šibensko-kninska županija'\n            ));\n    END IF;\nEND\n$$;"
+database = 'cjena_scratchdb_3832461_5a358030'
+
+    def _su(sql: str, database: str) -> str:
+        """Run SQL as the provisioning superuser; return stdout."""
+        cmd = ["sudo", "-n", "-u", "postgres", "psql", "-v", "ON_ERROR_STOP=1", "-tAc", sql]
+        if database:
+            cmd[7:7] = ["-d", database]
+        r = subprocess.run(cmd, capture_output=True, text=True, timeout=30)
+>       assert r.returncode == 0, f"psql failed: {r.stderr.strip()}"
+E       AssertionError: psql failed: sudo: a password is required
+E       assert 1 == 0
+E        +  where 1 = CompletedProcess(args=['sudo', '-n', '-u', 'postgres', 'psql', '-v', 'ON_ERROR_STOP=1', '-d', 'cjena_scratchdb_3832461... županija'\n            ));\n    END IF;\nEND\n$$;"], returncode=1, stdout='', stderr='sudo: a password is required\n').returncode
+
+tests/test_geo_backfill_177.py:81: AssertionError
+_______ ERROR at setup of test_bbox_reject_falls_through_to_next_source ________
+
+request = <SubRequest 'backfill_db' for <Function test_bbox_reject_falls_through_to_next_source>>
+
+    @pytest.fixture
+    def backfill_db(request):
+        """Scratch DB with psql.sql + the geo migration + the towns mirror.
+    
+        Tests that need different fake-lane setups monkeypatch the module's
+        loader hooks; the DB itself is shared per test (fresh per test so the
+        incremental assertions cannot leak between tests).
+        """
+        from tests._db_provision import provision_scratch
+    
+        prov = provision_scratch(with_schema=True)
+        try:
+>           _su(MIGRATION_SQL, prov.database)
+
+tests/test_geo_backfill_177.py:223: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+sql = "-- geo_migration_177.sql — issue #177 (store map locations), lane 3.\n--\n-- WHAT\n--     Adds the geo-provenance col...           'Zagrebačka županija',\n                'Šibensko-kninska županija'\n            ));\n    END IF;\nEND\n$$;"
+database = 'cjena_scratchdb_3832461_0c5c3b4c'
+
+    def _su(sql: str, database: str) -> str:
+        """Run SQL as the provisioning superuser; return stdout."""
+        cmd = ["sudo", "-n", "-u", "postgres", "psql", "-v", "ON_ERROR_STOP=1", "-tAc", sql]
+        if database:
+            cmd[7:7] = ["-d", database]
+        r = subprocess.run(cmd, capture_output=True, text=True, timeout=30)
+>       assert r.returncode == 0, f"psql failed: {r.stderr.strip()}"
+E       AssertionError: psql failed: sudo: a password is required
+E       assert 1 == 0
+E        +  where 1 = CompletedProcess(args=['sudo', '-n', '-u', 'postgres', 'psql', '-v', 'ON_ERROR_STOP=1', '-d', 'cjena_scratchdb_3832461... županija'\n            ));\n    END IF;\nEND\n$$;"], returncode=1, stdout='', stderr='sudo: a password is required\n').returncode
+
+tests/test_geo_backfill_177.py:81: AssertionError
+______________ ERROR at setup of test_county_populated_from_towns ______________
+
+request = <SubRequest 'backfill_db' for <Function test_county_populated_from_towns>>
+
+    @pytest.fixture
+    def backfill_db(request):
+        """Scratch DB with psql.sql + the geo migration + the towns mirror.
+    
+        Tests that need different fake-lane setups monkeypatch the module's
+        loader hooks; the DB itself is shared per test (fresh per test so the
+        incremental assertions cannot leak between tests).
+        """
+        from tests._db_provision import provision_scratch
+    
+        prov = provision_scratch(with_schema=True)
+        try:
+>           _su(MIGRATION_SQL, prov.database)
+
+tests/test_geo_backfill_177.py:223: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+sql = "-- geo_migration_177.sql — issue #177 (store map locations), lane 3.\n--\n-- WHAT\n--     Adds the geo-provenance col...           'Zagrebačka županija',\n                'Šibensko-kninska županija'\n            ));\n    END IF;\nEND\n$$;"
+database = 'cjena_scratchdb_3832461_1bff8342'
+
+    def _su(sql: str, database: str) -> str:
+        """Run SQL as the provisioning superuser; return stdout."""
+        cmd = ["sudo", "-n", "-u", "postgres", "psql", "-v", "ON_ERROR_STOP=1", "-tAc", sql]
+        if database:
+            cmd[7:7] = ["-d", database]
+        r = subprocess.run(cmd, capture_output=True, text=True, timeout=30)
+>       assert r.returncode == 0, f"psql failed: {r.stderr.strip()}"
+E       AssertionError: psql failed: sudo: a password is required
+E       assert 1 == 0
+E        +  where 1 = CompletedProcess(args=['sudo', '-n', '-u', 'postgres', 'psql', '-v', 'ON_ERROR_STOP=1', '-d', 'cjena_scratchdb_3832461... županija'\n            ));\n    END IF;\nEND\n$$;"], returncode=1, stdout='', stderr='sudo: a password is required\n').returncode
+
+tests/test_geo_backfill_177.py:81: AssertionError
+___________ ERROR at setup of test_validate_reports_bbox_violations ____________
+
+request = <SubRequest 'backfill_db' for <Function test_validate_reports_bbox_violations>>
+
+    @pytest.fixture
+    def backfill_db(request):
+        """Scratch DB with psql.sql + the geo migration + the towns mirror.
+    
+        Tests that need different fake-lane setups monkeypatch the module's
+        loader hooks; the DB itself is shared per test (fresh per test so the
+        incremental assertions cannot leak between tests).
+        """
+        from tests._db_provision import provision_scratch
+    
+        prov = provision_scratch(with_schema=True)
+        try:
+>           _su(MIGRATION_SQL, prov.database)
+
+tests/test_geo_backfill_177.py:223: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+sql = "-- geo_migration_177.sql — issue #177 (store map locations), lane 3.\n--\n-- WHAT\n--     Adds the geo-provenance col...           'Zagrebačka županija',\n                'Šibensko-kninska županija'\n            ));\n    END IF;\nEND\n$$;"
+database = 'cjena_scratchdb_3832461_1134d4b5'
+
+    def _su(sql: str, database: str) -> str:
+        """Run SQL as the provisioning superuser; return stdout."""
+        cmd = ["sudo", "-n", "-u", "postgres", "psql", "-v", "ON_ERROR_STOP=1", "-tAc", sql]
+        if database:
+            cmd[7:7] = ["-d", database]
+        r = subprocess.run(cmd, capture_output=True, text=True, timeout=30)
+>       assert r.returncode == 0, f"psql failed: {r.stderr.strip()}"
+E       AssertionError: psql failed: sudo: a password is required
+E       assert 1 == 0
+E        +  where 1 = CompletedProcess(args=['sudo', '-n', '-u', 'postgres', 'psql', '-v', 'ON_ERROR_STOP=1', '-d', 'cjena_scratchdb_3832461... županija'\n            ));\n    END IF;\nEND\n$$;"], returncode=1, stdout='', stderr='sudo: a password is required\n').returncode
+
+tests/test_geo_backfill_177.py:81: AssertionError
+__________ ERROR at setup of test_validate_clean_after_good_backfill ___________
+
+request = <SubRequest 'backfill_db' for <Function test_validate_clean_after_good_backfill>>
+
+    @pytest.fixture
+    def backfill_db(request):
+        """Scratch DB with psql.sql + the geo migration + the towns mirror.
+    
+        Tests that need different fake-lane setups monkeypatch the module's
+        loader hooks; the DB itself is shared per test (fresh per test so the
+        incremental assertions cannot leak between tests).
+        """
+        from tests._db_provision import provision_scratch
+    
+        prov = provision_scratch(with_schema=True)
+        try:
+>           _su(MIGRATION_SQL, prov.database)
+
+tests/test_geo_backfill_177.py:223: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+sql = "-- geo_migration_177.sql — issue #177 (store map locations), lane 3.\n--\n-- WHAT\n--     Adds the geo-provenance col...           'Zagrebačka županija',\n                'Šibensko-kninska županija'\n            ));\n    END IF;\nEND\n$$;"
+database = 'cjena_scratchdb_3832461_570c1c24'
+
+    def _su(sql: str, database: str) -> str:
+        """Run SQL as the provisioning superuser; return stdout."""
+        cmd = ["sudo", "-n", "-u", "postgres", "psql", "-v", "ON_ERROR_STOP=1", "-tAc", sql]
+        if database:
+            cmd[7:7] = ["-d", database]
+        r = subprocess.run(cmd, capture_output=True, text=True, timeout=30)
+>       assert r.returncode == 0, f"psql failed: {r.stderr.strip()}"
+E       AssertionError: psql failed: sudo: a password is required
+E       assert 1 == 0
+E        +  where 1 = CompletedProcess(args=['sudo', '-n', '-u', 'postgres', 'psql', '-v', 'ON_ERROR_STOP=1', '-d', 'cjena_scratchdb_3832461... županija'\n            ));\n    END IF;\nEND\n$$;"], returncode=1, stdout='', stderr='sudo: a password is required\n').returncode
+
+tests/test_geo_backfill_177.py:81: AssertionError
+_____ ERROR at setup of test_seeded_fallback_filters_real_earth_point_rows _____
+
+    @pytest.fixture(scope="module")
+    def seeded_pg():
+        """Scratch DB with the real psql.sql schema + synthetic geocoded stores.
+    
+        Loud skip when no local postgres is reachable (require_local_postgres);
+        CJENA_REQUIRE_DB=1 turns that skip into a failure (R6: skips visible).
+        """
+        require_local_postgres()
+        provision = provision_scratch(with_schema=True)
+        try:
+>           _seed_scratch_db(provision)
+
+tests/test_radius_spatial.py:520: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+tests/test_radius_spatial.py:507: in _seed_scratch_db
+    _pg_superuser(sql, provision.database)
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+sql = '\nCREATE SCHEMA IF NOT EXISTS cjena;\nCREATE TABLE IF NOT EXISTS cjena.towns (\n    id SERIAL PRIMARY KEY,\n    slug ...a TO cjena_scratch_3832461_19e3ea23;\nGRANT SELECT ON ALL TABLES IN SCHEMA public TO cjena_scratch_3832461_19e3ea23;\n'
+database = 'cjena_scratchdb_3832461_85931c67'
+
+    def _pg_superuser(sql: str, database: str) -> None:
+        """Run SQL as the postgres superuser against a scratch DB (seeding and
+        GRANTs; the private role is SELECT-only by construction)."""
+        cmd = [
+            "sudo",
+            "-n",
+            "-u",
+            "postgres",
+            "psql",
+            "-d",
+            database,
+            "-v",
+            "ON_ERROR_STOP=1",
+            "-tAc",
+            sql,
+        ]
+        r = subprocess.run(cmd, capture_output=True, text=True, timeout=120)
+>       assert r.returncode == 0, f"seed SQL failed: {r.stderr}"
+E       AssertionError: seed SQL failed: sudo: a password is required
+E         
+E       assert 1 == 0
+E        +  where 1 = CompletedProcess(args=['sudo', '-n', '-u', 'postgres', 'psql', '-d', 'cjena_scratchdb_3832461_85931c67', '-v', 'ON_ERR...SCHEMA public TO cjena_scratch_3832461_19e3ea23;\n"], returncode=1, stdout='', stderr='sudo: a password is required\n').returncode
+
+tests/test_radius_spatial.py:450: AssertionError
+____ ERROR at setup of test_seeded_mapping_radius_clause_filters_real_rows _____
+
+    @pytest.fixture(scope="module")
+    def seeded_pg():
+        """Scratch DB with the real psql.sql schema + synthetic geocoded stores.
+    
+        Loud skip when no local postgres is reachable (require_local_postgres);
+        CJENA_REQUIRE_DB=1 turns that skip into a failure (R6: skips visible).
+        """
+        require_local_postgres()
+        provision = provision_scratch(with_schema=True)
+        try:
+>           _seed_scratch_db(provision)
+
+tests/test_radius_spatial.py:520: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+tests/test_radius_spatial.py:507: in _seed_scratch_db
+    _pg_superuser(sql, provision.database)
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+sql = '\nCREATE SCHEMA IF NOT EXISTS cjena;\nCREATE TABLE IF NOT EXISTS cjena.towns (\n    id SERIAL PRIMARY KEY,\n    slug ...a TO cjena_scratch_3832461_19e3ea23;\nGRANT SELECT ON ALL TABLES IN SCHEMA public TO cjena_scratch_3832461_19e3ea23;\n'
+database = 'cjena_scratchdb_3832461_85931c67'
+
+    def _pg_superuser(sql: str, database: str) -> None:
+        """Run SQL as the postgres superuser against a scratch DB (seeding and
+        GRANTs; the private role is SELECT-only by construction)."""
+        cmd = [
+            "sudo",
+            "-n",
+            "-u",
+            "postgres",
+            "psql",
+            "-d",
+            database,
+            "-v",
+            "ON_ERROR_STOP=1",
+            "-tAc",
+            sql,
+        ]
+        r = subprocess.run(cmd, capture_output=True, text=True, timeout=120)
+>       assert r.returncode == 0, f"seed SQL failed: {r.stderr}"
+E       AssertionError: seed SQL failed: sudo: a password is required
+E         
+E       assert 1 == 0
+E        +  where 1 = CompletedProcess(args=['sudo', '-n', '-u', 'postgres', 'psql', '-d', 'cjena_scratchdb_3832461_85931c67', '-v', 'ON_ERR...SCHEMA public TO cjena_scratch_3832461_19e3ea23;\n"], returncode=1, stdout='', stderr='sudo: a password is required\n').returncode
+
+tests/test_radius_spatial.py:450: AssertionError
+__ ERROR at setup of test_seeded_plan_widening_runs_on_real_earth_point_rows ___
+
+    @pytest.fixture(scope="module")
+    def seeded_pg():
+        """Scratch DB with the real psql.sql schema + synthetic geocoded stores.
+    
+        Loud skip when no local postgres is reachable (require_local_postgres);
+        CJENA_REQUIRE_DB=1 turns that skip into a failure (R6: skips visible).
+        """
+        require_local_postgres()
+        provision = provision_scratch(with_schema=True)
+        try:
+>           _seed_scratch_db(provision)
+
+tests/test_radius_spatial.py:520: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+tests/test_radius_spatial.py:507: in _seed_scratch_db
+    _pg_superuser(sql, provision.database)
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+sql = '\nCREATE SCHEMA IF NOT EXISTS cjena;\nCREATE TABLE IF NOT EXISTS cjena.towns (\n    id SERIAL PRIMARY KEY,\n    slug ...a TO cjena_scratch_3832461_19e3ea23;\nGRANT SELECT ON ALL TABLES IN SCHEMA public TO cjena_scratch_3832461_19e3ea23;\n'
+database = 'cjena_scratchdb_3832461_85931c67'
+
+    def _pg_superuser(sql: str, database: str) -> None:
+        """Run SQL as the postgres superuser against a scratch DB (seeding and
+        GRANTs; the private role is SELECT-only by construction)."""
+        cmd = [
+            "sudo",
+            "-n",
+            "-u",
+            "postgres",
+            "psql",
+            "-d",
+            database,
+            "-v",
+            "ON_ERROR_STOP=1",
+            "-tAc",
+            sql,
+        ]
+        r = subprocess.run(cmd, capture_output=True, text=True, timeout=120)
+>       assert r.returncode == 0, f"seed SQL failed: {r.stderr}"
+E       AssertionError: seed SQL failed: sudo: a password is required
+E         
+E       assert 1 == 0
+E        +  where 1 = CompletedProcess(args=['sudo', '-n', '-u', 'postgres', 'psql', '-d', 'cjena_scratchdb_3832461_85931c67', '-v', 'ON_ERR...SCHEMA public TO cjena_scratch_3832461_19e3ea23;\n"], returncode=1, stdout='', stderr='sudo: a password is required\n').returncode
+
+tests/test_radius_spatial.py:450: AssertionError
+__________ ERROR at setup of test_migration_applies_and_columns_exist __________
+
+    @pytest.fixture(scope="module")
+    def migrated_db():
+        """Scratch DB with psql.sql + the geo migration applied once."""
+        require_local_postgres()
+        prov = provision_scratch(with_schema=True)
+        try:
+>           _su(MIGRATION_SQL, prov.database)
+
+tests/test_schema_geo_177.py:58: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+sql = "-- geo_migration_177.sql — issue #177 (store map locations), lane 3.\n--\n-- WHAT\n--     Adds the geo-provenance col...           'Zagrebačka županija',\n                'Šibensko-kninska županija'\n            ));\n    END IF;\nEND\n$$;"
+database = 'cjena_scratchdb_3832461_1091d403'
+
+    def _su(sql: str, database: str) -> str:
+        """Run SQL as the provisioning superuser; return stdout."""
+        import subprocess
+    
+        cmd = ["sudo", "-n", "-u", "postgres", "psql", "-v", "ON_ERROR_STOP=1", "-tAc", sql]
+        if database:
+            cmd[7:7] = ["-d", database]
+        r = subprocess.run(cmd, capture_output=True, text=True, timeout=30)
+>       assert r.returncode == 0, f"psql failed: {r.stderr.strip()}"
+E       AssertionError: psql failed: sudo: a password is required
+E       assert 1 == 0
+E        +  where 1 = CompletedProcess(args=['sudo', '-n', '-u', 'postgres', 'psql', '-v', 'ON_ERROR_STOP=1', '-d', 'cjena_scratchdb_3832461... županija'\n            ));\n    END IF;\nEND\n$$;"], returncode=1, stdout='', stderr='sudo: a password is required\n').returncode
+
+tests/test_schema_geo_177.py:48: AssertionError
+________________ ERROR at setup of test_migration_is_idempotent ________________
+
+    @pytest.fixture(scope="module")
+    def migrated_db():
+        """Scratch DB with psql.sql + the geo migration applied once."""
+        require_local_postgres()
+        prov = provision_scratch(with_schema=True)
+        try:
+>           _su(MIGRATION_SQL, prov.database)
+
+tests/test_schema_geo_177.py:58: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+sql = "-- geo_migration_177.sql — issue #177 (store map locations), lane 3.\n--\n-- WHAT\n--     Adds the geo-provenance col...           'Zagrebačka županija',\n                'Šibensko-kninska županija'\n            ));\n    END IF;\nEND\n$$;"
+database = 'cjena_scratchdb_3832461_1091d403'
+
+    def _su(sql: str, database: str) -> str:
+        """Run SQL as the provisioning superuser; return stdout."""
+        import subprocess
+    
+        cmd = ["sudo", "-n", "-u", "postgres", "psql", "-v", "ON_ERROR_STOP=1", "-tAc", sql]
+        if database:
+            cmd[7:7] = ["-d", database]
+        r = subprocess.run(cmd, capture_output=True, text=True, timeout=30)
+>       assert r.returncode == 0, f"psql failed: {r.stderr.strip()}"
+E       AssertionError: psql failed: sudo: a password is required
+E       assert 1 == 0
+E        +  where 1 = CompletedProcess(args=['sudo', '-n', '-u', 'postgres', 'psql', '-v', 'ON_ERROR_STOP=1', '-d', 'cjena_scratchdb_3832461... županija'\n            ));\n    END IF;\nEND\n$$;"], returncode=1, stdout='', stderr='sudo: a password is required\n').returncode
+
+tests/test_schema_geo_177.py:48: AssertionError
+_______ ERROR at setup of test_check_constraints_enforce_contract_values _______
+
+    @pytest.fixture(scope="module")
+    def migrated_db():
+        """Scratch DB with psql.sql + the geo migration applied once."""
+        require_local_postgres()
+        prov = provision_scratch(with_schema=True)
+        try:
+>           _su(MIGRATION_SQL, prov.database)
+
+tests/test_schema_geo_177.py:58: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+sql = "-- geo_migration_177.sql — issue #177 (store map locations), lane 3.\n--\n-- WHAT\n--     Adds the geo-provenance col...           'Zagrebačka županija',\n                'Šibensko-kninska županija'\n            ));\n    END IF;\nEND\n$$;"
+database = 'cjena_scratchdb_3832461_1091d403'
+
+    def _su(sql: str, database: str) -> str:
+        """Run SQL as the provisioning superuser; return stdout."""
+        import subprocess
+    
+        cmd = ["sudo", "-n", "-u", "postgres", "psql", "-v", "ON_ERROR_STOP=1", "-tAc", sql]
+        if database:
+            cmd[7:7] = ["-d", database]
+        r = subprocess.run(cmd, capture_output=True, text=True, timeout=30)
+>       assert r.returncode == 0, f"psql failed: {r.stderr.strip()}"
+E       AssertionError: psql failed: sudo: a password is required
+E       assert 1 == 0
+E        +  where 1 = CompletedProcess(args=['sudo', '-n', '-u', 'postgres', 'psql', '-v', 'ON_ERROR_STOP=1', '-d', 'cjena_scratchdb_3832461... županija'\n            ));\n    END IF;\nEND\n$$;"], returncode=1, stdout='', stderr='sudo: a password is required\n').returncode
+
+tests/test_schema_geo_177.py:48: AssertionError
+____________ ERROR at setup of test_schema_current_after_migration _____________
+
+    @pytest.fixture(scope="module")
+    def migrated_db():
+        """Scratch DB with psql.sql + the geo migration applied once."""
+        require_local_postgres()
+        prov = provision_scratch(with_schema=True)
+        try:
+>           _su(MIGRATION_SQL, prov.database)
+
+tests/test_schema_geo_177.py:58: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+sql = "-- geo_migration_177.sql — issue #177 (store map locations), lane 3.\n--\n-- WHAT\n--     Adds the geo-provenance col...           'Zagrebačka županija',\n                'Šibensko-kninska županija'\n            ));\n    END IF;\nEND\n$$;"
+database = 'cjena_scratchdb_3832461_1091d403'
+
+    def _su(sql: str, database: str) -> str:
+        """Run SQL as the provisioning superuser; return stdout."""
+        import subprocess
+    
+        cmd = ["sudo", "-n", "-u", "postgres", "psql", "-v", "ON_ERROR_STOP=1", "-tAc", sql]
+        if database:
+            cmd[7:7] = ["-d", database]
+        r = subprocess.run(cmd, capture_output=True, text=True, timeout=30)
+>       assert r.returncode == 0, f"psql failed: {r.stderr.strip()}"
+E       AssertionError: psql failed: sudo: a password is required
+E       assert 1 == 0
+E        +  where 1 = CompletedProcess(args=['sudo', '-n', '-u', 'postgres', 'psql', '-v', 'ON_ERROR_STOP=1', '-d', 'cjena_scratchdb_3832461... županija'\n            ));\n    END IF;\nEND\n$$;"], returncode=1, stdout='', stderr='sudo: a password is required\n').returncode
+
+tests/test_schema_geo_177.py:48: AssertionError
+__________ ERROR at setup of test_fresh_outranks_stale_in_town_search __________
+
+    @pytest.fixture(scope="module")
+    def seeded_pg():
+        """Scratch DB with the real schema + the #833 scenario seeded."""
+        require_local_postgres()
+        provision = provision_scratch(with_schema=True)
+        try:
+>           _seed_scratch_db(provision)
+
+tests/test_search_recency_833.py:361: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+tests/test_search_recency_833.py:352: in _seed_scratch_db
+    _pg_superuser(sql, provision.database)
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+sql = '\nCREATE SCHEMA IF NOT EXISTS cjena;\nCREATE TABLE IF NOT EXISTS cjena.towns (\n    id SERIAL PRIMARY KEY,\n    slug ...a TO cjena_scratch_3832461_9fc43f5b;\nGRANT SELECT ON ALL TABLES IN SCHEMA public TO cjena_scratch_3832461_9fc43f5b;\n'
+database = 'cjena_scratchdb_3832461_be30c1f6'
+
+    def _pg_superuser(sql: str, database: str) -> None:
+        """Run SQL as the postgres superuser via sudo; fail loudly on error."""
+        cmd = [
+            "sudo",
+            "-n",
+            "-u",
+            "postgres",
+            "psql",
+            "-d",
+            database,
+            "-v",
+            "ON_ERROR_STOP=1",
+            "-tAc",
+            sql,
+        ]
+        r = subprocess.run(cmd, capture_output=True, text=True, timeout=120)
+>       assert r.returncode == 0, f"seed SQL failed: {r.stderr}"
+E       AssertionError: seed SQL failed: sudo: a password is required
+E         
+E       assert 1 == 0
+E        +  where 1 = CompletedProcess(args=['sudo', '-n', '-u', 'postgres', 'psql', '-d', 'cjena_scratchdb_3832461_be30c1f6', '-v', 'ON_ERR...SCHEMA public TO cjena_scratch_3832461_9fc43f5b;\n"], returncode=1, stdout='', stderr='sudo: a password is required\n').returncode
+
+tests/test_search_recency_833.py:268: AssertionError
+_____ ERROR at setup of test_town_membership_excludes_the_unpriced_listing _____
+
+    @pytest.fixture(scope="module")
+    def seeded_pg():
+        """Scratch DB with the real schema + the #833 scenario seeded."""
+        require_local_postgres()
+        provision = provision_scratch(with_schema=True)
+        try:
+>           _seed_scratch_db(provision)
+
+tests/test_search_recency_833.py:361: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+tests/test_search_recency_833.py:352: in _seed_scratch_db
+    _pg_superuser(sql, provision.database)
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+sql = '\nCREATE SCHEMA IF NOT EXISTS cjena;\nCREATE TABLE IF NOT EXISTS cjena.towns (\n    id SERIAL PRIMARY KEY,\n    slug ...a TO cjena_scratch_3832461_9fc43f5b;\nGRANT SELECT ON ALL TABLES IN SCHEMA public TO cjena_scratch_3832461_9fc43f5b;\n'
+database = 'cjena_scratchdb_3832461_be30c1f6'
+
+    def _pg_superuser(sql: str, database: str) -> None:
+        """Run SQL as the postgres superuser via sudo; fail loudly on error."""
+        cmd = [
+            "sudo",
+            "-n",
+            "-u",
+            "postgres",
+            "psql",
+            "-d",
+            database,
+            "-v",
+            "ON_ERROR_STOP=1",
+            "-tAc",
+            sql,
+        ]
+        r = subprocess.run(cmd, capture_output=True, text=True, timeout=120)
+>       assert r.returncode == 0, f"seed SQL failed: {r.stderr}"
+E       AssertionError: seed SQL failed: sudo: a password is required
+E         
+E       assert 1 == 0
+E        +  where 1 = CompletedProcess(args=['sudo', '-n', '-u', 'postgres', 'psql', '-d', 'cjena_scratchdb_3832461_be30c1f6', '-v', 'ON_ERR...SCHEMA public TO cjena_scratch_3832461_9fc43f5b;\n"], returncode=1, stdout='', stderr='sudo: a password is required\n').returncode
+
+tests/test_search_recency_833.py:268: AssertionError
+__________ ERROR at setup of test_national_search_not_recency_tiered ___________
+
+    @pytest.fixture(scope="module")
+    def seeded_pg():
+        """Scratch DB with the real schema + the #833 scenario seeded."""
+        require_local_postgres()
+        provision = provision_scratch(with_schema=True)
+        try:
+>           _seed_scratch_db(provision)
+
+tests/test_search_recency_833.py:361: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+tests/test_search_recency_833.py:352: in _seed_scratch_db
+    _pg_superuser(sql, provision.database)
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+sql = '\nCREATE SCHEMA IF NOT EXISTS cjena;\nCREATE TABLE IF NOT EXISTS cjena.towns (\n    id SERIAL PRIMARY KEY,\n    slug ...a TO cjena_scratch_3832461_9fc43f5b;\nGRANT SELECT ON ALL TABLES IN SCHEMA public TO cjena_scratch_3832461_9fc43f5b;\n'
+database = 'cjena_scratchdb_3832461_be30c1f6'
+
+    def _pg_superuser(sql: str, database: str) -> None:
+        """Run SQL as the postgres superuser via sudo; fail loudly on error."""
+        cmd = [
+            "sudo",
+            "-n",
+            "-u",
+            "postgres",
+            "psql",
+            "-d",
+            database,
+            "-v",
+            "ON_ERROR_STOP=1",
+            "-tAc",
+            sql,
+        ]
+        r = subprocess.run(cmd, capture_output=True, text=True, timeout=120)
+>       assert r.returncode == 0, f"seed SQL failed: {r.stderr}"
+E       AssertionError: seed SQL failed: sudo: a password is required
+E         
+E       assert 1 == 0
+E        +  where 1 = CompletedProcess(args=['sudo', '-n', '-u', 'postgres', 'psql', '-d', 'cjena_scratchdb_3832461_be30c1f6', '-v', 'ON_ERR...SCHEMA public TO cjena_scratch_3832461_9fc43f5b;\n"], returncode=1, stdout='', stderr='sudo: a password is required\n').returncode
+
+tests/test_search_recency_833.py:268: AssertionError
+_________ ERROR at setup of test_seeded_thin_coverage_town_falls_back __________
+
+    @pytest.fixture(scope="module")
+    def seeded_pg():
+        """Scratch DB with the real psql.sql schema + the #863 seed geometry.
+    
+        Loud skip when no local postgres is reachable (require_local_postgres);
+        CJENA_REQUIRE_DB=1 turns that skip into a failure (R6: skips visible).
+        """
+        require_local_postgres()
+        provision = provision_scratch(with_schema=True)
+        try:
+>           _seed_scratch_db(provision)
+
+tests/test_stores_radius_863.py:511: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+tests/test_stores_radius_863.py:498: in _seed_scratch_db
+    _pg_superuser(sql, provision.database)
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+sql = '\nCREATE SCHEMA IF NOT EXISTS cjena;\nCREATE TABLE IF NOT EXISTS cjena.towns (\n    id SERIAL PRIMARY KEY,\n    slug ...a TO cjena_scratch_3832461_f2b8f9b4;\nGRANT SELECT ON ALL TABLES IN SCHEMA public TO cjena_scratch_3832461_f2b8f9b4;\n'
+database = 'cjena_scratchdb_3832461_404f0829'
+
+    def _pg_superuser(sql: str, database: str) -> None:
+        """Run SQL as the postgres superuser against a scratch DB (seeding and
+        GRANTs; the private role is SELECT-only by construction)."""
+        cmd = [
+            "sudo",
+            "-n",
+            "-u",
+            "postgres",
+            "psql",
+            "-d",
+            database,
+            "-v",
+            "ON_ERROR_STOP=1",
+            "-tAc",
+            sql,
+        ]
+        r = subprocess.run(cmd, capture_output=True, text=True, timeout=120)
+>       assert r.returncode == 0, f"seed SQL failed: {r.stderr}"
+E       AssertionError: seed SQL failed: sudo: a password is required
+E         
+E       assert 1 == 0
+E        +  where 1 = CompletedProcess(args=['sudo', '-n', '-u', 'postgres', 'psql', '-d', 'cjena_scratchdb_3832461_404f0829', '-v', 'ON_ERR...SCHEMA public TO cjena_scratch_3832461_f2b8f9b4;\n"], returncode=1, stdout='', stderr='sudo: a password is required\n').returncode
+
+tests/test_stores_radius_863.py:408: AssertionError
+___ ERROR at setup of test_seeded_thin_coverage_town_without_radius_uses_max ___
+
+    @pytest.fixture(scope="module")
+    def seeded_pg():
+        """Scratch DB with the real psql.sql schema + the #863 seed geometry.
+    
+        Loud skip when no local postgres is reachable (require_local_postgres);
+        CJENA_REQUIRE_DB=1 turns that skip into a failure (R6: skips visible).
+        """
+        require_local_postgres()
+        provision = provision_scratch(with_schema=True)
+        try:
+>           _seed_scratch_db(provision)
+
+tests/test_stores_radius_863.py:511: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+tests/test_stores_radius_863.py:498: in _seed_scratch_db
+    _pg_superuser(sql, provision.database)
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+sql = '\nCREATE SCHEMA IF NOT EXISTS cjena;\nCREATE TABLE IF NOT EXISTS cjena.towns (\n    id SERIAL PRIMARY KEY,\n    slug ...a TO cjena_scratch_3832461_f2b8f9b4;\nGRANT SELECT ON ALL TABLES IN SCHEMA public TO cjena_scratch_3832461_f2b8f9b4;\n'
+database = 'cjena_scratchdb_3832461_404f0829'
+
+    def _pg_superuser(sql: str, database: str) -> None:
+        """Run SQL as the postgres superuser against a scratch DB (seeding and
+        GRANTs; the private role is SELECT-only by construction)."""
+        cmd = [
+            "sudo",
+            "-n",
+            "-u",
+            "postgres",
+            "psql",
+            "-d",
+            database,
+            "-v",
+            "ON_ERROR_STOP=1",
+            "-tAc",
+            sql,
+        ]
+        r = subprocess.run(cmd, capture_output=True, text=True, timeout=120)
+>       assert r.returncode == 0, f"seed SQL failed: {r.stderr}"
+E       AssertionError: seed SQL failed: sudo: a password is required
+E         
+E       assert 1 == 0
+E        +  where 1 = CompletedProcess(args=['sudo', '-n', '-u', 'postgres', 'psql', '-d', 'cjena_scratchdb_3832461_404f0829', '-v', 'ON_ERR...SCHEMA public TO cjena_scratch_3832461_f2b8f9b4;\n"], returncode=1, stdout='', stderr='sudo: a password is required\n').returncode
+
+tests/test_stores_radius_863.py:408: AssertionError
+_________ ERROR at setup of test_seeded_grocery_covered_town_unchanged _________
+
+    @pytest.fixture(scope="module")
+    def seeded_pg():
+        """Scratch DB with the real psql.sql schema + the #863 seed geometry.
+    
+        Loud skip when no local postgres is reachable (require_local_postgres);
+        CJENA_REQUIRE_DB=1 turns that skip into a failure (R6: skips visible).
+        """
+        require_local_postgres()
+        provision = provision_scratch(with_schema=True)
+        try:
+>           _seed_scratch_db(provision)
+
+tests/test_stores_radius_863.py:511: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+tests/test_stores_radius_863.py:498: in _seed_scratch_db
+    _pg_superuser(sql, provision.database)
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+sql = '\nCREATE SCHEMA IF NOT EXISTS cjena;\nCREATE TABLE IF NOT EXISTS cjena.towns (\n    id SERIAL PRIMARY KEY,\n    slug ...a TO cjena_scratch_3832461_f2b8f9b4;\nGRANT SELECT ON ALL TABLES IN SCHEMA public TO cjena_scratch_3832461_f2b8f9b4;\n'
+database = 'cjena_scratchdb_3832461_404f0829'
+
+    def _pg_superuser(sql: str, database: str) -> None:
+        """Run SQL as the postgres superuser against a scratch DB (seeding and
+        GRANTs; the private role is SELECT-only by construction)."""
+        cmd = [
+            "sudo",
+            "-n",
+            "-u",
+            "postgres",
+            "psql",
+            "-d",
+            database,
+            "-v",
+            "ON_ERROR_STOP=1",
+            "-tAc",
+            sql,
+        ]
+        r = subprocess.run(cmd, capture_output=True, text=True, timeout=120)
+>       assert r.returncode == 0, f"seed SQL failed: {r.stderr}"
+E       AssertionError: seed SQL failed: sudo: a password is required
+E         
+E       assert 1 == 0
+E        +  where 1 = CompletedProcess(args=['sudo', '-n', '-u', 'postgres', 'psql', '-d', 'cjena_scratchdb_3832461_404f0829', '-v', 'ON_ERR...SCHEMA public TO cjena_scratch_3832461_f2b8f9b4;\n"], returncode=1, stdout='', stderr='sudo: a password is required\n').returncode
+
+tests/test_stores_radius_863.py:408: AssertionError
+_______ ERROR at setup of test_seeded_null_store_type_counts_as_grocery ________
+
+    @pytest.fixture(scope="module")
+    def seeded_pg():
+        """Scratch DB with the real psql.sql schema + the #863 seed geometry.
+    
+        Loud skip when no local postgres is reachable (require_local_postgres);
+        CJENA_REQUIRE_DB=1 turns that skip into a failure (R6: skips visible).
+        """
+        require_local_postgres()
+        provision = provision_scratch(with_schema=True)
+        try:
+>           _seed_scratch_db(provision)
+
+tests/test_stores_radius_863.py:511: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+tests/test_stores_radius_863.py:498: in _seed_scratch_db
+    _pg_superuser(sql, provision.database)
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+sql = '\nCREATE SCHEMA IF NOT EXISTS cjena;\nCREATE TABLE IF NOT EXISTS cjena.towns (\n    id SERIAL PRIMARY KEY,\n    slug ...a TO cjena_scratch_3832461_f2b8f9b4;\nGRANT SELECT ON ALL TABLES IN SCHEMA public TO cjena_scratch_3832461_f2b8f9b4;\n'
+database = 'cjena_scratchdb_3832461_404f0829'
+
+    def _pg_superuser(sql: str, database: str) -> None:
+        """Run SQL as the postgres superuser against a scratch DB (seeding and
+        GRANTs; the private role is SELECT-only by construction)."""
+        cmd = [
+            "sudo",
+            "-n",
+            "-u",
+            "postgres",
+            "psql",
+            "-d",
+            database,
+            "-v",
+            "ON_ERROR_STOP=1",
+            "-tAc",
+            sql,
+        ]
+        r = subprocess.run(cmd, capture_output=True, text=True, timeout=120)
+>       assert r.returncode == 0, f"seed SQL failed: {r.stderr}"
+E       AssertionError: seed SQL failed: sudo: a password is required
+E         
+E       assert 1 == 0
+E        +  where 1 = CompletedProcess(args=['sudo', '-n', '-u', 'postgres', 'psql', '-d', 'cjena_scratchdb_3832461_404f0829', '-v', 'ON_ERR...SCHEMA public TO cjena_scratch_3832461_f2b8f9b4;\n"], returncode=1, stdout='', stderr='sudo: a password is required\n').returncode
+
+tests/test_stores_radius_863.py:408: AssertionError
+_________ ERROR at setup of test_seeded_uppercase_kiosk_is_non_grocery _________
+
+    @pytest.fixture(scope="module")
+    def seeded_pg():
+        """Scratch DB with the real psql.sql schema + the #863 seed geometry.
+    
+        Loud skip when no local postgres is reachable (require_local_postgres);
+        CJENA_REQUIRE_DB=1 turns that skip into a failure (R6: skips visible).
+        """
+        require_local_postgres()
+        provision = provision_scratch(with_schema=True)
+        try:
+>           _seed_scratch_db(provision)
+
+tests/test_stores_radius_863.py:511: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+tests/test_stores_radius_863.py:498: in _seed_scratch_db
+    _pg_superuser(sql, provision.database)
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+sql = '\nCREATE SCHEMA IF NOT EXISTS cjena;\nCREATE TABLE IF NOT EXISTS cjena.towns (\n    id SERIAL PRIMARY KEY,\n    slug ...a TO cjena_scratch_3832461_f2b8f9b4;\nGRANT SELECT ON ALL TABLES IN SCHEMA public TO cjena_scratch_3832461_f2b8f9b4;\n'
+database = 'cjena_scratchdb_3832461_404f0829'
+
+    def _pg_superuser(sql: str, database: str) -> None:
+        """Run SQL as the postgres superuser against a scratch DB (seeding and
+        GRANTs; the private role is SELECT-only by construction)."""
+        cmd = [
+            "sudo",
+            "-n",
+            "-u",
+            "postgres",
+            "psql",
+            "-d",
+            database,
+            "-v",
+            "ON_ERROR_STOP=1",
+            "-tAc",
+            sql,
+        ]
+        r = subprocess.run(cmd, capture_output=True, text=True, timeout=120)
+>       assert r.returncode == 0, f"seed SQL failed: {r.stderr}"
+E       AssertionError: seed SQL failed: sudo: a password is required
+E         
+E       assert 1 == 0
+E        +  where 1 = CompletedProcess(args=['sudo', '-n', '-u', 'postgres', 'psql', '-d', 'cjena_scratchdb_3832461_404f0829', '-v', 'ON_ERR...SCHEMA public TO cjena_scratch_3832461_f2b8f9b4;\n"], returncode=1, stdout='', stderr='sudo: a password is required\n').returncode
+
+tests/test_stores_radius_863.py:408: AssertionError
+_________ ERROR at setup of test_seeded_unmapped_town_still_falls_back _________
+
+    @pytest.fixture(scope="module")
+    def seeded_pg():
+        """Scratch DB with the real psql.sql schema + the #863 seed geometry.
+    
+        Loud skip when no local postgres is reachable (require_local_postgres);
+        CJENA_REQUIRE_DB=1 turns that skip into a failure (R6: skips visible).
+        """
+        require_local_postgres()
+        provision = provision_scratch(with_schema=True)
+        try:
+>           _seed_scratch_db(provision)
+
+tests/test_stores_radius_863.py:511: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+tests/test_stores_radius_863.py:498: in _seed_scratch_db
+    _pg_superuser(sql, provision.database)
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+sql = '\nCREATE SCHEMA IF NOT EXISTS cjena;\nCREATE TABLE IF NOT EXISTS cjena.towns (\n    id SERIAL PRIMARY KEY,\n    slug ...a TO cjena_scratch_3832461_f2b8f9b4;\nGRANT SELECT ON ALL TABLES IN SCHEMA public TO cjena_scratch_3832461_f2b8f9b4;\n'
+database = 'cjena_scratchdb_3832461_404f0829'
+
+    def _pg_superuser(sql: str, database: str) -> None:
+        """Run SQL as the postgres superuser against a scratch DB (seeding and
+        GRANTs; the private role is SELECT-only by construction)."""
+        cmd = [
+            "sudo",
+            "-n",
+            "-u",
+            "postgres",
+            "psql",
+            "-d",
+            database,
+            "-v",
+            "ON_ERROR_STOP=1",
+            "-tAc",
+            sql,
+        ]
+        r = subprocess.run(cmd, capture_output=True, text=True, timeout=120)
+>       assert r.returncode == 0, f"seed SQL failed: {r.stderr}"
+E       AssertionError: seed SQL failed: sudo: a password is required
+E         
+E       assert 1 == 0
+E        +  where 1 = CompletedProcess(args=['sudo', '-n', '-u', 'postgres', 'psql', '-d', 'cjena_scratchdb_3832461_404f0829', '-v', 'ON_ERR...SCHEMA public TO cjena_scratch_3832461_f2b8f9b4;\n"], returncode=1, stdout='', stderr='sudo: a password is required\n').returncode
+
+tests/test_stores_radius_863.py:408: AssertionError
+____ ERROR at setup of test_seeded_grocery_town_filtered_empty_stays_empty _____
+
+    @pytest.fixture(scope="module")
+    def seeded_pg():
+        """Scratch DB with the real psql.sql schema + the #863 seed geometry.
+    
+        Loud skip when no local postgres is reachable (require_local_postgres);
+        CJENA_REQUIRE_DB=1 turns that skip into a failure (R6: skips visible).
+        """
+        require_local_postgres()
+        provision = provision_scratch(with_schema=True)
+        try:
+>           _seed_scratch_db(provision)
+
+tests/test_stores_radius_863.py:511: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+tests/test_stores_radius_863.py:498: in _seed_scratch_db
+    _pg_superuser(sql, provision.database)
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+sql = '\nCREATE SCHEMA IF NOT EXISTS cjena;\nCREATE TABLE IF NOT EXISTS cjena.towns (\n    id SERIAL PRIMARY KEY,\n    slug ...a TO cjena_scratch_3832461_f2b8f9b4;\nGRANT SELECT ON ALL TABLES IN SCHEMA public TO cjena_scratch_3832461_f2b8f9b4;\n'
+database = 'cjena_scratchdb_3832461_404f0829'
+
+    def _pg_superuser(sql: str, database: str) -> None:
+        """Run SQL as the postgres superuser against a scratch DB (seeding and
+        GRANTs; the private role is SELECT-only by construction)."""
+        cmd = [
+            "sudo",
+            "-n",
+            "-u",
+            "postgres",
+            "psql",
+            "-d",
+            database,
+            "-v",
+            "ON_ERROR_STOP=1",
+            "-tAc",
+            sql,
+        ]
+        r = subprocess.run(cmd, capture_output=True, text=True, timeout=120)
+>       assert r.returncode == 0, f"seed SQL failed: {r.stderr}"
+E       AssertionError: seed SQL failed: sudo: a password is required
+E         
+E       assert 1 == 0
+E        +  where 1 = CompletedProcess(args=['sudo', '-n', '-u', 'postgres', 'psql', '-d', 'cjena_scratchdb_3832461_404f0829', '-v', 'ON_ERR...SCHEMA public TO cjena_scratch_3832461_f2b8f9b4;\n"], returncode=1, stdout='', stderr='sudo: a password is required\n').returncode
+
+tests/test_stores_radius_863.py:408: AssertionError
+=================================== FAILURES ===================================
+_________________________ test_import_into_scratch_db __________________________
+
+tmp_path = PosixPath('/home/tomi/.local/state/dsh-tmp/cjena-crawler-pytest-17dkzt3r/test_import_into_scratch_db0')
+monkeypatch = <_pytest.monkeypatch.MonkeyPatch object at 0x7fa19f7bf7e0>
+crawler = <crawler.store.auto_hrvatska.AutoHrvatskaCrawler object at 0x7fa1a0bffa10>
+
+    def test_import_into_scratch_db(tmp_path, monkeypatch, crawler: AutoHrvatskaCrawler):
+        import importlib
+    
+        importer = importlib.import_module("service.db.import")
+    
+        from tests._db_provision import (
+            deprovision,
+            provision_scratch,
+            require_local_postgres,
+        )
+    
+        require_local_postgres()
+        from service.db.psql import PostgresDatabase
+        from crawler.store.output import ChainWriter, create_archive
+    
+        products = crawler.parse_file(load_fixture(NEW_FIXTURE))
+        assert len(products) == 312
+    
+        prov = provision_scratch(with_schema=True)
+        try:
+            # The private role needs DML on the tables the superuser created,
+            # and the minimal cjena.fold_runs mirror the importer's freshness
+            # gate (#129) writes to (same prep as the sibling adapter proofs).
+>           _su(f"GRANT USAGE ON SCHEMA public TO {prov.role}", prov.database)
+
+tests/crawler/store/test_auto_hrvatska.py:246: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+sql = 'GRANT USAGE ON SCHEMA public TO cjena_scratch_3832461_80fb610a'
+database = 'cjena_scratchdb_3832461_3d599f81'
+
+    def _su(sql: str, database: str) -> str:
+        """Run SQL as the postgres superuser (same pattern as the sibling
+        adapter lanes' scratch import proofs)."""
+        import subprocess
+    
+        r = subprocess.run(
+            [
+                "sudo",
+                "-n",
+                "-u",
+                "postgres",
+                "psql",
+                "-d",
+                database,
+                "-v",
+                "ON_ERROR_STOP=1",
+                "-tAc",
+                sql,
+            ],
+            capture_output=True,
+            text=True,
+            timeout=120,
+        )
+        if r.returncode != 0:
+>           raise RuntimeError(f"psql failed: {r.stderr.strip()}")
+E           RuntimeError: psql failed: sudo: a password is required
+
+tests/crawler/store/test_auto_hrvatska.py:219: RuntimeError
+_________________________ test_import_into_scratch_db __________________________
+
+tmp_path = PosixPath('/home/tomi/.local/state/dsh-tmp/cjena-crawler-pytest-17dkzt3r/test_import_into_scratch_db1')
+bu01_products = [Product(product='PINKY PROMISE kruna iznenađenja', product_id='1200685', brand='Pinky Promise', quantity='', unit='',...ne, initial_price=None, date_added=None, source_file=None, source_row=None, published_date=None, source_url=None), ...]
+hr01_products = [Product(product='Popust', product_id='82271', brand='', quantity='', unit='', price=Decimal('1.00'), unit_price=Decim...ne, initial_price=None, date_added=None, source_file=None, source_row=None, published_date=None, source_url=None), ...]
+monkeypatch = <_pytest.monkeypatch.MonkeyPatch object at 0x7fa19f7ffc40>
+
+    def test_import_into_scratch_db(tmp_path, bu01_products, hr01_products, monkeypatch):
+        from tests._db_provision import (
+            deprovision,
+            provision_scratch,
+            require_local_postgres,
+        )
+    
+        require_local_postgres()
+        from service.db.psql import PostgresDatabase
+        from crawler.store.output import ChainWriter, create_archive
+    
+        prov = provision_scratch(with_schema=True)
+        try:
+            # The private role needs DML on the tables the superuser created,
+            # and the minimal cjena.fold_runs mirror the importer's freshness
+            # gate (#129) writes to (same prep as the sibling adapter proofs).
+>           _su(f"GRANT USAGE ON SCHEMA public TO {prov.role}", prov.database)
+
+tests/crawler/store/test_babycenter.py:284: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+sql = 'GRANT USAGE ON SCHEMA public TO cjena_scratch_3832461_c2db3e06'
+database = 'cjena_scratchdb_3832461_92f491ff'
+
+    def _su(sql: str, database: str) -> str:
+        """Run SQL as the postgres superuser (same pattern as the sibling
+        adapter lanes' scratch import proofs)."""
+        import subprocess
+    
+        r = subprocess.run(
+            [
+                "sudo",
+                "-n",
+                "-u",
+                "postgres",
+                "psql",
+                "-d",
+                database,
+                "-v",
+                "ON_ERROR_STOP=1",
+                "-tAc",
+                sql,
+            ],
+            capture_output=True,
+            text=True,
+            timeout=120,
+        )
+        if r.returncode != 0:
+>           raise RuntimeError(f"psql failed: {r.stderr.strip()}")
+E           RuntimeError: psql failed: sudo: a password is required
+
+tests/crawler/store/test_babycenter.py:264: RuntimeError
+_________________________ test_import_into_scratch_db __________________________
+
+tmp_path = PosixPath('/home/tomi/.local/state/dsh-tmp/cjena-crawler-pytest-17dkzt3r/test_import_into_scratch_db2')
+store_products = [Product(product='SPAX TRX vijak      4.5X80 XXL 150 kom', product_id='10012830', brand='Spax', quantity='', unit='Kom...ne, initial_price=None, date_added=None, source_file=None, source_row=None, published_date=None, source_url=None), ...]
+online_products = [Product(product='SPAX TRX vijak      4.5X80 XXL 150 kom', product_id='10012830', brand='Spax', quantity='', unit='Kom...ne, initial_price=None, date_added=None, source_file=None, source_row=None, published_date=None, source_url=None), ...]
+crawler = <crawler.store.bauhaus.BauhausCrawler object at 0x7fa19cc3f230>
+monkeypatch = <_pytest.monkeypatch.MonkeyPatch object at 0x7fa19ccab0e0>
+
+    def test_import_into_scratch_db(
+        tmp_path, store_products, online_products, crawler, monkeypatch
+    ):
+        from tests._db_provision import (
+            deprovision,
+            provision_scratch,
+            require_local_postgres,
+        )
+    
+        require_local_postgres()
+        from service.db.psql import PostgresDatabase
+        from crawler.store.output import ChainWriter, create_archive
+    
+        prov = provision_scratch(with_schema=True)
+        try:
+            # The private role needs DML on the tables the superuser created,
+            # and the minimal cjena.fold_runs mirror the importer's freshness
+            # gate (#129) writes to (same prep as the sibling adapter proofs).
+>           _su(f"GRANT USAGE ON SCHEMA public TO {prov.role}", prov.database)
+
+tests/crawler/store/test_bauhaus.py:250: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+sql = 'GRANT USAGE ON SCHEMA public TO cjena_scratch_3832461_73613863'
+database = 'cjena_scratchdb_3832461_a695ad51'
+
+    def _su(sql: str, database: str) -> str:
+        """Run SQL as the postgres superuser (same pattern as the sibling
+        adapter lanes' scratch import proofs, e.g. evidence/adapter-bigbang/
+        scratch_import_proof.py)."""
+        import subprocess
+    
+        r = subprocess.run(
+            [
+                "sudo",
+                "-n",
+                "-u",
+                "postgres",
+                "psql",
+                "-d",
+                database,
+                "-v",
+                "ON_ERROR_STOP=1",
+                "-tAc",
+                sql,
+            ],
+            capture_output=True,
+            text=True,
+            timeout=120,
+        )
+        if r.returncode != 0:
+>           raise RuntimeError(f"psql failed: {r.stderr.strip()}")
+E           RuntimeError: psql failed: sudo: a password is required
+
+tests/crawler/store/test_bauhaus.py:228: RuntimeError
+_________________________ test_import_into_scratch_db __________________________
+
+tmp_path = PosixPath('/home/tomi/.local/state/dsh-tmp/cjena-crawler-pytest-17dkzt3r/test_import_into_scratch_db3')
+dhr1_products = [Product(product='NV', product_id='1542932', brand='Victory', quantity='', unit='', price=Decimal('3.31'), unit_price=...ne, initial_price=None, date_added=None, source_file=None, source_row=None, published_date=None, source_url=None), ...]
+dhr20_products = [Product(product='U NK ED LTWT ANKLE 3P 132', product_id='39376199', brand='Nike', quantity='', unit='', price=Decimal...ne, initial_price=None, date_added=None, source_file=None, source_row=None, published_date=None, source_url=None), ...]
+monkeypatch = <_pytest.monkeypatch.MonkeyPatch object at 0x7fa19f6fac10>
+
+    def test_import_into_scratch_db(tmp_path, dhr1_products, dhr20_products, monkeypatch):
+        from tests._db_provision import (
+            deprovision,
+            provision_scratch,
+            require_local_postgres,
+        )
+    
+        require_local_postgres()
+        from service.db.psql import PostgresDatabase
+        from crawler.store.output import ChainWriter, create_archive
+    
+        prov = provision_scratch(with_schema=True)
+        try:
+            # The private role needs DML on the tables the superuser created,
+            # and the minimal cjena.fold_runs mirror the importer's freshness
+            # gate (#129) writes to (same prep as the sibling adapter proofs).
+>           _su(f"GRANT USAGE ON SCHEMA public TO {prov.role}", prov.database)
+
+tests/crawler/store/test_deichmann.py:270: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+sql = 'GRANT USAGE ON SCHEMA public TO cjena_scratch_3832461_501a94a5'
+database = 'cjena_scratchdb_3832461_b7169443'
+
+    def _su(sql: str, database: str) -> str:
+        """Run SQL as the postgres superuser (same pattern as the sibling
+        adapter lanes' scratch import proofs, e.g. tests/crawler/store/
+        test_bauhaus.py)."""
+        import subprocess
+    
+        r = subprocess.run(
+            [
+                "sudo",
+                "-n",
+                "-u",
+                "postgres",
+                "psql",
+                "-d",
+                database,
+                "-v",
+                "ON_ERROR_STOP=1",
+                "-tAc",
+                sql,
+            ],
+            capture_output=True,
+            text=True,
+            timeout=120,
+        )
+        if r.returncode != 0:
+>           raise RuntimeError(f"psql failed: {r.stderr.strip()}")
+E           RuntimeError: psql failed: sudo: a password is required
+
+tests/crawler/store/test_deichmann.py:250: RuntimeError
+_________________________ test_import_into_scratch_db __________________________
+
+tmp_path = PosixPath('/home/tomi/.local/state/dsh-tmp/cjena-crawler-pytest-17dkzt3r/test_import_into_scratch_db4')
+crawler = <crawler.store.europa92.Europa92Crawler object at 0x7fa1a0bffa10>
+products_7 = [Product(product='Majica logo kr lager', product_id='1005454 7184-L', brand='Mustang', quantity='', unit='kom', price=...ne, initial_price=None, date_added=None, source_file=None, source_row=None, published_date=None, source_url=None), ...]
+products_22 = [Product(product='Hlače', product_id='0613-2832', brand='UZORAK', quantity='', unit='kom', price=Decimal('15.99'), uni...ne, initial_price=None, date_added=None, source_file=None, source_row=None, published_date=None, source_url=None), ...]
+monkeypatch = <_pytest.monkeypatch.MonkeyPatch object at 0x7fa19ea9ec10>
+
+    def test_import_into_scratch_db(
+        tmp_path, crawler, products_7, products_22, monkeypatch
+    ):
+        from tests._db_provision import (
+            deprovision,
+            provision_scratch,
+            require_local_postgres,
+        )
+    
+        require_local_postgres()
+        from service.db.psql import PostgresDatabase
+        from crawler.store.output import ChainWriter, create_archive
+    
+        prov = provision_scratch(with_schema=True)
+        try:
+            # The private role needs DML on the tables the superuser created,
+            # and the minimal cjena.fold_runs mirror the importer's freshness
+            # gate (#129) writes to (same prep as the sibling adapter proofs).
+>           _su(f"GRANT USAGE ON SCHEMA public TO {prov.role}", prov.database)
+
+tests/crawler/store/test_europa92.py:318: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+sql = 'GRANT USAGE ON SCHEMA public TO cjena_scratch_3832461_47de192f'
+database = 'cjena_scratchdb_3832461_73feffdc'
+
+    def _su(sql: str, database: str) -> str:
+        """Run SQL as the postgres superuser (same pattern as the sibling
+        adapter lanes' scratch import proofs, e.g. test_bauhaus.py)."""
+        import subprocess
+    
+        r = subprocess.run(
+            [
+                "sudo",
+                "-n",
+                "-u",
+                "postgres",
+                "psql",
+                "-d",
+                database,
+                "-v",
+                "ON_ERROR_STOP=1",
+                "-tAc",
+                sql,
+            ],
+            capture_output=True,
+            text=True,
+            timeout=120,
+        )
+        if r.returncode != 0:
+>           raise RuntimeError(f"psql failed: {r.stderr.strip()}")
+E           RuntimeError: psql failed: sudo: a password is required
+
+tests/crawler/store/test_europa92.py:296: RuntimeError
+_________________________ test_import_into_scratch_db __________________________
+
+tmp_path = PosixPath('/home/tomi/.local/state/dsh-tmp/cjena-crawler-pytest-17dkzt3r/test_import_into_scratch_db5')
+crawler = <crawler.store.hocu_knjigu.HocuKnjiguCrawler object at 0x7fa1a0bffa10>
+monkeypatch = <_pytest.monkeypatch.MonkeyPatch object at 0x7fa1a182ca60>
+
+    def test_import_into_scratch_db(tmp_path, crawler, monkeypatch):
+        from tests._db_provision import (
+            deprovision,
+            provision_scratch,
+            require_local_postgres,
+        )
+    
+        require_local_postgres()
+        from service.db.psql import PostgresDatabase
+        from crawler.store.output import ChainWriter, create_archive
+    
+        p04_products = crawler.parse_csv(load_fixture(P04_FIXTURE), delimiter=";")
+        p11_products = crawler.parse_csv(load_fixture(P11_FIXTURE), delimiter=";")
+    
+        prov = provision_scratch(with_schema=True)
+        try:
+            # The private role needs DML on the tables the superuser created,
+            # and the minimal cjena.fold_runs mirror the importer's freshness
+            # gate (#129) writes to (same prep as the sibling adapter proofs).
+>           _su(f"GRANT USAGE ON SCHEMA public TO {prov.role}", prov.database)
+
+tests/crawler/store/test_hocu_knjigu.py:264: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+sql = 'GRANT USAGE ON SCHEMA public TO cjena_scratch_3832461_f14f0dc4'
+database = 'cjena_scratchdb_3832461_68c2c748'
+
+    def _su(sql: str, database: str) -> str:
+        """Run SQL as the postgres superuser (same pattern as the sibling
+        adapter lanes' scratch import proofs, e.g. tests/crawler/store/
+        test_bauhaus.py)."""
+        import subprocess
+    
+        r = subprocess.run(
+            [
+                "sudo",
+                "-n",
+                "-u",
+                "postgres",
+                "psql",
+                "-d",
+                database,
+                "-v",
+                "ON_ERROR_STOP=1",
+                "-tAc",
+                sql,
+            ],
+            capture_output=True,
+            text=True,
+            timeout=120,
+        )
+        if r.returncode != 0:
+>           raise RuntimeError(f"psql failed: {r.stderr.strip()}")
+E           RuntimeError: psql failed: sudo: a password is required
+
+tests/crawler/store/test_hocu_knjigu.py:241: RuntimeError
+_________________________ test_import_into_scratch_db __________________________
+
+tmp_path = PosixPath('/home/tomi/.local/state/dsh-tmp/cjena-crawler-pytest-17dkzt3r/test_import_into_scratch_db6')
+store_products = [Product(product='U SUSRET ZDRAVLJU', product_id='000005', brand='', quantity='', unit='komad', price=Decimal('5.97'),...ne, initial_price=None, date_added=None, source_file=None, source_row=None, published_date=None, source_url=None), ...]
+online_products = [Product(product='KOLAŽ PAPIR-25 BOJA-5 TEKSTURA', product_id='011805', brand='', quantity='', unit='komad', price=Dec...ne, initial_price=None, date_added=None, source_file=None, source_row=None, published_date=None, source_url=None), ...]
+crawler = <crawler.store.skolska_knjiga.SkolskaKnjigaCrawler object at 0x7fa19cc3f8c0>
+monkeypatch = <_pytest.monkeypatch.MonkeyPatch object at 0x7fa19e87cb40>
+
+    def test_import_into_scratch_db(
+        tmp_path, store_products, online_products, crawler, monkeypatch
+    ):
+        from tests._db_provision import (
+            deprovision,
+            provision_scratch,
+            require_local_postgres,
+        )
+    
+        require_local_postgres()
+        from service.db.psql import PostgresDatabase
+        from crawler.store.output import ChainWriter, create_archive
+    
+        prov = provision_scratch(with_schema=True)
+        try:
+            # The private role needs DML on the tables the superuser created,
+            # and the minimal cjena.fold_runs mirror the importer's freshness
+            # gate (#129) writes to (same prep as the sibling adapter proofs).
+>           _su(f"GRANT USAGE ON SCHEMA public TO {prov.role}", prov.database)
+
+tests/crawler/store/test_skolska_knjiga.py:265: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+sql = 'GRANT USAGE ON SCHEMA public TO cjena_scratch_3832461_7957566d'
+database = 'cjena_scratchdb_3832461_bc237819'
+
+    def _su(sql: str, database: str) -> str:
+        """Run SQL as the postgres superuser (same pattern as the sibling
+        adapter lanes' scratch import proofs, e.g. evidence/adapter-bigbang/
+        scratch_import_proof.py)."""
+        import subprocess
+    
+        r = subprocess.run(
+            [
+                "sudo",
+                "-n",
+                "-u",
+                "postgres",
+                "psql",
+                "-d",
+                database,
+                "-v",
+                "ON_ERROR_STOP=1",
+                "-tAc",
+                sql,
+            ],
+            capture_output=True,
+            text=True,
+            timeout=120,
+        )
+        if r.returncode != 0:
+>           raise RuntimeError(f"psql failed: {r.stderr.strip()}")
+E           RuntimeError: psql failed: sudo: a password is required
+
+tests/crawler/store/test_skolska_knjiga.py:243: RuntimeError
+__________________ test_deprovision_removes_role_and_database __________________
+
+    def test_deprovision_removes_role_and_database():
+        prov = provision_scratch()
+        deprovision(prov)
+>       assert _exists(prov.role, prov.database) == (False, False)
+               ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+tests/test_db_provision_193.py:171: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+role = 'cjena_scratch_3832461_363ebddd'
+database = 'cjena_scratchdb_3832461_dfd46679'
+
+    def _exists(role: str, database: str) -> tuple[bool, bool]:
+        """Check role/db existence as the postgres superuser via sudo psql
+        (TCP peer auth is not available for postgres on this rig)."""
+        out = subprocess.run(
+            [
+                "sudo",
+                "-n",
+                "-u",
+                "postgres",
+                "psql",
+                "-tAc",
+                f"SELECT (SELECT 1 FROM pg_roles WHERE rolname = '{role}'), "
+                f"(SELECT 1 FROM pg_database WHERE datname = '{database}')",
+            ],
+            capture_output=True,
+            text=True,
+            timeout=30,
+        )
+>       assert out.returncode == 0, out.stderr
+E       AssertionError: sudo: a password is required
+E         
+E       assert 1 == 0
+E        +  where 1 = CompletedProcess(args=['sudo', '-n', '-u', 'postgres', 'psql', '-tAc', "SELECT (SELECT 1 FROM pg_roles WHERE rolname =...HERE datname = 'cjena_scratchdb_3832461_dfd46679')"], returncode=1, stdout='', stderr='sudo: a password is required\n').returncode
+
+tests/test_db_provision_193.py:192: AssertionError
+=============================== warnings summary ===============================
+.venv/lib/python3.13/site-packages/fastapi/testclient.py:1
+  /home/tomi/worktrees/necesrazbojnice-crawler/prod-facts-590/.venv/lib/python3.13/site-packages/fastapi/testclient.py:1: StarletteDeprecationWarning: Using `httpx` with `starlette.testclient` is deprecated; install `httpx2` instead.
+    from starlette.testclient import TestClient as TestClient  # noqa
+
+tests/test_ljekarna_fett.py::test_main_block_runs
+  <frozen runpy>:130: RuntimeWarning: 'crawler.store.ljekarna_fett' found in sys.modules after import of package 'crawler.store', but prior to execution of 'crawler.store.ljekarna_fett'; this may result in unpredictable behaviour
+
+tests/test_register_contacts.py::test_validate_email_accepts_shapes_and_rejects_garbage
+  /home/tomi/worktrees/necesrazbojnice-crawler/prod-facts-590/tests/test_register_contacts.py:201: StarletteDeprecationWarning: 'HTTP_422_UNPROCESSABLE_ENTITY' is deprecated. Use 'HTTP_422_UNPROCESSABLE_CONTENT' instead.
+    _validate_email(bad)
+
+tests/test_register_contacts.py::test_validate_email_error_never_quotes_the_input
+  /home/tomi/worktrees/necesrazbojnice-crawler/prod-facts-590/tests/test_register_contacts.py:213: StarletteDeprecationWarning: 'HTTP_422_UNPROCESSABLE_ENTITY' is deprecated. Use 'HTTP_422_UNPROCESSABLE_CONTENT' instead.
+    _validate_email(probe_email.replace("example", "exam#ple"))
+
+tests/test_register_contacts.py::test_validate_phone_counts_digits_not_separators
+  /home/tomi/worktrees/necesrazbojnice-crawler/prod-facts-590/tests/test_register_contacts.py:226: StarletteDeprecationWarning: 'HTTP_422_UNPROCESSABLE_ENTITY' is deprecated. Use 'HTTP_422_UNPROCESSABLE_CONTENT' instead.
+    _validate_phone(bad)
+
+tests/test_register_contacts.py::test_validate_phone_error_never_quotes_the_input
+  /home/tomi/worktrees/necesrazbojnice-crawler/prod-facts-590/tests/test_register_contacts.py:236: StarletteDeprecationWarning: 'HTTP_422_UNPROCESSABLE_ENTITY' is deprecated. Use 'HTTP_422_UNPROCESSABLE_CONTENT' instead.
+    _validate_phone("call-me-maybe")
+
+tests/test_zadar.py::test_main_block_runs
+  <frozen runpy>:130: RuntimeWarning: 'crawler.store.zadar' found in sys.modules after import of package 'crawler.store', but prior to execution of 'crawler.store.zadar'; this may result in unpredictable behaviour
+
+-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html
+=========================== short test summary info ============================
+FAILED tests/crawler/store/test_auto_hrvatska.py::test_import_into_scratch_db
+FAILED tests/crawler/store/test_babycenter.py::test_import_into_scratch_db - ...
+FAILED tests/crawler/store/test_bauhaus.py::test_import_into_scratch_db - Run...
+FAILED tests/crawler/store/test_deichmann.py::test_import_into_scratch_db - R...
+FAILED tests/crawler/store/test_europa92.py::test_import_into_scratch_db - Ru...
+FAILED tests/crawler/store/test_hocu_knjigu.py::test_import_into_scratch_db
+FAILED tests/crawler/store/test_skolska_knjiga.py::test_import_into_scratch_db
+FAILED tests/test_db_provision_193.py::test_deprovision_removes_role_and_database
+ERROR tests/test_compare618_basket.py::test_scenario_is_genuinely_incomplete
+ERROR tests/test_compare618_basket.py::test_incomplete_basket_never_labelled_cheapest
+ERROR tests/test_compare618_basket.py::test_three_store_plan_includes_all_three_stores
+ERROR tests/test_geo_backfill_177.py::test_full_source_order_and_town_flagging
+ERROR tests/test_geo_backfill_177.py::test_incremental_rerun_processes_only_new_stores
+ERROR tests/test_geo_backfill_177.py::test_dry_run_writes_nothing - Assertion...
+ERROR tests/test_geo_backfill_177.py::test_bbox_reject_falls_through_to_next_source
+ERROR tests/test_geo_backfill_177.py::test_county_populated_from_towns - Asse...
+ERROR tests/test_geo_backfill_177.py::test_validate_reports_bbox_violations
+ERROR tests/test_geo_backfill_177.py::test_validate_clean_after_good_backfill
+ERROR tests/test_radius_spatial.py::test_seeded_fallback_filters_real_earth_point_rows
+ERROR tests/test_radius_spatial.py::test_seeded_mapping_radius_clause_filters_real_rows
+ERROR tests/test_radius_spatial.py::test_seeded_plan_widening_runs_on_real_earth_point_rows
+ERROR tests/test_schema_geo_177.py::test_migration_applies_and_columns_exist
+ERROR tests/test_schema_geo_177.py::test_migration_is_idempotent - AssertionE...
+ERROR tests/test_schema_geo_177.py::test_check_constraints_enforce_contract_values
+ERROR tests/test_schema_geo_177.py::test_schema_current_after_migration - Ass...
+ERROR tests/test_search_recency_833.py::test_fresh_outranks_stale_in_town_search
+ERROR tests/test_search_recency_833.py::test_town_membership_excludes_the_unpriced_listing
+ERROR tests/test_search_recency_833.py::test_national_search_not_recency_tiered
+ERROR tests/test_stores_radius_863.py::test_seeded_thin_coverage_town_falls_back
+ERROR tests/test_stores_radius_863.py::test_seeded_thin_coverage_town_without_radius_uses_max
+ERROR tests/test_stores_radius_863.py::test_seeded_grocery_covered_town_unchanged
+ERROR tests/test_stores_radius_863.py::test_seeded_null_store_type_counts_as_grocery
+ERROR tests/test_stores_radius_863.py::test_seeded_uppercase_kiosk_is_non_grocery
+ERROR tests/test_stores_radius_863.py::test_seeded_unmapped_town_still_falls_back
+ERROR tests/test_stores_radius_863.py::test_seeded_grocery_town_filtered_empty_stays_empty
+8 failed, 4783 passed, 161 skipped, 7 warnings, 27 errors in 1172.18s (0:19:32)
