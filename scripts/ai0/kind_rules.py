@@ -46,6 +46,7 @@ import yaml
 
 from scripts.ai0.category_batch import WEAK_PARENTS, Classifier
 from scripts.off_import import ean_check_digit_ok
+from service.grocery_scope import load_grocery_scope
 
 REPO = Path(__file__).resolve().parents[2]
 # Input locations are configurable so the classifier/eval runs outside this
@@ -69,12 +70,9 @@ SNAPSHOT_DSN = os.environ.get(
 )
 
 # Grocery scope (epic cr#577 scope v2 ruling 4): the API registry's grocery
-# chains minus pet, fuel and kiosk chains, incl. Boso and NTL.
-GROCERY_CHAINS = tuple(
-    yaml.safe_load((REPO / "data" / "grocery_scope.yaml").read_text(encoding="utf-8"))[
-        "grocery_chains"
-    ]
-)
+# chains minus pet, fuel and kiosk chains, incl. Boso and NTL. Loaded through
+# the production loader so malformed scope is rejected everywhere (cr#607).
+GROCERY_CHAINS = tuple(load_grocery_scope())
 
 # Leaves whose parent marks the product fresh/unprocessed.
 FRESH_PARENTS = {"voce_povrce"}
