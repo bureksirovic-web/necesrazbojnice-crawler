@@ -63,7 +63,13 @@ def _stores(*specs):
 
 
 def _make_client(
-    monkeypatch, stores, products, chain_products, prices, matches, chain_dates,
+    monkeypatch,
+    stores,
+    products,
+    chain_products,
+    prices,
+    matches,
+    chain_dates,
     probe_fail=False,
 ):
     class FakeV2Db:
@@ -188,8 +194,10 @@ CASES = [
     dict(
         id="wholesale_case_never_wins",
         stores=_stores((1, 1, "metro"), (2, 2, "konzum")),
-        products=[{"id": 10, "ean": "111", "name": None},
-                  {"id": 11, "ean": "222", "name": None}],
+        products=[
+            {"id": 10, "ean": "111", "name": None},
+            {"id": 11, "ean": "222", "name": None},
+        ],
         chain_products=[
             _mlijeko_cp(100, 10, "MLIJEKO 6x1L GASTRO 2,4 L"),
             _mlijeko_cp(110, 11, "MLIJEKO 2,4 L"),
@@ -209,8 +217,10 @@ CASES = [
     dict(
         id="loyalty_marker_never_wins",
         stores=_stores((1, 3, "lidl"), (2, 2, "konzum")),
-        products=[{"id": 10, "ean": "111", "name": None},
-                  {"id": 11, "ean": "222", "name": None}],
+        products=[
+            {"id": 10, "ean": "111", "name": None},
+            {"id": 11, "ean": "222", "name": None},
+        ],
         chain_products=[
             _mlijeko_cp(100, 10, "MLIJEKO VJERNOST KARTICA 1 L", quantity="1"),
             _mlijeko_cp(110, 11, "MLIJEKO 2,4 L"),
@@ -230,8 +240,10 @@ CASES = [
     dict(
         id="stale_row_never_wins",
         stores=_stores((1, 3, "lidl"), (2, 2, "konzum")),
-        products=[{"id": 10, "ean": "111", "name": None},
-                  {"id": 11, "ean": "222", "name": None}],
+        products=[
+            {"id": 10, "ean": "111", "name": None},
+            {"id": 11, "ean": "222", "name": None},
+        ],
         chain_products=[
             _mlijeko_cp(100, 10, "MLIJEKO 2,4 L"),
             _mlijeko_cp(110, 11, "MLIJEKO 2,4 L"),
@@ -251,8 +263,10 @@ CASES = [
     dict(
         id="unavailable_row_never_wins",
         stores=_stores((1, 3, "lidl"), (2, 2, "konzum")),
-        products=[{"id": 10, "ean": "111", "name": None},
-                  {"id": 11, "ean": "222", "name": None}],
+        products=[
+            {"id": 10, "ean": "111", "name": None},
+            {"id": 11, "ean": "222", "name": None},
+        ],
         chain_products=[
             _mlijeko_cp(100, 10, "MLIJEKO 2,4 L"),
             _mlijeko_cp(110, 11, "MLIJEKO 2,4 L"),
@@ -272,8 +286,10 @@ CASES = [
     dict(
         id="plain_payable_wins",
         stores=_stores((1, 3, "lidl"), (2, 2, "konzum")),
-        products=[{"id": 10, "ean": "111", "name": None},
-                  {"id": 11, "ean": "222", "name": None}],
+        products=[
+            {"id": 10, "ean": "111", "name": None},
+            {"id": 11, "ean": "222", "name": None},
+        ],
         chain_products=[
             _mlijeko_cp(100, 10, "MLIJEKO 2,4 L"),
             _mlijeko_cp(110, 11, "MLIJEKO 2,4 L"),
@@ -445,7 +461,9 @@ def test_aggregate_chain_rows_expose_payable():
             "special_price": None,
         },
     ]
-    out = v2mod._aggregate_chains(cps, latest_rows, {1: "metro", 2: "lidl", 3: "konzum"})
+    out = v2mod._aggregate_chains(
+        cps, latest_rows, {1: "metro", 2: "lidl", 3: "konzum"}
+    )
     metro = out["metro"][0]
     assert metro["wholesale_case"] is True
     assert metro["payable"] is False
