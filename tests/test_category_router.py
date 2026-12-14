@@ -121,11 +121,13 @@ async def _seed(conn: asyncpg.Connection) -> None:
 def test_category_returns_published_grocery_products_by_parent():
     from service.config import settings
 
-    async def _connect_with_fallback():
-        for dsn in filter(None, [DSN, "", FALLBACK_DSN]):
+    async def _connect_with_fallback() -> asyncpg.Connection:
+        for dsn in (DSN or "postgresql:///cjena_api_test", FALLBACK_DSN):
             try:
-                conn = await asyncpg.connect(dsn or "postgresql:///cjena_api_test")
+                conn = await asyncpg.connect(dsn)
             except asyncpg.exceptions.InsufficientPrivilegeError:
+                if dsn == FALLBACK_DSN:
+                    raise
                 # The DB exists but the OS user cannot CREATE in it: use the
                 # user-owned fallback (created on demand below).
                 admin = await asyncpg.connect("postgresql:///postgres")
@@ -140,17 +142,21 @@ def test_category_returns_published_grocery_products_by_parent():
                 conn = await asyncpg.connect(FALLBACK_DSN)
             try:
                 await _seed(conn)
-                return conn
             except asyncpg.exceptions.InsufficientPrivilegeError:
                 await conn.close()
                 continue
-        raise RuntimeError("no writable test database available")
+            return conn
+        raise AssertionError("unreachable: every candidate was tried")
 
-    async def main() -> dict:
+    async def main() -> None:
         conn = await _connect_with_fallback()
         try:
             await _seed(conn)
-            settings._v2_db = _FakeV2Pool(conn)
+            from typing import cast
+
+            from service.db.ro import ReadOnlyDatabase
+
+            settings._v2_db = cast("ReadOnlyDatabase", _FakeV2Pool(conn))
             import service.main  # noqa: F401 — registers the route
 
             async with httpx.AsyncClient(
