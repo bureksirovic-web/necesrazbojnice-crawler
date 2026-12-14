@@ -11,6 +11,7 @@ import asyncio
 import datetime as dt
 import logging
 import math
+import os
 import re
 from dataclasses import dataclass, replace
 from decimal import Decimal, ROUND_HALF_UP
@@ -19,13 +20,17 @@ from typing import Any
 
 from asyncpg import QueryCanceledError
 from fastapi import HTTPException
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_validator
 
 from common.barcodes import global_ean_key, normalize_barcode
+from service import lemma_lookup as _lemma_lookup
 from service.chain_names import chain_display_name
+from service.leaf_units import leaf_default_unit
 from service.listing_queries import PRODUCE_TERMS
 from service.listing_queries import fold_name as _fold
 from service.listing_queries import listing_rules
+from service.product_facts import OfferPack, ProductFacts, facts_for, pack_for
+from service.query_intent import resolve_query
 from service.pack_size import (
     QuantityFamily,
     _normalise_unit,
@@ -106,6 +111,176 @@ class BasketLinesRequest(BaseModel):
 
     town: str = Field(..., min_length=1, max_length=200)
     lines: list[dict[str, Any]] = Field(..., min_length=1)
+
+
+# ---------------------------------------------------------------------------
+# Response models (crawler#596): every pick a validated model
+# ---------------------------------------------------------------------------
+
+#: DECISION (crawler#596, comment 7675017249): a ``special_sale_type`` value
+#: establishes a loyalty/coupon CONDITION (``conditional=True``) iff its
+#: diacritic-folded, lowercased text contains any of these tokens. Plain
+#: AKCIJA/sale/promo/seasonal/brand text stays an ordinary ``is_special``
+#: discount with ``conditional=False``.
+_LOYALTY_CONDITIONAL_TOKENS = (
+    "kartica",
+    "card",
+    "vjeran",
+    "loyalty",
+    "club",
+    "coupon",
+    "voucher",
+    "bonus",
+    "plus",
+    "gratis",
+    "poklon",
+    "1+1",
+    "2+1",
+    "3+1",
+    "n+1",
+)
+
+
+def _is_conditional_sale(sale_type: str | None) -> bool:
+    """The DECISION predicate — see ``_LOYALTY_CONDITIONAL_TOKENS``."""
+    folded = _fold(sale_type or "")
+    return any(token in folded for token in _LOYALTY_CONDITIONAL_TOKENS)
+
+
+class BasketChosenOffer(BaseModel):
+    """The winning offer of one store line: listing identity, effective
+    price and the #596 offer flags. ``price_date``/``is_special`` are the
+    crawler#311 query-line metadata and stay absent from EAN payloads."""
+
+    ean: str | None = None
+    name: str
+    pack: str | None = None
+    price: float
+    unit_price: str | None = None
+    store_id: int
+    chain_product_id: int
+    conditional: bool
+    wholesale_case: bool
+    price_date: str | None = None
+    is_special: bool = False
+
+
+class BasketNearbyOffer(BaseModel):
+    """A ≤20 km out-of-scope suggestion (#275). Never contributes to a
+    store's totals or the ranking. ``line``/``ean`` belong to the canonical
+    per-line carrier only — the cell mirror omits both keys."""
+
+    chain: str
+    store_code: str
+    town_name: str | None
+    distance_km: float | None
+    price: float
+    offer_scope: str
+    store_id: int
+    chain_product_id: int
+    conditional: bool
+    wholesale_case: bool
+    line: int | None = None
+    ean: str | None = None
+
+
+class BasketSuggestion(BaseModel):
+    """One ambiguity suggestion — the same listing identity and effective
+    price as a chosen offer, without the winning-row metadata."""
+
+    ean: str
+    name: str
+    pack: str
+    pack_quantity: float
+    pack_count: int
+    unit: str
+    store_id: int
+    chain_product_id: int
+    price: float
+    conditional: bool
+    wholesale_case: bool
+
+
+class BasketLine(BaseModel):
+    line: int
+    query: str | None
+    ean: str | None
+    amount: float
+    unit: str | None
+    # Absent on a missing query line (only priced lines carry a pack count).
+    pack_count: int | None = None
+    chosen: BasketChosenOffer | None
+    price: float | None
+    missing: bool
+    nearby: BasketNearbyOffer | None = None
+    # crawler#608 (GOAL F3): additive per-line keys — payable = ordinary
+    # payable retail offer (available AND not wholesale-case AND no
+    # loyalty/conditional marker); chain_data_date = the chain's newest
+    # accepted price date from cjena.chain_latest_price (null on probe
+    # failure; staleness stays consumer-decidable).
+    payable: bool
+    chain_data_date: str | None
+
+
+class BasketStore(BaseModel):
+    store_id: int
+    store_name: str
+    distance_m: float | None
+    store_code: str | None
+    address: str | None
+    chain: str
+    chain_name: str
+    complete: bool
+    missing_count: int
+    missing: list[int]
+    total: float | None
+    lines: list[BasketLine]
+
+    @model_validator(mode="after")
+    def _complete_requires_total(self) -> "BasketStore":
+        # F7: a store claiming completeness must carry its total.
+        if self.complete and self.total is None:
+            raise ValueError("a complete store must carry a non-null total")
+        return self
+
+
+class BasketRankingEntry(BaseModel):
+    store_id: int
+    total: float
+
+
+class BasketSplit(BaseModel):
+    store_a: int
+    store_b: int
+    total: float
+    saving: float | None
+
+
+class BasketAmbiguousLine(BaseModel):
+    line: int
+    query: str
+    suggestions: list[BasketSuggestion]
+
+
+class BasketLinesResponse(BaseModel):
+    """POST /v2/basket/lines response (typed contract, crawler#596).
+
+    Registered on the route with ``response_model_exclude_unset=True`` so
+    optional keys a payload never sets (a missing line's ``pack_count``,
+    the cell mirror's ``line``/``ean``) stay omitted from the JSON.
+    """
+
+    town: str
+    town_name: str
+    radius_km: float | None
+    as_of: str
+    stores: list[BasketStore]
+    ranking: list[BasketRankingEntry]
+    split: BasketSplit | None
+    ambiguous: list[BasketAmbiguousLine]
+    nearby_suggestions: list[BasketNearbyOffer]
+    unknown_eans: list[str]
+    rule: str
 
 
 @dataclass(frozen=True)
@@ -597,6 +772,12 @@ class _Candidate:
     unit_price: Decimal
     family: QuantityFamily
     pack_base: Decimal  # pack size in the family's base unit (implied)
+    # GROCERY F2 (#581): the retail (per-pack) quantity and the N/1 case
+    # count from the canonical pack pass. pack_base stays the case total for
+    # unit_price/ranking/pack_count; retail_pack is what the response shows
+    # as "pack" (a "6/1 370 g" case reports its 370 g retail pack).
+    retail_pack: Decimal | None = None
+    case_count: int = 1
     # crawler#311 (A1-BUCKETS#4): the observation date and strict-discount
     # flag of the winning price row. Carried per store from the winning row
     # (not read inside _evaluate_candidate: the group key omits price_date
@@ -605,10 +786,18 @@ class _Candidate:
     # DECISION on #311).
     price_date: dt.date | None = None
     is_special: bool = False
-    # crawler#608 (GOAL F3): payable-retail flags of the winning row —
-    # wholesale-case pack and loyalty/conditional name marker. Strictly
-    # additive: ranking and totals are unchanged by them.
+    # crawler#596: offer flags of the observation. ``conditional`` comes from
+    # the winning row's special_sale_type (DECISION comment 7675017249) and
+    # is refreshed per store in the winners loop like price_date/is_special;
+    # ``wholesale_case`` is a listing property computed with the pack.
+    conditional: bool = False
     wholesale_case: bool = False
+    #: cr#579 (BASKET_FACTS): a packaged staple whose offer has no
+    #: pack_for row — shown as unknown, cannot win a sized comparison.
+    facts_no_pack: bool = False
+    # crawler#608 (GOAL F3): payable-retail flags of the winning row —
+    # loyalty/conditional name marker (the wholesale-case flag above is the
+    # listing property). Strictly additive: ranking and totals are unchanged.
     loyalty_conditional: bool = False
 
 
@@ -658,7 +847,8 @@ def _pack(
 
 def _offer_pack(
     name: str, cp: dict[str, Any], row: dict[str, Any], chain_code: str | None
-) -> tuple[QuantityFamily, Decimal] | None:
+) -> tuple[QuantityFamily, Decimal, bool] | None:
+    """(family, pack size in base unit, wholesale_case) or None."""
     canonical = _pack(
         name,
         cp.get("quantity"),
@@ -667,7 +857,7 @@ def _offer_pack(
         chain_code == "pivac" and is_missing_or_fallback_unit_price(row),
     )
     if canonical.family is not None and canonical.size is not None:
-        return canonical.family, canonical.size
+        return canonical.family, canonical.size, canonical.wholesale_case
     from service.routers import v2 as v2mod
 
     quantity = _parse_quantity(cp.get("quantity") or "")
@@ -686,7 +876,7 @@ def _offer_pack(
             implied = price / rate
             size = implied.quantize(Decimal("0.001"))
             if size > 0 and size * rate == price:
-                return family, size
+                return family, size, False
     if quantity is None or unit is None:
         return None
     value, suffix = quantity
@@ -694,7 +884,7 @@ def _offer_pack(
     size = value * scale
     if size <= 0 or (family is QuantityFamily.PIECE and size % 1):
         return None
-    return family, size
+    return family, size, False
 
 
 def _evaluate_candidate(
@@ -721,9 +911,20 @@ def _evaluate_candidate(
     pack = _offer_pack(name, cp, row, chain_code)
     if pack is None:
         return None
-    family, pack_base = pack
+    family, pack_base, wholesale_case = pack
     if pack_base <= 0:
         return None
+    # GROCERY F2 (#581): carry the retail (per-pack) quantity and the N/1
+    # case count from the canonical pass for the response "pack" display.
+    canonical = _pack(
+        name,
+        cp.get("quantity"),
+        cp.get("unit"),
+        chain_code,
+        chain_code == "pivac" and is_missing_or_fallback_unit_price(row),
+    )
+    retail_pack = canonical.inner_quantity if canonical.inner_quantity else None
+    case_count = canonical.pack_count if canonical.pack_count else 1
     if family is QuantityFamily.PIECE and pack_base > 1:
         quantity = _parse_quantity(cp.get("quantity") or "")
         if quantity and Decimal(0) < quantity[0] < Decimal(1):
@@ -752,18 +953,28 @@ def _evaluate_candidate(
         unit_price=unit_price,
         family=family,
         pack_base=pack_base,
-        wholesale_case=canonical.wholesale_case,
+        # GROCERY F2 (#581): canonical retail pack + case count.
+        retail_pack=retail_pack,
+        case_count=case_count,
+        # crawler#596: offer flags of this observation. ``conditional`` is
+        # refreshed from the winning row per store in the winners loop.
+        conditional=_is_conditional_sale(row.get("special_sale_type")),
+        wholesale_case=wholesale_case,
+        # crawler#608: loyalty/conditional name marker (additive).
         loyalty_conditional=has_loyalty_conditional_marker(name),
     )
 
 
-async def _query_line_candidates(
+async def _line_listing_data(
     line: QueryLine,
     store_ids: list[int],
     chain_ids: list[int],
     today: dt.date,
-    chain_by_store: dict[int, str],
-) -> tuple[dict[int, _Candidate], list[dict[str, Any]]]:
+    want_lemmas: bool = False,
+) -> dict[str, Any] | None:
+    """Match + listing + price reads for one query line (cr#579 split: the
+    bulk facts reads happen once per request between this and the evaluation).
+    """
     from service.routers import v2 as v2mod
 
     rules = listing_rules(line.query, basket=True)
@@ -785,7 +996,7 @@ async def _query_line_candidates(
                 "^" + "".join(r"(?=.*\m" + word + r"\M)" for word in words)
             )
     if not store_ids or not anchors:
-        return {}, []
+        return None
     db = v2mod._v2db()
     matched = await v2mod._search_matched_product_ids(
         line.query,
@@ -831,7 +1042,7 @@ async def _query_line_candidates(
                     price_date=today,
                 )
         if not matched:
-            return {}, []
+            return None
 
     ids = [pid for pid, _ in matched]
     product_rows = await db.fetch(
@@ -849,9 +1060,6 @@ async def _query_line_candidates(
         chain_ids,
     )
     requested_family = _requested_family(line)
-    # Dry tea may be listed by weight or by count. For unitless tea lines,
-    # compare the retail pack prices in either family and keep drinks out.
-    plain_dry_tea = _fold(line.query) == "caj" and requested_family is None
     # An abbreviated listing can omit the chocolate marker entirely. Use
     # explicit sibling evidence only under the same globally scoped product.
     chocolate_ids = (
@@ -883,6 +1091,183 @@ async def _query_line_candidates(
         )
     }
     price_rows = await v2mod._latest_prices(list(cp_by_id), today, store_ids)
+    lemmas_by_cp: dict[int, set[str]] = {}
+    if want_lemmas:
+        lemma_rows = await db.fetch(
+            "SELECT chain_product_id, lemma FROM public.product_name_lemmas "
+            "WHERE chain_product_id = ANY($1::int[])",
+            list(cp_by_id),
+        )
+        for r in lemma_rows:
+            lemmas_by_cp.setdefault(int(r["chain_product_id"]), set()).add(
+                _fold(r["lemma"])
+            )
+    return {
+        "rules": rules,
+        "fuzzy_only": fuzzy_only,
+        "product_by_id": product_by_id,
+        "cp_by_id": cp_by_id,
+        "price_rows": price_rows,
+        "matched_scores": dict(matched),
+        "lemmas_by_cp": lemmas_by_cp,
+    }
+
+
+def _facts_enabled() -> bool:
+    """BASKET_FACTS=1 opt-in (cr#579). Default OFF keeps today's response
+    byte-for-byte — the rollback guarantee for the facts path."""
+    return os.environ.get("BASKET_FACTS", "") == "1"
+
+
+_FAMILY_OF_LEAF_UNIT = {
+    "kg": QuantityFamily.MASS,
+    "l": QuantityFamily.VOLUME,
+    "kom": QuantityFamily.PIECE,
+}
+
+
+@dataclass(frozen=True)
+class _FactsContext:
+    """The request-scoped facts reads (cr#579: ONE facts_for + ONE pack_for).
+
+    ``expected[line.index]`` is the unit-rule expectation ``(family, base)``:
+    a bare amount means N x the leaf's default unit (base 1); an explicit
+    amount means N x the requested unit. ``None`` = no unit rule for the
+    line (no query intent, or no leaf default unit).
+    """
+
+    facts_by_pid: dict[int, ProductFacts]
+    packs_by_cp: dict[int, OfferPack]
+    query_lemmas: dict[str, list[str]]
+    expected: dict[int, tuple[QuantityFamily, Decimal] | None]
+
+
+def _facts_expected_base(
+    line: QueryLine, facts_by_pid: dict[int, ProductFacts]
+) -> tuple[QuantityFamily, Decimal] | None:
+    intent = resolve_query(line.query)
+    if intent is None:
+        return None
+    leaf_ids = intent.get("leaf_ids") or []
+    if line.unit is None:
+        # Bare N: N x the leaf default unit; the first intent leaf with a
+        # known default unit decides (produce kg, eggs kom, milk packs 1 l).
+        for leaf in leaf_ids:
+            family = _FAMILY_OF_LEAF_UNIT.get(leaf_default_unit(leaf))
+            if family is not None:
+                return family, Decimal(1)
+        return None
+    # Explicit size: the requested dimension; incompatible offers are
+    # excluded per store below (an explicit litre line cannot buy kg
+    # cucumbers).
+    if line.family is None:
+        return None
+    base = line.amount * line.multiplier
+    return line.family, base
+
+
+async def _bulk_facts_context(
+    query_lines: list[QueryLine],
+    data_by_key: dict[tuple[Any, ...], dict[str, Any]],
+    db: Any,
+) -> _FactsContext:
+    """ONE facts_for + ONE pack_for + ONE lemma-lookup read per request."""
+    pids: set[int] = set()
+    cids: set[int] = set()
+    for data in data_by_key.values():
+        for cp in data["cp_by_id"].values():
+            pids.add(int(cp["product_id"]))
+            cids.add(int(cp["id"]))
+    fact_rows = await facts_for(sorted(pids)) if pids else []
+    pack_rows = await pack_for(sorted(cids)) if cids else []
+    try:
+        lemma_map = await _lemma_lookup.ensure_loaded(db)
+    except Exception:
+        lemma_map = {}
+    query_lemmas: dict[str, list[str]] = {}
+    for line in query_lines:
+        folded = _fold(line.query)
+        if folded in lemma_map:
+            query_lemmas[folded] = lemma_map[folded]
+        elif line.query.lower() in lemma_map:
+            query_lemmas[line.query.lower()] = lemma_map[line.query.lower()]
+    return _FactsContext(
+        facts_by_pid={f.product_id: f for f in fact_rows if f is not None},
+        packs_by_cp={p.chain_product_id: p for p in pack_rows if p is not None},
+        query_lemmas=query_lemmas,
+        expected={line.index: _facts_expected_base(line, {}) for line in query_lines},
+    )
+
+
+def _facts_eligible_cp_ids(
+    line: QueryLine,
+    cp_by_id: dict[int, dict[str, Any]],
+    lemmas_by_cp: dict[int, set[str]],
+    ctx: _FactsContext,
+) -> dict[int, dict[str, Any]]:
+    """Ruling 3: a candidate is eligible iff the facts intent leaf matches
+    the query leaf AND the query lemma appears in the listing's
+    product_name_lemmas ("tikvice" cannot buy cucumbers). Facts unknown for
+    a product -> unknown never wins: the line keeps today's text ranking."""
+    intent = resolve_query(line.query)
+    keep: dict[int, dict[str, Any]] = {}
+    if intent is None:
+        return dict(cp_by_id)
+    leaf_ids = set(intent.get("leaf_ids") or [])
+    q_lemmas = set(ctx.query_lemmas.get(_fold(line.query)) or [])
+    for cp_id, cp in cp_by_id.items():
+        facts = ctx.facts_by_pid.get(int(cp["product_id"]))
+        if facts is None:
+            keep[cp_id] = cp
+            continue
+        if facts.leaf_id not in leaf_ids:
+            continue
+        if q_lemmas and not (q_lemmas & lemmas_by_cp.get(cp_id, set())):
+            continue
+        keep[cp_id] = cp
+    return keep
+
+
+async def _query_line_candidates(
+    line: QueryLine,
+    store_ids: list[int],
+    chain_ids: list[int],
+    today: dt.date,
+    chain_by_store: dict[int, str],
+) -> tuple[dict[int, _Candidate], list[dict[str, Any]]]:
+    """Fetch + evaluate one query line (cr#579 split kept as one call)."""
+    data = await _line_listing_data(line, store_ids, chain_ids, today)
+    if data is None:
+        return {}, []
+    return _evaluate_line_candidates(line, store_ids, chain_by_store, data)
+
+
+def _evaluate_line_candidates(
+    line: QueryLine,
+    store_ids: list[int],
+    chain_by_store: dict[int, str],
+    data: dict[str, Any],
+) -> tuple[dict[int, _Candidate], list[dict[str, Any]]]:
+    """Evaluate one query line's listing data into per-store winners."""
+    rules = data["rules"]
+    fuzzy_only = data["fuzzy_only"]
+    product_by_id = data["product_by_id"]
+    cp_by_id = data["cp_by_id"]
+    price_rows = data["price_rows"]
+    facts_ctx: _FactsContext | None = data.get("facts_ctx")
+    if facts_ctx is not None:
+        # Ruling 3 eligibility: intent-leaf match + query lemma in the
+        # listing's product_name_lemmas; unknown facts keep today's ranking.
+        cp_by_id = _facts_eligible_cp_ids(
+            line, cp_by_id, data["lemmas_by_cp"], facts_ctx
+        )
+        if not cp_by_id:
+            return {}, []
+    scores = data["matched_scores"]
+    requested_family = _requested_family(line)
+    # Dry tea may be listed by weight or by count. For unitless tea lines,
+    # compare the retail pack prices in either family and keep drinks out.
+    plain_dry_tea = _fold(line.query) == "caj" and requested_family is None
     staple_family = (
         QuantityFamily.VOLUME
         if rules.anchor
@@ -909,10 +1294,16 @@ async def _query_line_candidates(
                 *((type(value), str(value)) for value in quote),
             )
         if key not in groups:
-            groups[key] = (
-                _evaluate_candidate(row, cp_by_id, product_by_id, family, chain),
-                [],
-            )
+            candidate = _evaluate_candidate(row, cp_by_id, product_by_id, family, chain)
+            if candidate is not None and facts_ctx is not None:
+                # Ruling 2: a packaged staple answers with the store's
+                # modal pack via pack_for; a listing whose weight is
+                # unknown (no pack_for row) is shown but cannot win.
+                candidate.facts_no_pack = (
+                    candidate.product_id in facts_ctx.facts_by_pid
+                    and candidate.cp_id not in facts_ctx.packs_by_cp
+                )
+            groups[key] = (candidate, [])
         candidate, occurrences = groups[key]
         if candidate is not None:
             occurrences.append((ordinal, store_id))
@@ -924,7 +1315,6 @@ async def _query_line_candidates(
     ]
     if not comparable:
         return {}, []
-    scores = dict(matched)
     head_ranks = {
         cp_id: rules.head_rank(cp["name"], cp.get("category"))
         for cp_id, cp in cp_by_id.items()
@@ -967,6 +1357,26 @@ async def _query_line_candidates(
         for cand, occurrences in comparable
         if plain_dry_tea or cand.family == family
     ]
+    if facts_ctx is not None:
+        expected = facts_ctx.expected.get(line.index)
+        if expected is not None:
+            exp_family, exp_base = expected
+            # Ruling 2: bare N = N x leaf default unit (only the leaf's
+            # natural pack dimension answers); an explicit size must be
+            # compatible — a pack larger than the requested amount, or of
+            # another dimension, excludes the offer from this line.
+            priced = [
+                (cand, occurrences, count)
+                for cand, occurrences, count in priced
+                if cand.family is exp_family
+                and (
+                    cand.pack_base == exp_base
+                    if line.unit is None
+                    else cand.pack_base <= exp_base
+                )
+            ]
+        if not priced:
+            return {}, []
     # #1689 rule 5: a brand-only line with no size (čokolino, nutella,
     # cedevita) ranks the store's MODAL normalized pack size — counted as
     # distinct available listings per size — above the cheapest pack; ties
@@ -994,16 +1404,27 @@ async def _query_line_candidates(
     if winners_allowed:
         winners: dict[int, tuple[tuple[int | Decimal, ...], int, _Candidate]] = {}
         for cand, occurrences, count in priced:
-            rank: tuple[int | Decimal, ...] = (
-                (0 if cand.pack_base in modal_sizes.get(store_id, ()) else 1)
-                if brand_only
-                else 0,
-                head_ranks[cand.cp_id],
-                count * cand.eff_price,
-                cand.unit_price,
-                cand.cp_id,
-            )
+            if facts_ctx is not None and cand.facts_no_pack:
+                continue
             for ordinal, store_id in occurrences:
+                # crawler#595: rank each occurrence with its OWN store's modal
+                # sizes. The old code read a stale store_id left over from the
+                # price-row grouping loop, so a quote group's modal preference
+                # depended on whichever store owned the last price row.
+                # crawler#596 edge: conditional (loyalty/coupon) and wholesale
+                # offers cannot win a retail comparison — an ordinary offer of
+                # the same store wins regardless of price; when only a flagged
+                # offer exists it wins and carries its flags.
+                rank: tuple[Any, ...] = (
+                    (int(cand.conditional), int(cand.wholesale_case)),
+                    (0 if cand.pack_base in modal_sizes.get(store_id, ()) else 1)
+                    if brand_only
+                    else 0,
+                    head_ranks[cand.cp_id],
+                    count * cand.eff_price,
+                    cand.unit_price,
+                    cand.cp_id,
+                )
                 incumbent = winners.get(store_id)
                 # The original stable sort breaks equal ranks by input order,
                 # even when rows for different quote groups were interleaved.
@@ -1027,6 +1448,7 @@ async def _query_line_candidates(
                 is_special=(
                     special is not None and regular is not None and special < regular
                 ),
+                conditional=_is_conditional_sale(row.get("special_sale_type")),
             )
     suggestions: dict[str, dict[str, Any]] = {}
     for cand, _, count in sorted(
@@ -1041,10 +1463,17 @@ async def _query_line_candidates(
             suggestions[cand.ean] = {
                 "ean": cand.ean,
                 "name": cand.name,
-                "pack": _fmt_pack(cand.pack_base, cand.family),
-                "pack_quantity": float(cand.pack_base),
+                "pack": _fmt_pack(cand.retail_pack or cand.pack_base, cand.family),
+                "pack_quantity": float(cand.retail_pack or cand.pack_base),
                 "pack_count": count,
                 "unit": _FAMILY_LABEL[cand.family],
+                # crawler#596: the suggestion carries the same listing
+                # identity and effective price as a chosen offer.
+                "store_id": cand.store_id,
+                "chain_product_id": cand.cp_id,
+                "price": float(cand.eff_price),
+                "conditional": cand.conditional,
+                "wholesale_case": cand.wholesale_case,
             }
             if len(suggestions) == MAX_SUGGESTIONS:
                 break
@@ -1108,17 +1537,43 @@ async def _ean_line_prices(
         [r["id"] for r in cp_rows], today, store_ids
     )
     ean_by_cp = {r["id"]: product["ean"] for r in cp_rows}
+    cp_by_row_id = {r["id"]: r for r in cp_rows}
+
+    def _is_wholesale_row(row: dict[str, Any]) -> bool:
+        cp = cp_by_row_id.get(row["chain_product_id"])
+        if cp is None:
+            return False
+        pack = _offer_pack(
+            cp.get("name") or "", cp, row, chain_by_store.get(row["store_id"])
+        )
+        return bool(pack and pack[2])
+
+    # crawler#596 edge: conditional (loyalty/coupon) and wholesale-case
+    # quotes cannot win a retail comparison — the cheapest ORDINARY quote of
+    # the (store, ean) wins; only when a store carries no ordinary quote at
+    # all does a flagged quote win (carrying its flags). The ordinary-first
+    # selection keeps _cheapest_price_rows' cheapest-then-lowest-id semantics
+    # within each class.
+    ordinary = [
+        row
+        for row in price_rows
+        if row.get("eff_price") is not None
+        and not _is_conditional_sale(row.get("special_sale_type"))
+        and not _is_wholesale_row(row)
+    ]
+    ordinary_index = v2mod._cheapest_price_rows(ordinary, ean_by_cp)
     index = v2mod._cheapest_price_rows(price_rows, ean_by_cp)
     display = _display_name(product["id"], cp_rows) or product.get("name")
     for (store_id, ean), row in index.items():
         if ean != line.ean:
             continue
-        eff = row.get("eff_price")
+        chosen_row = ordinary_index.get((store_id, ean), row)
+        eff = chosen_row.get("eff_price")
         if eff is None:
             continue
-        cp = next(r for r in cp_rows if r["id"] == row["chain_product_id"])
+        cp = next(r for r in cp_rows if r["id"] == chosen_row["chain_product_id"])
         name = cp.get("name") or display or ean
-        pack = _offer_pack(name, cp, row, chain_by_store.get(store_id))
+        pack = _offer_pack(name, cp, chosen_row, chain_by_store.get(store_id))
         eff_price = Decimal(str(eff))
         price = (eff_price * line.qty).quantize(_PRICE_QUANT, rounding=ROUND_HALF_UP)
         out[store_id] = {
@@ -1130,6 +1585,13 @@ async def _ean_line_prices(
                 "unit_price": _fmt_unit_price(eff_price / pack[1], pack[0])
                 if pack
                 else None,
+                # crawler#596: listing identity + offer flags of the quote.
+                "store_id": store_id,
+                "chain_product_id": chosen_row["chain_product_id"],
+                "conditional": _is_conditional_sale(
+                    chosen_row.get("special_sale_type")
+                ),
+                "wholesale_case": bool(pack and pack[2]),
             },
             "price": float(price),
             # #608: exact EAN rows bypass the relevance guard and carry no
@@ -1180,6 +1642,7 @@ async def _nearby_line_prices(
     )
     nearby_stores = await scope.nearby_stores()
     out: dict[str, dict[str, Any]] = {}
+    chosen_rows: dict[str, dict[str, Any]] = {}
     for row in nearby_rows:
         ean = key_by_listing[row["chain_product_id"]]
         if ean in out or row.get("eff_price") is None:
@@ -1197,6 +1660,30 @@ async def _nearby_line_prices(
             if meters is not None
             else None,
         }
+        chosen_rows[ean] = dict(row)
+    if out:
+        # crawler#596: the nearby offer carries the same listing identity and
+        # offer flags as an in-scope chosen offer (both representations —
+        # the canonical nearby_suggestions list and the line's cell mirror).
+        cp_rows = await v2mod._v2db().fetch(
+            """
+            SELECT id, product_id, code, name, category, unit, quantity
+            FROM public.chain_products
+            WHERE id = ANY($1::int[])
+            """,
+            sorted({row["chain_product_id"] for row in chosen_rows.values()}),
+        )
+        cp_by_id = {r["id"]: dict(r) for r in cp_rows}
+        for ean, offer in out.items():
+            row = chosen_rows[ean]
+            offer["store_id"] = row["store_id"]
+            offer["chain_product_id"] = row["chain_product_id"]
+            offer["conditional"] = _is_conditional_sale(row.get("special_sale_type"))
+            cp = cp_by_id.get(row["chain_product_id"])
+            offer["wholesale_case"] = False
+            if cp is not None:
+                pack = _offer_pack(cp.get("name") or "", cp, row, offer["chain"])
+                offer["wholesale_case"] = bool(pack and pack[2])
     return out
 
 
@@ -1296,10 +1783,12 @@ async def basket_lines_response(
     query_keys = [(line.query, line.amount, line.unit) for line in query_lines]
     ean_keys = [(line.ean, line.qty) for line in ean_lines]
 
+    facts_on = _facts_enabled()
+
     async def query_result(line: QueryLine):
         async with slots:
-            return await _query_line_candidates(
-                line, store_ids, chain_ids, today, chain_by_store
+            return await _line_listing_data(
+                line, store_ids, chain_ids, today, want_lemmas=facts_on
             )
 
     async def ean_result(line: EanLine):
@@ -1324,12 +1813,26 @@ async def basket_lines_response(
             ) from exc
         raise
 
+    data_by_key: dict[tuple[Any, ...], dict[str, Any]] = {
+        key: query_tasks[key].result() for key in query_keys
+    }
+    if facts_on and query_lines:
+        # cr#579: ONE facts_for + ONE pack_for + ONE lemma read per request,
+        # between the concurrent listing reads and the per-line evaluation.
+        facts_ctx = await _bulk_facts_context(query_lines, data_by_key, v2mod._v2db())
+        for data in data_by_key.values():
+            data["facts_ctx"] = facts_ctx
     candidates_by_line: dict[int, dict[int, _Candidate]] = {}
     suggestions_by_line: dict[int, list[dict[str, Any]]] = {}
     for line, key in zip(query_lines, query_keys):
-        candidates_by_line[line.index], suggestions_by_line[line.index] = query_tasks[
-            key
-        ].result()
+        data = data_by_key[key]
+        if data is None:
+            candidates_by_line[line.index] = {}
+            suggestions_by_line[line.index] = []
+            continue
+        candidates_by_line[line.index], suggestions_by_line[line.index] = (
+            _evaluate_line_candidates(line, store_ids, chain_by_store, data)
+        )
 
     ean_by_line: dict[int, dict[int, dict[str, Any]]] = {}
     unknown_eans: list[str] = []
@@ -1391,6 +1894,11 @@ async def basket_lines_response(
                     )
                 ),
                 "offer_scope": "nearby",
+                # crawler#596: agrees with the cell mirror.
+                "store_id": offer["store_id"],
+                "chain_product_id": offer["chain_product_id"],
+                "conditional": offer["conditional"],
+                "wholesale_case": offer["wholesale_case"],
             }
         )
 
@@ -1441,7 +1949,9 @@ async def basket_lines_response(
                             "chosen": {
                                 "ean": best.ean,
                                 "name": best.name,
-                                "pack": _fmt_pack(best.pack_base, best.family),
+                                "pack": _fmt_pack(
+                                    best.retail_pack or best.pack_base, best.family
+                                ),
                                 "price": float(best.eff_price),
                                 "unit_price": _fmt_unit_price(
                                     best.unit_price, best.family
@@ -1456,6 +1966,11 @@ async def basket_lines_response(
                                     else None
                                 ),
                                 "is_special": best.is_special,
+                                # crawler#596: listing identity + offer flags.
+                                "store_id": sid,
+                                "chain_product_id": best.cp_id,
+                                "conditional": best.conditional,
+                                "wholesale_case": best.wholesale_case,
                             },
                             "price": float(price),
                             "missing": False,
@@ -1504,6 +2019,12 @@ async def basket_lines_response(
                                 )
                             ),
                             "offer_scope": "nearby",
+                            # crawler#596: same identity + flags as the
+                            # canonical nearby_suggestions entry.
+                            "store_id": offer["store_id"],
+                            "chain_product_id": offer["chain_product_id"],
+                            "conditional": offer["conditional"],
+                            "wholesale_case": offer["wholesale_case"],
                         }
                 else:
                     store_prices[line.index] = hit["price"]

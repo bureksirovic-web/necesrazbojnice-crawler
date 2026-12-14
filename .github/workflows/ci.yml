@@ -39,6 +39,13 @@ on:
     branches: ["main"]
   pull_request:
     branches: ["main"]
+  schedule:
+    # Nightly grocery-scope parity (grocery-scope-parity job): compares web
+    # main's ops/oracle/grocery_chains.json with the committed fixture.
+    - cron: "17 3 * * *"
+  repository_dispatch:
+    # The web-side reconciliation process (hr#1764) fires
+    # event_type=grocery-scope-parity after regenerating the JSON.
 
 # NOTE: no workflow-level `permissions:`/`concurrency:` blocks are added by
 # issue #42 — the build job above keeps its exact pre-#42 behavior (default
@@ -389,3 +396,121 @@ jobs:
           # locally (2.10.1); pyproject.toml declares the same floor as a dev
           # dependency (issue #42).
           uvx pip-audit==2.10.1 -r requirements-audit.txt --strict
+
+  grocery-scope:
+    name: grocery-scope (crawler YAML == web grocery_chains.json)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up uv
+        run: curl -LsSf https://astral.sh/uv/install.sh | sh
+
+      - name: Install dependencies
+        # Same as the build job: hunspell is a C extension built from sdist,
+        # so the runner needs the dev headers before uv sync compiles it.
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq libhunspell-dev
+          uv sync --dev
+
+      - name: Check the grocery scope against the web list
+        # cr#607 (SCAN S4·D): data/grocery_scope.yaml is the source of truth;
+        # tests/test_grocery_scope.py pins it against the committed snapshot of
+        # web main's ops/oracle/grocery_chains.json (tests/fixtures/...). The
+        # snapshot is refreshed by the web-side reconciliation PR (hr#1764),
+        # which regenerates the JSON from this YAML. This job ALSO compares the
+        # fixture against web main's live JSON when a token can read the private
+        # web repo (CJENA_WEB_READ_TOKEN, needs-admin cr#612; the runner token
+        # 404s until then), so fixture staleness fails the PR. The
+        # grocery-scope-parity job below is the scheduled/dispatch variant of
+        # the same live comparison.
+        env:
+          WEB_TOKEN: ${{ secrets.CJENA_WEB_READ_TOKEN }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          uv run pytest tests/test_grocery_scope.py -q
+          TOKEN="${WEB_TOKEN:-$GH_TOKEN}"
+          if curl -fsSL -H "Authorization: Bearer $TOKEN" \
+               -H "Accept: application/vnd.github.raw+json" \
+               "https://api.github.com/repos/bureksirovic-web/necesrazbojnice/contents/ops/oracle/grocery_chains.json?ref=main" \
+               -o web_grocery_chains.json; then
+            python3 - <<'PY'
+          import json, sys
+          web = json.load(open("web_grocery_chains.json"))
+          fixture = json.load(open("tests/fixtures/grocery_chains_web.json"))
+          if not isinstance(web, list) or not all(isinstance(c, str) for c in web):
+              print("web main's grocery_chains.json is not a JSON list of strings", file=sys.stderr)
+              sys.exit(1)
+          if sorted(web) != sorted(fixture):
+              print("DRIFT: web main != committed fixture", file=sys.stderr)
+              print("web-only:", sorted(set(web) - set(fixture)), file=sys.stderr)
+              print("fixture-only:", sorted(set(fixture) - set(web)), file=sys.stderr)
+              sys.exit(1)
+          print(f"live parity OK: {len(web)} chains identical")
+          PY
+          else
+            echo "::warning::web repo not readable by the available token — live parity deferred to grocery-scope-parity (cr#612)"
+          fi
+
+  grocery-scope-parity:
+    name: grocery-scope-parity (web main JSON == committed fixture)
+    # Enforced fixture-drift check (Luna PR #609 rounds 8-10). Runs on every PR
+    # so it is a required PR check: it fetches web main's
+    # ops/oracle/grocery_chains.json and fails when it differs from the fixture
+    # pinned in tests/fixtures/grocery_chains_web.json. The fetch needs a token
+    # that can read the private web repo — CJENA_WEB_READ_TOKEN (preferred) or
+    # the runner's GH_TOKEN; when neither can read the web repo the check fails
+    # closed. MERGE PREREQUISITE: when this check fails, refresh the fixture from
+    # web main in the same PR before merging (the web-side reconciliation process
+    # hr#1764 regenerates the JSON from this YAML and fires the
+    # grocery-scope-parity dispatch).
+    if: github.event_name == 'pull_request' || github.event_name == 'schedule' || (github.event_name == 'repository_dispatch' && github.event.action == 'grocery-scope-parity')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Fetch web main's grocery_chains.json
+        id: fetch
+        env:
+          WEB_TOKEN: ${{ secrets.CJENA_WEB_READ_TOKEN }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          TOKEN="${WEB_TOKEN:-$GH_TOKEN}"
+          test -n "$TOKEN" || { echo "::error::no token available to read the web repo"; exit 1; }
+          # Fail closed (Luna PR #609 round 11): the parity check must actually
+          # compare against web main. CJENA_WEB_READ_TOKEN (needs-admin cr#612)
+          # is the credential that reads the private web repo; without it the
+          # crawler token 404s and this job fails instead of passing blind.
+          curl -fsSL -H "Authorization: Bearer $TOKEN" \
+            -H "Accept: application/vnd.github.raw+json" \
+            "https://api.github.com/repos/bureksirovic-web/necesrazbojnice/contents/ops/oracle/grocery_chains.json?ref=main" \
+            -o web_grocery_chains.json \
+            || { echo "::error::could not fetch web main's grocery_chains.json — set CJENA_WEB_READ_TOKEN (needs-admin cr#612) so this required check can read the private web repo"; exit 1; }
+          echo "fetched=1" >> "$GITHUB_OUTPUT"
+
+      - name: Fail when the fixture drifts from web main
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import json, sys
+          web = json.load(open("web_grocery_chains.json"))
+          fixture = json.load(open("tests/fixtures/grocery_chains_web.json"))
+          if not isinstance(web, list) or not all(isinstance(c, str) for c in web):
+              print("web_grocery_chains.json is not a JSON list of strings", file=sys.stderr)
+              sys.exit(1)
+          if sorted(web) != sorted(fixture):
+              print("DRIFT: web main != fixture", file=sys.stderr)
+              print("web-only:", sorted(set(web) - set(fixture)), file=sys.stderr)
+              print("fixture-only:", sorted(set(fixture) - set(web)), file=sys.stderr)
+              sys.exit(1)
+          print(f"parity OK: {len(web)} chains identical")
+          PY

@@ -1,0 +1,23 @@
+=== Kolodvorska bb, 42204 Turčin
+way 453330736 46.2535182 16.3627059 road | Kolodvorska ulica, Turčin, Općina Gornji Kneginec, Varaždinska županija, 42204, Hrvatska
+way 1353182404 46.2526739 16.3589642 road | Kolodvorska ulica, Turčin, Općina Gornji Kneginec, Varaždinska županija, 42204, Hrvatska
+=== Kolodvorska 1, 42204 Turčin
+way 453330736 46.2535182 16.3627059 road | Kolodvorska ulica, Turčin, Općina Gornji Kneginec, Varaždinska županija, 42204, Hrvatska
+way 1353182404 46.2526739 16.3589642 road | Kolodvorska ulica, Turčin, Općina Gornji Kneginec, Varaždinska županija, 42204, Hrvatska
+=== Trg hrvatskih branitelja 1, 42201 Beretinec
+=== Hrvatskih branitelja 11, 42000 Varaždin
+node 2701157458 46.2983249 16.3283449 amenity | Aura, 11, Ulica hrvatskih branitelja, Jalkovečka, Grabanice, Centar, Varaždin, Grad Varaždin, Varaždinska župa
+way 1571323229 46.3259087 16.2978069 building | 11, Ulica hrvatskih branitelja, Hrašćica, Grad Varaždin, Varaždinska županija, 42209, Hrvatska
+=== Varaždinska 118, 42000 Gornji Kućan
+way 295988648 46.2800256 16.3754915 building | 118, Varaždinska ulica, Gornji Kućan, Grad Varaždin, Varaždinska županija, 42020, Hrvatska
+=== Ulica grada Lipika 10, 42204 Gornji Kneginec
+way 719685270 46.2648281 16.3749802 road | Ulica grada Lipika, Poduzetnička zona Kneginec-Jug, Donji Kneginec, Općina Gornji Kneginec, Varaždinska župani
+=== ljekarna Turčin
+=== ljekarna Beretinec
+=== Salus Beretinec
+=== Trg hrvatskih branitelja Beretinec
+=== Kolodvorska 1, 42204 Turčin, Hrvatska
+way 453330736 46.2535182 16.3627059 tertiary Kolodvorska ulica | Kolodvorska ulica, Turčin, Općina Gornji Kneginec, Varaždinska županija, 42204, Hrvatska
+way 1353182404 46.2526739 16.3589642 residential Kolodvorska ulica | Kolodvorska ulica, Turčin, Općina Gornji Kneginec, Varaždinska županija, 42204, Hrvatska
+=== ljekarna Beretinec
+=== Trg hrvatskih branitelja 1, 42201 Beretinec, Hrvatska

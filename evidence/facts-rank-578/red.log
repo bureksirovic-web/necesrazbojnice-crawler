@@ -1,0 +1,179 @@
+FFFFFFs                                                                  [100%]
+=================================== FAILURES ===================================
+____________________ test_tikvice_leaf_and_lemma_beat_price ____________________
+
+monkeypatch = <_pytest.monkeypatch.MonkeyPatch object at 0x7fb9478b2780>
+
+    def test_tikvice_leaf_and_lemma_beat_price(monkeypatch):
+        monkeypatch.setenv("SEARCH_FACTS", "1")
+        facts = {
+            1: _facts(1, "krastavac"),
+            2: _facts(2, "tikvica"),
+            3: _facts(3, "tikvica"),
+        }
+>       v2 = _harness(monkeypatch, facts)
+             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+tests/test_facts_rank.py:197: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+monkeypatch = <_pytest.monkeypatch.MonkeyPatch object at 0x7fb9478b2780>
+facts_by_pid = {1: ProductFacts(product_id=1, leaf_id='povrce.krastavci', commodity='krastavac', variant=None, brand='Test', clean_na...variant=None, brand='Test', clean_name=None, confidence=0.9, source='test', review_status='published', input_hash='h')}
+products = None, lemmas = None
+
+    def _harness(monkeypatch, facts_by_pid, products=None, lemmas=None):
+        """Patch the v2 route's collaborators; return the v2 module."""
+>       import service.facts_rank as facts_rank
+E       ModuleNotFoundError: No module named 'service.facts_rank'
+
+tests/test_facts_rank.py:131: ModuleNotFoundError
+___________________ test_flag_off_preserves_legacy_response ____________________
+
+monkeypatch = <_pytest.monkeypatch.MonkeyPatch object at 0x7fb9478b22c0>
+
+    def test_flag_off_preserves_legacy_response(monkeypatch):
+        monkeypatch.delenv("SEARCH_FACTS", raising=False)
+        facts = {
+            1: _facts(1, "krastavac"),
+            2: _facts(2, "tikvica"),
+            3: _facts(3, "tikvica"),
+        }
+>       v2 = _harness(monkeypatch, facts)
+             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+tests/test_facts_rank.py:229: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+monkeypatch = <_pytest.monkeypatch.MonkeyPatch object at 0x7fb9478b22c0>
+facts_by_pid = {1: ProductFacts(product_id=1, leaf_id='povrce.krastavci', commodity='krastavac', variant=None, brand='Test', clean_na...variant=None, brand='Test', clean_name=None, confidence=0.9, source='test', review_status='published', input_hash='h')}
+products = None, lemmas = None
+
+    def _harness(monkeypatch, facts_by_pid, products=None, lemmas=None):
+        """Patch the v2 route's collaborators; return the v2 module."""
+>       import service.facts_rank as facts_rank
+E       ModuleNotFoundError: No module named 'service.facts_rank'
+
+tests/test_facts_rank.py:131: ModuleNotFoundError
+__________________ test_missing_facts_preserve_legacy_ranking __________________
+
+monkeypatch = <_pytest.monkeypatch.MonkeyPatch object at 0x7fb9476bd5b0>
+
+    def test_missing_facts_preserve_legacy_ranking(monkeypatch):
+        monkeypatch.setenv("SEARCH_FACTS", "1")
+>       v2 = _harness(monkeypatch, {})  # every product unknown/quarantined -> None
+             ^^^^^^^^^^^^^^^^^^^^^^^^^
+
+tests/test_facts_rank.py:245: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+monkeypatch = <_pytest.monkeypatch.MonkeyPatch object at 0x7fb9476bd5b0>
+facts_by_pid = {}, products = None, lemmas = None
+
+    def _harness(monkeypatch, facts_by_pid, products=None, lemmas=None):
+        """Patch the v2 route's collaborators; return the v2 module."""
+>       import service.facts_rank as facts_rank
+E       ModuleNotFoundError: No module named 'service.facts_rank'
+
+tests/test_facts_rank.py:131: ModuleNotFoundError
+________________ test_unknown_intent_preserves_response_exactly ________________
+
+monkeypatch = <_pytest.monkeypatch.MonkeyPatch object at 0x7fb9478696a0>
+
+    def test_unknown_intent_preserves_response_exactly(monkeypatch):
+        facts = {1: _facts(1, "krastavac"), 2: _facts(2, "tikvica"), 3: _facts(3, "tikvica")}
+        monkeypatch.setenv("SEARCH_FACTS", "1")
+>       v2 = _harness(monkeypatch, facts, lemmas={"xyzzyq": ["xyzzy"]})
+             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+tests/test_facts_rank.py:254: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+monkeypatch = <_pytest.monkeypatch.MonkeyPatch object at 0x7fb9478696a0>
+facts_by_pid = {1: ProductFacts(product_id=1, leaf_id='povrce.krastavci', commodity='krastavac', variant=None, brand='Test', clean_na...variant=None, brand='Test', clean_name=None, confidence=0.9, source='test', review_status='published', input_hash='h')}
+products = None, lemmas = {'xyzzyq': ['xyzzy']}
+
+    def _harness(monkeypatch, facts_by_pid, products=None, lemmas=None):
+        """Patch the v2 route's collaborators; return the v2 module."""
+>       import service.facts_rank as facts_rank
+E       ModuleNotFoundError: No module named 'service.facts_rank'
+
+tests/test_facts_rank.py:131: ModuleNotFoundError
+____________________ test_local_precedes_national_fallback _____________________
+
+monkeypatch = <_pytest.monkeypatch.MonkeyPatch object at 0x7fb947869f20>
+
+    def test_local_precedes_national_fallback(monkeypatch):
+        monkeypatch.setenv("SEARCH_FACTS", "1")
+        products = [
+            _product(
+                2,
+                E2,
+                "TIKVICA 1 KOM",
+                1,
+                [{"chain": "lidl", "min_price": 1.20}],
+                national_fallback=True,
+            ),
+            _product(
+                3,
+                E3,
+                "TIKVICA 2 KOM",
+                2,
+                [{"chain": "lidl", "min_price": 2.00}],
+            ),
+            _product(1, E1, "KRASTAVAC 1 KG", 1, [{"chain": "konzum", "min_price": 0.50}]),
+        ]
+        facts = {1: _facts(1, "krastavac"), 2: _facts(2, "tikvica"), 3: _facts(3, "tikvica")}
+>       v2 = _harness(monkeypatch, facts, products=products)
+             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+tests/test_facts_rank.py:283: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+monkeypatch = <_pytest.monkeypatch.MonkeyPatch object at 0x7fb947869f20>
+facts_by_pid = {1: ProductFacts(product_id=1, leaf_id='povrce.krastavci', commodity='krastavac', variant=None, brand='Test', clean_na...variant=None, brand='Test', clean_name=None, confidence=0.9, source='test', review_status='published', input_hash='h')}
+products = [{'ean': '3858881320012', 'name': 'TIKVICA 1 KOM', 'brand': None, 'unit': 'kom', ...}, {'ean': '3858881320013', 'name'...and': None, 'unit': 'kom', ...}, {'ean': '3858881320011', 'name': 'KRASTAVAC 1 KG', 'brand': None, 'unit': 'kom', ...}]
+lemmas = None
+
+    def _harness(monkeypatch, facts_by_pid, products=None, lemmas=None):
+        """Patch the v2 route's collaborators; return the v2 module."""
+>       import service.facts_rank as facts_rank
+E       ModuleNotFoundError: No module named 'service.facts_rank'
+
+tests/test_facts_rank.py:131: ModuleNotFoundError
+_________________ test_duplicate_eans_keep_identity_and_sizes __________________
+
+monkeypatch = <_pytest.monkeypatch.MonkeyPatch object at 0x7fb94766c650>
+
+    def test_duplicate_eans_keep_identity_and_sizes(monkeypatch):
+        monkeypatch.setenv("SEARCH_FACTS", "1")
+        products = [
+            _product(2, E2, "TIKVICA 1 KOM", 1, [{"chain": "lidl", "min_price": 1.20}]),
+            _product(4, E2, "TIKVICA 3 KOM", 3, [{"chain": "lidl", "min_price": 3.00}]),
+            _product(1, E1, "KRASTAVAC 1 KG", 1, [{"chain": "konzum", "min_price": 0.50}]),
+        ]
+        facts = {1: _facts(1, "krastavac"), 2: _facts(2, "tikvica"), 4: _facts(4, "tikvica")}
+>       v2 = _harness(monkeypatch, facts, products=products)
+             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+tests/test_facts_rank.py:298: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+monkeypatch = <_pytest.monkeypatch.MonkeyPatch object at 0x7fb94766c650>
+facts_by_pid = {1: ProductFacts(product_id=1, leaf_id='povrce.krastavci', commodity='krastavac', variant=None, brand='Test', clean_na...variant=None, brand='Test', clean_name=None, confidence=0.9, source='test', review_status='published', input_hash='h')}
+products = [{'ean': '3858881320012', 'name': 'TIKVICA 1 KOM', 'brand': None, 'unit': 'kom', ...}, {'ean': '3858881320012', 'name'...and': None, 'unit': 'kom', ...}, {'ean': '3858881320011', 'name': 'KRASTAVAC 1 KG', 'brand': None, 'unit': 'kom', ...}]
+lemmas = None
+
+    def _harness(monkeypatch, facts_by_pid, products=None, lemmas=None):
+        """Patch the v2 route's collaborators; return the v2 module."""
+>       import service.facts_rank as facts_rank
+E       ModuleNotFoundError: No module named 'service.facts_rank'
+
+tests/test_facts_rank.py:131: ModuleNotFoundError
+=========================== short test summary info ============================
+FAILED tests/test_facts_rank.py::test_tikvice_leaf_and_lemma_beat_price - Mod...
+FAILED tests/test_facts_rank.py::test_flag_off_preserves_legacy_response - Mo...
+FAILED tests/test_facts_rank.py::test_missing_facts_preserve_legacy_ranking
+FAILED tests/test_facts_rank.py::test_unknown_intent_preserves_response_exactly
+FAILED tests/test_facts_rank.py::test_local_precedes_national_fallback - Modu...
+FAILED tests/test_facts_rank.py::test_duplicate_eans_keep_identity_and_sizes
+6 failed, 1 skipped in 0.09s

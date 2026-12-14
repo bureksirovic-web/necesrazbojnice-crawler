@@ -175,13 +175,10 @@ EXPECTED: dict[str, tuple[int, int, int]] = {
     # run (#23, #643 pattern).
     "istarske": (13, 27_033, 131_362),
     # Ljekarne Dvoržak (bureksirovic-web/necesrazbojnice-crawler#443).
-    # Lower bound from the offline 2 KB sample (evidence/dvorzak/: 1 store
-    # file, 1 product, 1 price); the census counts 5 pharmacies as
-    # reconciliation candidates and reports them unmatched until the
-    # chain's own files are read. This rig has no DNS for
-    # ljekarne-dvorzak.hr, so full-chain priced coverage is unmeasured.
-    # Hand-update after the first full run (#23, #643 pattern).
-    "dvorzak": (1, 1, 1),
+    # Measured staging run 2026-12-13 for date 2026-12-11: 3 of the 5 census
+    # branches published a ROBA list that day (003 Prečko, 006 Selska, 007
+    # Gajnice); the other two are reconciliation candidates (issue #443).
+    "dvorzak": (3, 16_069, 37_140),
     # Ljekarne LEPEŠ (bureksirovic-web/necesrazbojnice-crawler#448). The
     # census (2026-12-11) records 3 pharmacy rows at 2 addresses — a
     # duplicate HQ row plus 2 dispensing units — so 2 stores are the

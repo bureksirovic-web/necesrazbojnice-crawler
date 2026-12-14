@@ -131,14 +131,17 @@ class DubrovnikCrawler(BaseCrawler):
     # The published directory of the price-list files.
     PRICE_FILE_PREFIX = "/ftp/"
 
-    # Price-list file names: "<OIB>_<store-name>_<NN>_ROBA_001_
+    # Price-list file names: "<OIB>_<store-name>_<NN>_<TYPE>_<seq>_
     # <YYYYMMDD>_<HHMM>.CSV". The store token is the 3-digit store id;
-    # the type token (ROBA goods vs USLUGE services) and the ".CSV"
-    # extension are matched case-insensitively (the live site publishes
+    # the type token is matched explicitly (ROBA goods vs USLUGA/USLUGE
+    # services — the live index publishes both, probed 2026-12-12; Luna
+    # FIX on PR #495) and only ROBA files are price lists (the goods
+    # filter is applied explicitly in _parse_price_file_name); the ".CSV"
+    # extension is matched case-insensitively (the live site publishes
     # ".CSV" in uppercase). The OIB is any digit string: the archive
     # carries a former OIB (000000012) for store 012.
     PRICE_FILE_PATTERN = re.compile(
-        r"^(?P<oib>\d+)_(?P<name>.+?)_(?P<store>\d{3})_ROBA_.+"
+        r"^(?P<oib>\d+)_(?P<name>.+?)_(?P<store>\d{3})_(?P<type>ROBA|USLUGE|USLUGA)_.+"
         r"_(?P<date>\d{8})_(?P<time>\d{4})\.csv$",
         re.IGNORECASE,
     )
@@ -311,6 +314,13 @@ class DubrovnikCrawler(BaseCrawler):
         file_name = unquote(path.rsplit("/", 1)[-1])
         m = self.PRICE_FILE_PATTERN.match(file_name)
         if m is None:
+            return None
+        # The pattern recognizes both published type tokens (Luna FIX on
+        # PR #495): the goods filter is explicit here — a services
+        # (USLUGA/USLUGE) file is recognized but is not a price list, so
+        # a store that publishes only services files on the wanted date
+        # is absent from the selection.
+        if (m.group("type") or "").upper() != "ROBA":
             return None
         date_str = m.group("date")
         try:

@@ -192,6 +192,41 @@ def test_issue_body_sample_rows_parse_with_published_values(crawler):
         assert p.anchor_price_date is None
 
 
+def test_published_prices_and_missing_barcode(crawler):
+    """The #439 acceptance fixture (guide, ENRICHED comment): the ticket's
+    exact published header and the two complete sample rows, parsed with
+    parse_csv(content, delimiter=";"). Pins the published prices, the
+    valid EAN-13 on row 1, the synthesized chain code on row 2 (no barcode
+    published there), the published unit price on row 1, the base's
+    unit-price fallback on row 2, and the absent special price / anchor
+    date staying None."""
+    content = (
+        HEADER + "\n"
+        "ABENA AKTIV GEL 250 ML;C004640;;250;ML;5.20;;0.02;"
+        "5703538933097;5703538933097;5.20\n"
+        "ABENA FILM FLAST. S OKVIROM 10X12  A100;C014044;;;;0.48;;;;;0.48\n"
+    )
+    products = crawler.parse_csv(content, delimiter=";")
+    assert len(products) == 2
+
+    p0, p1 = products
+    assert p0.product_id == "C004640"
+    assert p1.product_id == "C014044"
+    assert p0.barcode == "5703538933097"
+    assert p1.barcode == "krizevci:C014044"
+    assert p0.price == Decimal("5.20")
+    assert p1.price == Decimal("0.48")
+    assert p0.unit_price == Decimal("0.02")
+    assert p1.unit_price == Decimal("0.48")
+    assert p0.anchor_price == Decimal("5.20")
+    assert p1.anchor_price == Decimal("0.48")
+    assert p0.quantity == "250"
+    assert p0.unit == "ML"
+    for p in products:
+        assert p.special_price is None
+        assert p.anchor_price_date is None
+
+
 def test_census_verify_head_parses_every_priced_row(crawler):
     """The census verify.json head capture (byte-exact, CRLF kept) carries
     the header, three complete rows and a fourth row cut mid-row by the
@@ -640,7 +675,9 @@ def test_iter_stores_yields_stores_with_provenance(monkeypatch):
     """The index is fetched once; each store file is downloaded and parsed;
     every product carries the file's publication date and URL (per-price
     provenance, #581). The store name is the documented fallback (the file
-    names carry no pharmacy name); coordinates stay None (#93)."""
+    names carry no pharmacy name); addresses and coordinates come from
+    enrichment/stores.csv (the #464 append, ids 10701–10703 — census /
+    Nominatim values, see evidence/krizevci439/geocoding.md)."""
     crawler = KrizevciCrawler()
     crawler.REQUEST_DELAY = 0.0
     html = make_index_html(URL_001, URL_002, URL_003)
@@ -658,13 +695,24 @@ def test_iter_stores_yields_stores_with_provenance(monkeypatch):
 
     assert len(stores) == 3
     assert [s.store_id for s in stores] == ["001", "002", "003"]
+    # The three verified branch records (enrichment/stores.csv 10701–10703):
+    # 001 Nominatim node 448144525, 002 census node n448144527,
+    # 003 census node n12863473544.
+    expected = {
+        "001": ("P. Zrinskog 1", "Križevci", "48260", 46.0220970, 16.5466360),
+        "002": ("I. Z. Dijankovečkog 2", "Križevci", "48260", 46.025795, 16.545684),
+        "003": ("Trg K. Lukaša 3", "Sveti Ivan Žabno", "48214", 45.945362, 16.605370),
+    }
     for s in stores:
         assert s.chain == "krizevci"
         assert s.store_type == "pharmacy"
         assert s.name == f"Ljekarna Križevci {s.store_id}"
-        # No coordinates are invented (#93): the price files carry none.
-        assert s.lat is None
-        assert s.lon is None
+        address, city, zipcode, lat, lon = expected[s.store_id]
+        assert s.street_address == address
+        assert s.city == city
+        assert s.zipcode == zipcode
+        assert s.lat == pytest.approx(lat)
+        assert s.lon == pytest.approx(lon)
         assert len(s.items) == 2
         for item in s.items:
             assert item.published_date == datetime.date(2026, 12, 9)

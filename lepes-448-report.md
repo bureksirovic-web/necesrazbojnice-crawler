@@ -103,10 +103,11 @@ merge conflicts should be trivial; the orchestrator resolves them.
 
 ## Deferred (not owned this lane)
 
-- `enrichment/stores.csv` append (guide's :2665) + geocoding of the two
-  dispensing locations + staging load — deferred; the adapter reads the
-  map via `get_mapped_store` and warns (never crashes) on unknown branch
-  ids, so the chain works without the append.
+- ~~`enrichment/stores.csv` append (guide's :2665) + geocoding of the two
+  dispensing locations~~ — **done 2026-12-13** (see continuation below);
+  the first staging load with measured EXPECTED counts remains deferred to
+  #464. The adapter reads the map via `get_mapped_store` and warns (never
+  crashes) on unknown branch ids, so the chain works without the append.
 - Census download target (census count 3 is not a download target).
 
 ## Blockers
@@ -122,3 +123,45 @@ real run; that is a rig limitation, not an adapter blocker.
 #412, #394) — none of them this lane's. The team cap is 2 open PRs, so
 `lane/lepes-448` is pushed to `gh` (de8339b) and the PR is held for a
 team slot; `~/bin/lane-done` was not run (cap ≥ 2 non-mine PRs open).
+
+## Continuation 2026-12-13 (lane re-admitted; PR #467 merged as c0a70e60)
+
+Issue #448's design-question thread left two confirmed findings open after
+the #467 merge; the lane was re-admitted (LANE-CLAIM 2026-12-13 09:21) to
+close them plus the guide's stores.csv append:
+
+1. **robots.txt fail-open on 401/403** (filed as **#571**): `_load_robots`
+   treated every 4xx except 429 as "no rules", so a 401/403 delivered as
+   `httpx.HTTPStatusError` slipped through as allow-all. Fixed: only a 404
+   robots.txt is RFC 9309 "no rules"; every other status raises
+   `CrawlerBlocked`. RED pins `test_robots_401_as_httpstatuserror_fails_closed`
+   / `test_robots_403_as_httpstatuserror_fails_closed` (commit 0f6b2871,
+   3 failed against merged main), fix in commit a2cfccd1.
+2. **`enrichment/stores.csv` append** (#464 deferred AC, LEPEŠ item): rows
+   10699–10700, one per verified physical location under branch id
+   70300524887:
+   - `70300524887-LJEKARNE-LEPES_VELIKO-TRGOVISCE-TRG-S-I-F-TUĐMANA-4_100`
+     — Trg S.Tuđmana 4, 49214 Veliko Trgovišće (HZZO register + census),
+     street-level point 46.0024981 / 15.8447028: the square is OSM
+     "Trg Stjepana i Franje Tuđmana" (the HZZO name "Trg S.Tuđmana" spelled
+     out); self-hosted Nominatim (127.0.0.1:8220) and public Nominatim
+     return the identical point. Geo quality "street", not an exact
+     house-number pin.
+   - `70300524887-LJEKARNE-LEPES_VELIKO-TRGOVISCE-LJEK-JED-TUH-TOPLICE_101`
+     — Gajeva 4, 49215 Tuhelj (HZZO register). OSM publishes no "Gajeva"
+     street in Tuhelj (measured 2026-12-13: self-hosted and public
+     Nominatim both empty for the street and the house point), so lat/lon
+     stay blank per issue #93 — a coordinate is never invented, and no town
+     centroid is used.
+   Pin: `test_stores_csv_maps_both_verified_locations`; the iter_stores
+   provenance test's blank-coordinate assertion updated accordingly.
+3. **green.log regenerated** from a real green full-suite run on the new
+   head (the previous recording carried the stale/flaky
+   `test_towns_117_fix` failure; that test passes on the current main —
+   re-measured 2026-12-13).
+
+Proving command (guide's, run in this repo):
+`uv run --frozen pytest tests/test_lepes.py tests/test_pharmacy_barcodes_416.py -q`
+→ **36 passed**. Full suite → see `evidence/lepes-448/green.log`.
+
+PR: standalone `Fixes #571`, Refs #464 and #448.

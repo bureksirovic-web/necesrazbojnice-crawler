@@ -377,9 +377,11 @@ def test_published_file_names_parse():
 
 def test_file_pattern_rejects_services_and_foreign_shapes():
     crawler = DubrovnikCrawler()
-    # A services (USLUGE) file is not a goods price list. The index
+    # A services (USLUGA) file is not a goods price list. The index
     # publishes both types ("ROBA" and "USLUGA", the live names probed
-    # 2026-12-12); only ROBA files are price lists.
+    # 2026-12-12); only ROBA files are price lists (the USLUGA token is
+    # recognized by the pattern and explicitly excluded — Luna FIX on
+    # PR #495, issue #438).
     assert crawler._parse_price_file_name(URL_002.replace("ROBA", "USLUGA")) is None
     # A foreign directory is not the chain's published directory.
     assert (
@@ -402,6 +404,29 @@ def test_file_pattern_rejects_services_and_foreign_shapes():
         )
         is None
     )
+
+
+def test_usluga_services_files_are_recognized_and_excluded_from_selection():
+    crawler = DubrovnikCrawler()
+    # Luna FIX on PR #495 (issue #438): the live index publishes USLUGA
+    # services files alongside the ROBA goods files (shape captured
+    # 2026-12-12, evidence/dubrovnik-438/live-index-snapshot.html), so
+    # the pattern must RECOGNIZE the services type token, and the goods
+    # filter must be explicit at selection — a store that publishes only
+    # services files on the wanted date is absent from the selection.
+    usluga_002 = URL_002.replace("ROBA", "USLUGA")
+    usluga_004 = URL_004.replace("ROBA", "USLUGA")
+    m = crawler.PRICE_FILE_PATTERN.match(usluga_002.rsplit("/", 1)[-1])
+    assert m is not None, "the USLUGA type token must be recognized by the pattern"
+    assert m.group("type").upper() == "USLUGA"
+    assert m.group("store") == "002"
+    assert m.group("date") == "20261212"
+    # Services files are recognized but are not goods price lists.
+    assert crawler._parse_price_file_name(usluga_002) is None
+    # Store 002 keeps its goods file; services-only store 004 is absent.
+    html = make_index_html(URL_002, usluga_002, usluga_004)
+    entries = crawler.get_index_page(html, datetime.date(2026, 12, 12))
+    assert entries == [(URL_002, "002", datetime.date(2026, 12, 12))]
 
 
 # --- index discovery (host, traversal, date) --------------------------------
