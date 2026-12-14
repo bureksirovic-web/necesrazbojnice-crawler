@@ -351,6 +351,59 @@ class TestMergePure(unittest.TestCase):
         self.assertEqual(applied, 1)
         self.assertEqual(silent_total, 2)
 
+    def test_conflict_provenance_reported_separately(self):
+        # Luna PR #605 round 19: a conflicting group collapses to unknown with
+        # source='rule' (the CHECK set has no conflict value); the provenance
+        # is reported separately, not silently stored as a rule decision.
+        from scripts.facts.merge import _conflict_products
+
+        conflicting = [
+            {
+                "product_id": 20,
+                "leaf": "voce.banane",
+                "review_status": "published",
+                "source": "rule",
+                "confidence": 0.8,
+            },
+            {
+                "product_id": 20,
+                "leaf": "meso.piletina",
+                "review_status": "published",
+                "source": "off",
+                "confidence": 0.9,
+            },
+            {
+                "product_id": 21,
+                "leaf": "voce.banane",
+                "review_status": "published",
+                "source": "rule",
+                "confidence": 0.8,
+            },
+        ]
+        merged = merge_facts(conflicting, by_id=_BY_ID)
+        by_pid = {r["product_id"]: r for r in merged}
+        self.assertEqual(by_pid[20]["review_status"], "unknown")
+        self.assertEqual(by_pid[20]["source"], "rule")
+        self.assertEqual(_conflict_products(conflicting), 1)
+
+    def test_overlay_malformed_confidence_never_crashes_load(self):
+        # Luna PR #605 round 19: one bad confidence in the Qwen TSV must not
+        # crash the staging load — the row is skipped, the good row survives.
+        import tempfile
+        from scripts.facts.merge import _read_qwen_overlay
+
+        with tempfile.NamedTemporaryFile(
+            "w", suffix=".tsv", delete=False, encoding="utf-8"
+        ) as fh:
+            fh.write(
+                "product_id\tleaf\tconfidence\treview_status\n"
+                "30\tvoce.banane\tnot_a_number\tpublished\n"
+                "31\tmeso.piletina\t0.95\tpublished\n"
+            )
+            path = Path(fh.name)
+        overlay = _read_qwen_overlay(path)
+        self.assertEqual(sorted(overlay), [31])
+
     def test_pack_shuffled_duplicates_deterministic(self):
         """Luna PR #605 round 2: duplicate chain_product_id pack rows must not
         depend on input order. Identical duplicates keep the pack; a group

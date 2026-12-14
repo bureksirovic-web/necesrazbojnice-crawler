@@ -36,6 +36,8 @@ import sys
 from pathlib import Path
 from typing import Any
 
+from scripts.ai0.validate import _check_confidence
+
 REPO = Path(__file__).resolve().parents[2]
 JOB = Path("/home/tomi/Research/jobs/2026-12-06-cjena-hr")
 MIGRATION = REPO / "service" / "db" / "migrations" / "2026-12-13_product_facts.sql"
@@ -148,6 +150,27 @@ def merge_facts(
         rec["input_hash"] = _input_hash(rec)
         out.append(rec)
     return out
+
+
+def _conflict_products(classified: list[dict]) -> int:
+    """Luna PR #605 round 19: a conflicting group collapses to unknown with
+    source='rule' — the product_facts CHECK set has no conflict value, so the
+    provenance is reported SEPARATELY instead of silently stored as a rule
+    decision. Counts products whose group disagrees on (leaf, review_status)
+    or on the product details, exactly as merge_facts groups them."""
+    groups: dict[int, list[dict]] = {}
+    for r in classified:
+        groups.setdefault(int(r["product_id"]), []).append(r)
+    n = 0
+    for rows in groups.values():
+        keys = {(r.get("leaf"), r.get("review_status")) for r in rows}
+        aux = {
+            (r.get("commodity"), r.get("variant"), r.get("brand"), r.get("clean_name"))
+            for r in rows
+        }
+        if len(keys) > 1 or len(aux) > 1:
+            n += 1
+    return n
 
 
 def merge_packs(pack_rows: list[dict]) -> list[dict]:
@@ -355,8 +378,17 @@ def _read_qwen_overlay(path: Path) -> dict[int, dict]:
             pid = int(row["product_id"])
         except (KeyError, ValueError):
             continue
+        # Luna PR #605 round 19: a malformed confidence must not crash the
+        # staging load — reuse the classifier's rule-6 validation and skip
+        # the row (the human queue decides those, they never publish).
+        try:
+            conf = float(str(row.get("confidence") or ""))
+        except ValueError:
+            continue
+        if _check_confidence({"confidence": conf}):
+            continue
         cur = best.get(pid)
-        if cur is None or (float(row.get("confidence") or 0), row["leaf"]) > (
+        if cur is None or (conf, row["leaf"]) > (
             float(cur.get("confidence") or 0),
             cur["leaf"],
         ):
@@ -430,6 +462,7 @@ def main(argv: list[str] | None = None) -> int:
         "qwen_overlay": len(overlay),
         "qwen_applied": qwen_applied,
         "qwen_coverage": (qwen_applied / silent_total) if silent_total else None,
+        "conflicts": _conflict_products(classified),
     }
     batch_id = asyncio.run(
         load_staging(args.dsn, rows, taxonomy_sha, rules_sha, report, pack_rows)
