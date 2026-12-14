@@ -1,0 +1,3 @@
+=========================== short test summary info ============================
+FAILED tests/test_facts_refresh.py::TestFactsRefresh::test_scope_by_chain_includes_current_scan_products
+1 failed in 0.27s

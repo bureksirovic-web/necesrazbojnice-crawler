@@ -902,6 +902,31 @@ class TestFactsRefresh(unittest.TestCase):
         assert "cp.unit" in src, "listings SELECT omits cp.unit"
         assert "cp.quantity" in src, "listings SELECT omits cp.quantity"
 
+    def test_scope_by_chain_includes_current_scan_products(self):
+        # Luna #619 round 25: scope_by_chain is built from prior AND current
+        # pairs — a newly discovered product is remembered when its chain
+        # later leaves grocery scope.
+        import scripts.facts.refresh as rf
+        from service.grocery_scope import DEFAULT_PATH
+
+        db = _seed()
+        orig = rf.load_grocery_scope
+
+        def _scope(path=DEFAULT_PATH) -> list[str]:
+            return ["konzum"]
+
+        rf.load_grocery_scope = _scope  # ty: ignore[invalid-assignment]
+        try:
+            self.assertEqual(
+                rf.refresh(db, now=datetime(2026, 12, 14, 4, 0, tzinfo=timezone.utc)),
+                0,
+            )
+            r = db.batch_report(db.head_batch())
+            # Product 101 (current scan) is in scope_by_chain for konzum.
+            self.assertIn(101, r["scope_by_chain"]["konzum"])
+        finally:
+            rf.load_grocery_scope = orig
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -395,8 +395,13 @@ async def _arefresh(db: Any, *, now: datetime | None = None) -> int:
         prior_scope_by_chain = {
             str(c): v for c, v in (report.get("scope_by_chain") or {}).items()
         }
+        # Luna #619 round 25: build the map from prior AND current pairs so a
+        # newly discovered product is remembered when its chain leaves scope.
+        _cur_pairs_fold = {
+            (int(r["product_id"]), str(r.get("chain"))) for r in listings
+        }
         _by_chain: dict[str, set] = {}
-        for _p, _c in prior_pairs:
+        for _p, _c in prior_pairs | _cur_pairs_fold:
             _by_chain.setdefault(_c, set()).add(_p)
         prior_scope_by_chain.update({c: sorted(v) for c, v in _by_chain.items()})
         scanned_chains = {str(c) for c in chain_ids}
