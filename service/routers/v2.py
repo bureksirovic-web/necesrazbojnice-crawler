@@ -79,7 +79,11 @@ from crawler.store.photo_store import (
     license_for,
 )
 from service import osm_municipality
-from service.basket_lines import BasketLinesRequest, basket_lines_response
+from service.basket_lines import (
+    BasketLinesRequest,
+    basket_lines_response,
+    is_payable_retail,
+)
 from service.basket_opt import StorePrices, optimize_basket
 from service.category_search import CategoryIntent, category_intent
 from service.chain_categories import get_chain_category
@@ -1629,6 +1633,15 @@ def _aggregate_chains(
             else None,
             "pack_quantity_conflict": canonical.disagreement,
             "wholesale_case": canonical.wholesale_case,
+            # crawler#608 (GOAL F3): additive per-row key — the row is an
+            # ordinary payable retail offer (priced, not a wholesale-case
+            # pack, no loyalty/conditional marker in the listing's own
+            # evidence). Strictly additive: ordering and every other field
+            # are unchanged; the "cheapest" selection ships in the hr
+            # companion (web/lib/scan-prices.ts).
+            "payable": is_payable_retail(
+                raw_name, canonical.wholesale_case, min_price is not None
+            ),
             "inner_pack_quantity": _f(canonical.inner_quantity)
             if has_outer_pack
             else None,
