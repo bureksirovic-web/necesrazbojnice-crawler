@@ -108,6 +108,18 @@ def test_fuel_selector_is_search_only_and_restricted():
     assert get_chain_category("petrol") == "grocery"
 
 
+def test_unknown_mapped_value_matches_no_chain():
+    # Luna FIX round 2 (PR #614): only "fuel" gets the ina/petrol selector;
+    # any other value outside CATEGORIES fails closed with zero matches
+    # (never silently falls into the fuel selector).
+    assert v2._chain_matches_search_category("fuel_unknown_value", "fuel") is False
+    for code in ("ina", "petrol", "konzum", "bigbang"):
+        assert v2._chain_matches_search_category(code, "fuel") is (
+            code in FUEL_SEARCH_CHAINS
+        )
+        assert v2._chain_matches_search_category(code, "nema_takve_kategorije") is False
+
+
 def _export() -> str:
     proc = subprocess.run(
         [sys.executable, "-m", "service.chain_categories"],

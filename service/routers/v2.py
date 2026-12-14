@@ -4178,8 +4178,13 @@ def _chain_matches_search_category(code: str, category_mapped: str) -> bool:
     "fuel" (gorivo) has no chain-registry membership: per the parent DECISION
     on cr#593 it is a search-only selector restricted to FUEL_SEARCH_CHAINS.
     """
-    if category_mapped not in CATEGORIES:
+    if category_mapped == "fuel":
         return code in FUEL_SEARCH_CHAINS
+    if category_mapped not in CATEGORIES:
+        # Fail closed: an unknown mapped value (not "fuel", not a registry
+        # category) matches no chain rather than silently falling into the
+        # fuel selector.
+        return False
     return get_chain_category(code) == category_mapped
 
 
