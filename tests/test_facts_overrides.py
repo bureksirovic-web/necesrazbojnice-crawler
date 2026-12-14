@@ -1,0 +1,95 @@
+"""cr#588 (GROCERY Q3·D): human product overrides + defect-loop triage."""
+
+import tempfile
+import unittest
+from pathlib import Path
+
+from scripts.facts.merge import _apply_overrides, _read_overrides, merge_facts
+from scripts.facts.triage import triage
+
+
+class TestOverrideApply(unittest.TestCase):
+    def test_override_turns_owner_case_green(self):
+        # The Djakovo owner case: Boso row 2 "banane" had no choice because
+        # product 9584 (BANANA CAVENDISH II KL) was unknown. One override row
+        # turns it green with no classifier change.
+        classified = [
+            {
+                "product_id": 9584,
+                "leaf": None,
+                "review_status": "unknown",
+                "source": "",
+                "confidence": 0,
+            }
+        ]
+        rebuilt, applied = _apply_overrides(classified, {9584: "voce.banane"})
+        self.assertEqual(applied, 1)
+        merged = merge_facts(rebuilt)
+        self.assertEqual(len(merged), 1)
+        self.assertEqual(merged[0]["leaf_id"], "voce.banane")
+        self.assertEqual(merged[0]["review_status"], "published")
+        self.assertEqual(merged[0]["source"], "review")
+
+    def test_override_beats_qwen_row(self):
+        # Human overrides win over rule/OFF/Qwen (scope-review fable52).
+        classified = [
+            {
+                "product_id": 7,
+                "leaf": "meso.piletina",
+                "review_status": "published",
+                "source": "qwen",
+                "confidence": 0.9,
+            }
+        ]
+        rebuilt, applied = _apply_overrides(classified, {7: "voce.banane"})
+        self.assertEqual(applied, 1)
+        merged = merge_facts(rebuilt)
+        self.assertEqual(merged[0]["leaf_id"], "voce.banane")
+
+    def test_missing_override_file_is_noop(self):
+        with tempfile.TemporaryDirectory() as td:
+            self.assertEqual(_read_overrides(Path(td) / "nope.tsv"), {})
+        classified = [
+            {
+                "product_id": 1,
+                "leaf": None,
+                "review_status": "unknown",
+                "source": "",
+                "confidence": 0,
+            }
+        ]
+        rebuilt, applied = _apply_overrides(classified, {})
+        self.assertEqual(applied, 0)
+        self.assertEqual(rebuilt, classified)
+
+    def test_read_overrides_skips_malformed_rows(self):
+        td = tempfile.mkdtemp()
+        p = Path(td) / "facts_overrides.tsv"
+        p.write_text(
+            "product_id\tleaf\tsource\tnote\n"
+            "9584\tvoce.banane\thuman\tok\n"
+            "notanint\tvoce.kruska\thuman\tbad pid\n"
+            "123\t\t Human \tempty leaf\n",
+            encoding="utf-8",
+        )
+        self.assertEqual(_read_overrides(p), {9584: "voce.banane"})
+
+
+class TestTriage(unittest.TestCase):
+    def test_sorts_into_four_buckets(self):
+        tasks = [
+            {"task": "t1", "product_id": "9584", "leaf": "", "query": "banane"},
+            {"task": "t2", "product_id": "", "leaf": "", "query": "čokolino"},
+            {
+                "task": "t3",
+                "product_id": "5",
+                "leaf": "meso.piletina",
+                "query": "piletina",
+            },
+            {"task": "t4", "product_id": "", "leaf": "", "query": "", "defect": "web"},
+        ]
+        groups = triage(tasks)
+        self.assertEqual([t["task"] for t in groups["facts"]], ["t1"])
+        self.assertEqual([t["task"] for t in groups["intent"]], ["t2"])
+        self.assertEqual([t["task"] for t in groups["ranking"]], ["t3"])
+        self.assertEqual([t["task"] for t in groups["web"]], ["t4"])

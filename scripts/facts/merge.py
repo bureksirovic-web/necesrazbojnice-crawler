@@ -434,6 +434,60 @@ def _apply_qwen_overlay(
     return rebuilt, applied, silent_total
 
 
+def _read_overrides(path: Path) -> dict[int, str]:
+    """product_id -> leaf from data/facts_overrides.tsv (cr#588).
+
+    Human overrides replace word-list patches (owner ruling: the defect loop
+    fixes a product row, not a query rule). Columns: product_id, leaf, source
+    (literal ``human``), note. A malformed row is skipped, never fatal.
+    """
+    if not path.exists():
+        return {}
+    out: dict[int, str] = {}
+    for row in _read_tsv(path):
+        if (row.get("source") or "").strip().lower() != "human":
+            continue
+        leaf = (row.get("leaf") or "").strip()
+        if not leaf:
+            continue
+        try:
+            out[int(row["product_id"])] = leaf
+        except (KeyError, ValueError):
+            continue
+    return out
+
+
+def _apply_overrides(
+    classified: list[dict], overrides: dict[int, str]
+) -> tuple[list[dict], int]:
+    """Human overrides win over rule/OFF/Qwen (scope-review fable52 ruling).
+
+    An overridden product's rows are REPLACED by a single published fact with
+    the override leaf — the owner case turns green with no classifier change.
+    Returns ``(rebuilt_rows, overrides_applied)``.
+    """
+    groups: dict[int, list[dict]] = {}
+    for r in classified:
+        groups.setdefault(int(r["product_id"]), []).append(r)
+    rebuilt: list[dict] = []
+    applied = 0
+    for pid in sorted(groups):
+        if pid in overrides:
+            rebuilt.append(
+                {
+                    "product_id": pid,
+                    "leaf": overrides[pid],
+                    "review_status": "published",
+                    "source": "review",
+                    "confidence": 1.0,
+                }
+            )
+            applied += 1
+        else:
+            rebuilt.extend(groups[pid])
+    return rebuilt, applied
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument(
@@ -451,6 +505,11 @@ def main(argv: list[str] | None = None) -> int:
         default=str(JOB / "facts-20261213" / "kind_qwen_v3.tsv"),
         help="v3 transport-reject retry overlay (#583); merged after --qwen",
     )
+    parser.add_argument(
+        "--overrides",
+        default=str(REPO / "data" / "facts_overrides.tsv"),
+        help="human product overrides (#588); win over rule/OFF/Qwen",
+    )
     parser.add_argument("--no-pack", action="store_true")
     args = parser.parse_args(argv)
 
@@ -467,6 +526,9 @@ def main(argv: list[str] | None = None) -> int:
         ):
             overlay[pid] = row
     classified, qwen_applied, silent_total = _apply_qwen_overlay(classified, overlay)
+    classified, overrides_applied = _apply_overrides(
+        classified, _read_overrides(Path(args.overrides))
+    )
     rows = merge_facts(classified)
     pack_rows = [] if args.no_pack else merge_packs(_read_tsv(Path(args.pack)))
 
@@ -478,6 +540,7 @@ def main(argv: list[str] | None = None) -> int:
         "unknown": sum(1 for r in rows if r["review_status"] == "unknown"),
         "packs": len(pack_rows),
         "qwen_overlay": len(overlay),
+        "overrides_applied": overrides_applied,
         "qwen_applied": qwen_applied,
         "qwen_coverage": (qwen_applied / silent_total) if silent_total else None,
         "conflicts": _conflict_products(classified),

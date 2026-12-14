@@ -1,0 +1,73 @@
+"""cr#588 (GROCERY Q3·D): defect-loop triage — product overrides, not word lists.
+
+Each failed acceptance task is sorted into exactly one bucket:
+
+- ``facts``   — a product defect: the product_id is known but its leaf is
+  missing or wrong (fix with a ``data/facts_overrides.tsv`` row).
+- ``intent``  — the query is misread: no product match at all (query-intent
+  rule territory, ``data/query_intent.yaml``).
+- ``ranking`` — facts correct, ordering wrong (ranking/price logic).
+- ``web``     — presentation-only: no data defect (frontend).
+
+CLI: ``python3 scripts/facts/triage.py <tasks.tsv>`` prints the four groups.
+A task row needs ``task`` plus any of ``product_id``, ``leaf``, ``query``,
+``defect``; ``defect`` may be one of facts/intent/ranking/web to force a
+bucket (the sort is deterministic otherwise).
+"""
+
+from __future__ import annotations
+
+import csv
+import sys
+
+
+def _bucket(task: dict) -> str:
+    forced = (task.get("defect") or "").strip().lower()
+    if forced in ("facts", "intent", "ranking", "web"):
+        return forced
+    leaf = (task.get("leaf") or "").strip()
+    pid = (task.get("product_id") or "").strip()
+    if pid and not leaf:
+        return "facts"
+    if not pid and (task.get("query") or "").strip():
+        return "intent"
+    if (
+        pid
+        and leaf
+        and (task.get("reason") or "").strip() in ("order", "ranking", "cheapest")
+    ):
+        return "ranking"
+    if pid and leaf:
+        return "ranking"
+    return "web"
+
+
+def triage(tasks: list[dict]) -> dict[str, list[dict]]:
+    groups: dict[str, list[dict]] = {
+        "facts": [],
+        "intent": [],
+        "ranking": [],
+        "web": [],
+    }
+    for task in tasks:
+        groups[_bucket(task)].append(task)
+    return groups
+
+
+def main(argv: list[str] | None = None) -> int:
+    if len(argv) != 2:
+        print("usage: triage.py <tasks.tsv>", file=sys.stderr)
+        return 2
+    tasks = list(csv.DictReader(open(argv[1], encoding="utf-8"), delimiter="\t"))
+    groups = triage(tasks)
+    for name in ("facts", "intent", "ranking", "web"):
+        print(f"== {name} ({len(groups[name])}) ==")
+        for t in groups[name]:
+            print(
+                f"  {t.get('task', '?')}: {t.get('query', '')} pid={t.get('product_id', '')} leaf={t.get('leaf', '')}"
+            )
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main(sys.argv[1:]))
