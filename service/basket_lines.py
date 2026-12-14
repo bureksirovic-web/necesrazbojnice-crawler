@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import asyncio
 import datetime as dt
+import logging
 import math
 import os
 import re
@@ -64,6 +65,34 @@ _FAMILY_LABEL = {
 }
 
 _PRICE_QUANT = Decimal("0.01")
+
+logger = logging.getLogger(__name__)
+
+# ---------------------------------------------------------------------------
+# Payable-retail contract (issue #608, GOAL F3)
+# ---------------------------------------------------------------------------
+
+#: Loyalty-card / conditional-purchase markers in a listing's OWN evidence
+#: (the name). "Cheapest" means cheapest PAYABLE retail offer: a loyalty
+#: price (vjernost/kartica) or a conditional gastro/HoReCa price is not an
+#: ordinary payable retail offer. Wholesale-case packs are a separate flag
+#: on the canonical pack (CanonicalPack.wholesale_case), not a name marker.
+_LOYALTY_COND_RE = re.compile(
+    r"\b(vjernost\w*|vjerno\w*|kartic\w*|gastro|horeca)\b", re.IGNORECASE
+)
+
+
+def has_loyalty_conditional_marker(name: str | None) -> bool:
+    """True when the listing name carries a loyalty/conditional marker."""
+    return bool(name and _LOYALTY_COND_RE.search(_fold(name)))
+
+
+def is_payable_retail(name: str | None, wholesale_case: bool, available: bool) -> bool:
+    """The #608 payable predicate: an ordinary payable retail offer —
+    available (priced), NOT a wholesale-case pack, and no loyalty/conditional
+    marker in the row's evidence. Additive to the response: rows are never
+    removed or re-ordered by it; the selection ships in the hr companion."""
+    return available and not wholesale_case and not has_loyalty_conditional_marker(name)
 
 
 # ---------------------------------------------------------------------------
@@ -184,6 +213,13 @@ class BasketLine(BaseModel):
     price: float | None
     missing: bool
     nearby: BasketNearbyOffer | None = None
+    # crawler#608 (GOAL F3): additive per-line keys — payable = ordinary
+    # payable retail offer (available AND not wholesale-case AND no
+    # loyalty/conditional marker); chain_data_date = the chain's newest
+    # accepted price date from cjena.chain_latest_price (null on probe
+    # failure; staleness stays consumer-decidable).
+    payable: bool
+    chain_data_date: str | None
 
 
 class BasketStore(BaseModel):
@@ -684,6 +720,40 @@ def _display_name(product_id: int, cp_rows: list[dict[str, Any]]) -> str | None:
     return min(names) if names else None
 
 
+async def _chain_data_dates(chain_ids: list[int]) -> dict[int, str]:
+    """#608 (GOAL F3): the chains' newest ACCEPTED price dates — ONE extra
+    query per request keyed by the chain ids already in the request (no
+    per-row round trips). Source: ``cjena.chain_latest_price`` (the
+    importer-maintained O(1) summary, service/db/import.py). Probe failure ->
+    {} — every line then publishes ``chain_data_date: null`` and staleness
+    stays consumer-decidable, the same fail-soft pattern as the /health/info
+    readiness probe (service/main.py:446-466): never fatal, never a fallback
+    scan of public.prices."""
+    from service.routers import v2 as v2mod
+
+    if not chain_ids:
+        return {}
+    try:
+        rows = await v2mod._v2db().fetch(
+            "SELECT chain_id, latest_price FROM cjena.chain_latest_price "
+            "WHERE chain_id = ANY($1::int[])",
+            chain_ids,
+        )
+    except Exception:
+        logger.warning("#608 chain_data_date probe failed", exc_info=True)
+        return {}
+    out: dict[int, str] = {}
+    for row in rows:
+        # `latest_price` is a `date` column today; normalize a future
+        # timestamp the same way the /health probe does (service/main.py).
+        d = row["latest_price"]
+        if isinstance(d, dt.datetime):
+            d = d.date()
+        if isinstance(d, dt.date):
+            out[row["chain_id"]] = d.isoformat()
+    return out
+
+
 # ---------------------------------------------------------------------------
 # Per-line candidate evaluation
 # ---------------------------------------------------------------------------
@@ -725,6 +795,10 @@ class _Candidate:
     #: cr#579 (BASKET_FACTS): a packaged staple whose offer has no
     #: pack_for row — shown as unknown, cannot win a sized comparison.
     facts_no_pack: bool = False
+    # crawler#608 (GOAL F3): payable-retail flags of the winning row —
+    # loyalty/conditional name marker (the wholesale-case flag above is the
+    # listing property). Strictly additive: ranking and totals are unchanged.
+    loyalty_conditional: bool = False
 
 
 def _requested_family(line: QueryLine) -> QuantityFamily | None:
@@ -860,6 +934,15 @@ def _evaluate_candidate(
     if family_filter is not None and family != family_filter:
         return None
     unit_price = price / pack_base
+    # #608: the winning row's payable-retail evidence. The canonical pack is
+    # the same lru_cached computation _offer_pack already made.
+    canonical = _pack(
+        name,
+        cp.get("quantity"),
+        cp.get("unit"),
+        chain_code,
+        chain_code == "pivac" and is_missing_or_fallback_unit_price(row),
+    )
     return _Candidate(
         store_id=row["store_id"],
         product_id=cp["product_id"],
@@ -877,6 +960,8 @@ def _evaluate_candidate(
         # refreshed from the winning row per store in the winners loop.
         conditional=_is_conditional_sale(row.get("special_sale_type")),
         wholesale_case=wholesale_case,
+        # crawler#608: loyalty/conditional name marker (additive).
+        loyalty_conditional=has_loyalty_conditional_marker(name),
     )
 
 
@@ -1509,6 +1594,10 @@ async def _ean_line_prices(
                 "wholesale_case": bool(pack and pack[2]),
             },
             "price": float(price),
+            # #608: exact EAN rows bypass the relevance guard and carry no
+            # canonical pack here, so the wholesale-case flag is unknown;
+            # the loyalty/conditional name marker still applies.
+            "payable": not has_loyalty_conditional_marker(name),
         }
 
     return out, True, listings
@@ -1681,6 +1770,9 @@ async def basket_lines_response(
     chain_by_store = {s["store_id"]: s["chain_code"] for s in stores}
     chain_ids = sorted({s["chain_id"] for s in stores if "chain_id" in s})
     today = dt.date.today()
+    # #608 (GOAL F3): ONE chain_data_date probe for the whole request — the
+    # chains' newest accepted price dates, null per line when it fails.
+    chain_data_dates = await _chain_data_dates(chain_ids)
 
     query_lines = [ql for ql in parsed if isinstance(ql, QueryLine)]
     ean_lines = [el for el in parsed if isinstance(el, EanLine)]
@@ -1819,6 +1911,8 @@ async def basket_lines_response(
     nearby_attached: set[int] = set()
     for store in stores:
         sid = store["store_id"]
+        # #608: chain-level date, published on every line of the store.
+        store_chain_data_date = chain_data_dates.get(store.get("chain_id"))
         line_payloads: list[dict[str, Any]] = []
         store_prices: dict[int, float] = {}
         for line in parsed:
@@ -1882,6 +1976,15 @@ async def basket_lines_response(
                             "missing": False,
                         }
                     )
+                # #608 (GOAL F3): additive per-line keys. `payable` =
+                # ordinary payable retail offer (available AND not
+                # wholesale-case AND no loyalty/conditional marker);
+                # `chain_data_date` = the chain's newest accepted price date
+                # (null when the probe failed). Ranking/totals unchanged.
+                payload_line["payable"] = best is not None and is_payable_retail(
+                    best.name, best.wholesale_case, True
+                )
+                payload_line["chain_data_date"] = store_chain_data_date
             else:  # EanLine
                 payload_line["query"] = None
                 payload_line["ean"] = line.ean
@@ -1932,6 +2035,14 @@ async def basket_lines_response(
                             "missing": False,
                         }
                     )
+                # #608: same additive keys as the query branch.
+                payload_line["payable"] = bool(
+                    hit is not None
+                    and hit.get("chosen") is not None
+                    and hit.get("price") is not None
+                    and hit.get("payable")
+                )
+                payload_line["chain_data_date"] = store_chain_data_date
             line_payloads.append(payload_line)
 
         complete = all(not lp["missing"] for lp in line_payloads)

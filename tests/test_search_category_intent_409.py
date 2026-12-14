@@ -245,8 +245,11 @@ def test_flag_off_matches_pre_change_response_bytes(api, monkeypatch):
     # Re-pinned at the #544 head: the additive national_fallback key (S2,
     # mirroring has_town_offer) changed the town-scoped response bytes
     # again; flag-off behaviour still unchanged.
+    # Re-pinned at the #608 head: the additive payable key on the
+    # _aggregate_chains rows (GOAL F3) changed the town-scoped response
+    # bytes again; flag-off behaviour still unchanged.
     assert digest.hexdigest() == (
-        "8e2d2294702a8d0db61677b38230c9a6a7717d4470995a13d9544a0aa3abf59d"
+        "2e322eba6c4194b6c7ed616061a289e66b248836ca332c22f1192b211dcce8dc"
     )
 
 
