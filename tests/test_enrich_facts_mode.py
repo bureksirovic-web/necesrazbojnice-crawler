@@ -540,3 +540,19 @@ def test_facts_tsv_rerun_includes_cached_records(
     with tsv.open(encoding="utf-8") as fh:
         data = list(csv.DictReader(fh, delimiter="\t"))
     assert {row["product_id"] for row in data} == {"101", "104"}
+
+
+def test_facts_schema_enumerates_the_real_leaf_ids() -> None:
+    """Luna PR #611: the facts json_schema must carry the taxonomy as an
+    ENUM — the first nightly run invented leaf ids ('hrana.prgrizice',
+    'pice.sokovi') for 97% of 321,565 rows because leaf_id was a plain
+    string property the system prompt alone could not constrain."""
+    enum = enrich_batch._FACTS_SCHEMA["items"]["properties"]["leaf_id"]["enum"]
+    assert enum[-1] == "unknown"
+    assert set(enum[:-1]) == set(enrich_batch._FACTS_LEAF_IDS)
+    assert len(enum) == len(enrich_batch._FACTS_LEAF_IDS) + 1
+    # every enumerated leaf must be a real taxonomy leaf
+    from scripts.ai0 import kind_rules
+
+    for leaf in enum[:-1]:
+        assert kind_rules.kind_of_leaf(leaf) is not None, leaf

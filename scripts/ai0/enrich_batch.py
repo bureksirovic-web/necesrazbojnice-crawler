@@ -83,7 +83,7 @@ from scripts.ai0.validate import _check_confidence
 # of any other work_key part — invalidates cached proposals. They mirror
 # crawler#329's stamps; queue rows normally carry them, and the fallbacks
 # here are used only for rows that predate the stamps.
-PROMPT_VERSION = "1"
+PROMPT_VERSION = "2"
 VALIDATOR_VERSION = "1"
 MODEL_ID = "qwen"
 
@@ -182,6 +182,145 @@ _FACTS_EXCLUDED_SOURCES = frozenset(
     {"conflict-unknown", "review", "rule", "off", "retailer", "qwen"}
 )
 
+_FACTS_LEAF_IDS: tuple[str, ...] = (
+    "mlijeko.svjeze",
+    "mlijeko.trajno",
+    "mlijeko.bez_laktoze",
+    "mlijeko.okusi",
+    "mlijeko.biljno",
+    "mlijeko.kondenzirano",
+    "jogurt.tekuci",
+    "jogurt.cvrsti",
+    "jogurt.vocni",
+    "skyr",
+    "kefir",
+    "vrhnje.kiselo",
+    "vrhnje.slatko",
+    "maslac",
+    "margarin",
+    "sir.svjezi",
+    "sir.tvrdi",
+    "sir.meki",
+    "jaja",
+    "meso.piletina",
+    "meso.puretina",
+    "meso.svinjetina",
+    "meso.junetina",
+    "meso.mljeveno",
+    "riba.svjeza",
+    "riba.konzerva",
+    "suho.sunka",
+    "suho.salama",
+    "suho.hrenovke",
+    "suho.slanina",
+    "suho.pasteta",
+    "voce.jabuke",
+    "voce.banane",
+    "voce.agrumi",
+    "voce.bobicasto",
+    "voce.ostalo",
+    "voce.suho",
+    "povrce.krumpir",
+    "povrce.luk",
+    "povrce.rajcica",
+    "povrce.paprika_svj",
+    "povrce.krastavci",
+    "povrce.mrkva",
+    "povrce.lisnato",
+    "povrce.gljive",
+    "povrce.ostalo",
+    "kruh.kruh",
+    "kruh.peciva",
+    "kruh.mrvice",
+    "kruh.tortilje",
+    "osn.brasno",
+    "osn.secer",
+    "osn.sol",
+    "osn.ulje",
+    "osn.maslinovo",
+    "osn.ocat",
+    "osn.kvasac",
+    "osn.mast",
+    "tj.tjestenina",
+    "tj.riza",
+    "tj.zitarice",
+    "tj.mahunarke",
+    "kon.povrce",
+    "kon.juhe",
+    "kon.gotova",
+    "zac.zacini",
+    "zac.umaci",
+    "zac.pecenje",
+    "sl.cokolada",
+    "sl.keksi",
+    "sl.bomboni",
+    "sl.cips",
+    "sl.ploce",
+    "sl.sladoled",
+    "dor.namazi",
+    "dor.dzem",
+    "kava.mljevena",
+    "kava.zrno",
+    "kava.kapsule",
+    "kava.instant",
+    "kava.napitak",
+    "kava.zamjena",
+    "caj.caj",
+    "pice.voda",
+    "pice.sok",
+    "pice.gazirano",
+    "pice.ledeni_caj",
+    "pice.energetska",
+    "pice.sirup",
+    "alk.pivo",
+    "alk.pivo_bez",
+    "alk.vino",
+    "alk.zestoko",
+    "smr.povrce",
+    "smr.krumpir",
+    "smr.pizza",
+    "smr.riba_meso",
+    "dj.pelene",
+    "dj.maramice",
+    "dj.hrana",
+    "dj.njega",
+    "hig.toaletni_papir",
+    "hig.vlazni_tp",
+    "hig.maramice",
+    "hig.sapun",
+    "hig.sampon",
+    "hig.zubi",
+    "hig.deo",
+    "hig.brijanje",
+    "hig.ulosci",
+    "koz.lice",
+    "koz.tijelo",
+    "koz.sunce",
+    "koz.makeup",
+    "cis.deterdzent_rublje",
+    "cis.omeksivac",
+    "cis.posude_rucno",
+    "cis.posude_stroj",
+    "cis.kupaonica",
+    "cis.univerzalno",
+    "cis.osvjezivaci",
+    "cis.pribor",
+    "kuc.folije",
+    "kuc.baterije",
+    "kuc.auto",
+    "kuc.ostalo",
+    "ljub.psi",
+    "ljub.macke",
+    "ljub.ostalo",
+    "ostalo.duhan",
+    "ostalo.tisak",
+    "ostalo.bonovi",
+    "ostalo.igracke",
+    "ostalo",
+    "osn.sladila",
+    "osn.vitamini",
+)
+
 _FACTS_SCHEMA: dict[str, Any] = {
     "type": "array",
     "items": {
@@ -189,20 +328,26 @@ _FACTS_SCHEMA: dict[str, Any] = {
         "additionalProperties": False,
         "required": ["leaf_id", "confidence"],
         "properties": {
-            "leaf_id": {"type": "string"},
+            # Luna PR #611: the leaf list is enforced as a json_schema enum,
+            # not merely described in the system prompt — the first nightly
+            # run (321,565 rows) invented ids like 'hrana.prgrizice' for 97%
+            # of rows because a plain string property let the model free-associate.
+            "leaf_id": {"type": "string", "enum": list(_FACTS_LEAF_IDS) + ["unknown"]},
             "confidence": {"type": "number"},
         },
     },
 }
 
+
 _FACTS_SYSTEM_PROMPT = (
     "You are the grocery facts filler for a Croatian grocery price crawler. "
     "For each named product you output ONE JSON object with exactly two "
-    "fields: leaf_id (a taxonomy_v1 leaf id such as 'voce.banane'; use "
+    "fields: leaf_id (a taxonomy_v1 leaf id from the CLOSED list below; use "
     "'unknown' when no leaf truly fits) and confidence (your honest 0-1 "
-    "estimate). Output a JSON array with exactly one object per input "
-    "product, in the same order as the input names. Do not invent prices, "
-    "EANs, brands or leaf ids that are not real taxonomy leaves."
+    "estimate). Output a JSON array with exactly one object per input product, "
+    "in the same order as the input names. leaf_id MUST be one of these exact ids "
+    "or 'unknown' — never invent one. Do not invent prices, EANs, brands or leaf ids.\n\n"
+    "CLOSED leaf list: " + ", ".join(_FACTS_LEAF_IDS)
 )
 
 
