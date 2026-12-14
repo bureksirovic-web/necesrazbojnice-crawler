@@ -155,6 +155,14 @@ def test_category_returns_published_grocery_products_by_parent():
 
     async def main() -> None:
         conn = await _connect_with_fallback()
+        # The settings singleton is shared across the whole pytest session:
+        # restore whatever pool was cached before this test, never None
+        # (a None would make the NEXT test's get_v2_db() build a fresh,
+        # unconnected ReadOnlyDatabase and fail with "connect() was not
+        # called" — CI saw 60 such failures).
+        from service.config import settings as _settings_singleton
+
+        _prev_v2_db = _settings_singleton._v2_db
         try:
             await _seed(conn)
             from typing import cast
@@ -213,6 +221,6 @@ def test_category_returns_published_grocery_products_by_parent():
                 assert prods[202]["leaf_id"] == "mlijeko.svjeze"
         finally:
             await conn.close()
-            settings._v2_db = None
+            settings._v2_db = _prev_v2_db
 
     asyncio.run(main())
