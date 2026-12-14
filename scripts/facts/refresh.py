@@ -659,8 +659,11 @@ def main(argv: list[str] | None = None) -> int:
             dates = [fold_dates[c] for c in chains]
             rows = await self.conn.fetch(
                 "SELECT cp.product_id, c.code AS chain, cp.id AS "
-                "chain_product_id, cp.name, cp.category, '' AS off_tags, "
-                "p.ean, (MAX(pr.price_date) IS NOT NULL) AS price_dependent, "
+                "chain_product_id, cp.name, cp.category, cp.unit, cp.quantity, '' AS off_tags, "
+                "p.ean, "  # Luna #619 round 24: pack
+                # sizing reads these (compute_offer_pack); omitting them gave
+                # refreshed offers the wrong unit/pack size.
+                "(MAX(pr.price_date) IS NOT NULL) AS price_dependent, "
                 "MAX(pr.price_date) AS price_basis_date "
                 "FROM chain_products cp "
                 "JOIN public.chains c ON c.id = cp.chain_id "
@@ -670,7 +673,8 @@ def main(argv: list[str] | None = None) -> int:
                 "LEFT JOIN public.prices pr ON pr.chain_product_id = cp.id "
                 "  AND pr.price_date <= fb.pd "
                 "WHERE c.code = ANY($1) "
-                "GROUP BY cp.id, cp.product_id, c.code, cp.name, cp.category, p.ean",
+                "GROUP BY cp.id, cp.product_id, c.code, cp.name, cp.category, "
+                "cp.unit, cp.quantity, p.ean",
                 sorted(chain_codes),
                 chains,
                 dates,
