@@ -1,0 +1,12 @@
+# Persistent periodic trigger: retry every fifteen minutes (guide
+# IMPLEMENTATION ruling); a failed pass is retried on the next tick.
+[Unit]
+Description=Cjena facts refresh timer (15 min, persistent)
+
+[Timer]
+OnBootSec=5min
+OnUnitActiveSec=15min
+Persistent=true
+
+[Install]
+WantedBy=timers.target
