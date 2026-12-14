@@ -93,7 +93,9 @@ async def _seed(conn: asyncpg.Connection) -> None:
             name       text NOT NULL
         )"""
     )
-    await conn.execute("TRUNCATE cjena.product_facts_active, public.chain_products, public.chains RESTART IDENTITY CASCADE")
+    await conn.execute(
+        "TRUNCATE cjena.product_facts_active, public.chain_products, public.chains RESTART IDENTITY CASCADE"
+    )
     for code, cid in CHAINS.items():
         await conn.execute(
             "INSERT INTO public.chains (id, code) VALUES ($1, $2)", cid, code
@@ -128,7 +130,9 @@ def test_category_returns_published_grocery_products_by_parent():
                 # user-owned fallback (created on demand below).
                 admin = await asyncpg.connect("postgresql:///postgres")
                 try:
-                    await admin.execute(f'CREATE DATABASE "{FALLBACK_DSN.rsplit("/", 1)[1]}"')
+                    await admin.execute(
+                        f'CREATE DATABASE "{FALLBACK_DSN.rsplit("/", 1)[1]}"'
+                    )
                 except asyncpg.exceptions.DuplicateDatabaseError:
                     pass
                 finally:
