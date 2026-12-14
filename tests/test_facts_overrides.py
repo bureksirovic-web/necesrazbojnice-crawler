@@ -112,7 +112,8 @@ class TestTriageCli(unittest.TestCase):
             )
             r = subprocess.run(
                 [sys.executable, "scripts/facts/triage.py", str(p)],
-                capture_output=True, text=True,
+                capture_output=True,
+                text=True,
             )
             self.assertEqual(r.returncode, 0, r.stderr)
             self.assertIn("== facts (1) ==", r.stdout)
