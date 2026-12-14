@@ -51,6 +51,7 @@ import datetime as dt
 import hmac
 import logging
 import math
+import os
 import re
 import time
 from collections import OrderedDict
@@ -79,7 +80,11 @@ from crawler.store.photo_store import (
     license_for,
 )
 from service import osm_municipality
-from service.basket_lines import BasketLinesRequest, basket_lines_response
+from service.basket_lines import (
+    BasketLinesRequest,
+    BasketLinesResponse,
+    basket_lines_response,
+)
 from service.basket_opt import StorePrices, optimize_basket
 from service.category_search import CategoryIntent, category_intent
 from service.chain_categories import (
@@ -112,6 +117,7 @@ from service.listing_queries import (
     listing_rules,
 )
 from service.enrichment_names import lookup_enrichment_name
+from service.facts_rank import rank_by_facts
 from service.product_info import canonical_ean, fetch_product_info
 from service.product_names import NameSource, canonical_name
 from service.search_relevance import (
@@ -3670,6 +3676,10 @@ def _assemble_products(
         )
         chains_rows = [row for code in sorted(grouped) for row in grouped[code]]
         payload = _product_payload(product, chains_rows)
+        # cr#578: the private product id survives EAN grouping so the facts
+        # ranker can look the group up in product_facts; stripped before
+        # serialization together with the other private search fields.
+        payload["_product_id"] = pids[0]
         if locations is not None:
             payload["has_town_offer"] = any(
                 row["eff_price"] is not None
@@ -4036,6 +4046,31 @@ def _apply_town_relevance_tiering(
             p.get("ean") or "",
         ),
     )
+
+
+def _facts_enabled() -> bool:
+    """cr#578: SEARCH_FACTS=1 opts into facts-first ranking; default OFF
+    preserves the legacy response byte-for-byte."""
+    return os.environ.get("SEARCH_FACTS", "") == "1"
+
+
+async def _facts_rerank(
+    products: list[dict[str, Any]],
+    query: str,
+    lemma_lookup: dict[str, list[str]] | None,
+) -> list[dict[str, Any]]:
+    """cr#578: facts-first rerank (leaf + lemma ahead of text/price).
+
+    Bulk reads only (one facts_for call inside the ranker). Any failure —
+    DB, lexicon, malformed rows — degrades to the legacy order unchanged.
+    """
+    if not _facts_enabled() or not products:
+        return products
+    try:
+        return await rank_by_facts(products, query, lemma_lookup=lemma_lookup)
+    except Exception:
+        logger.exception("cjena-crawler#578 facts ranking failed; legacy order kept")
+        return products
 
 
 async def _search_store_details(store_ids: list[int]) -> dict[int, dict[str, Any]]:
@@ -4497,12 +4532,17 @@ async def search_products(
                 product["ean"] or "",
             )
         )
+        # cr#578: facts-first rerank AFTER the legacy sort, BEFORE truncation,
+        # so the fact tiers decide which rows survive the cut.
+        products = await _facts_rerank(products, query, lemma_lookup)
         products = products[:limit]
         if intent.variant_requested and products and products[0]["_search_tier"] < 4:
             fuzzy_match = True
     elif town is not None:
         products = _apply_town_relevance_tiering(products, query)
         products.sort(key=lambda product: product.get("_outside_town_scope", False))
+        # cr#578: facts-first rerank AFTER the legacy sort, BEFORE truncation.
+        products = await _facts_rerank(products, query, lemma_lookup)
         products = products[:limit]
     if with_store_identity:
         try:
@@ -4517,6 +4557,7 @@ async def search_products(
     for product in products:
         product.pop("_search_tier", None)
         product.pop("_outside_town_scope", None)
+        product.pop("_product_id", None)
     body: dict[str, Any] = {
         "query": q,
         "town": town,
@@ -4548,6 +4589,10 @@ async def search_products(
     groups = group_search_cards(products)
     if groups:
         body["groups"] = groups
+    # cr#578: the private facts annotation fed the grouping above and is
+    # stripped before serialization.
+    for product in products:
+        product.pop("_facts", None)
     return body
 
 
@@ -7816,6 +7861,8 @@ async def basket_compare_trip(
 @router.post(
     "/basket/lines",
     summary="Generic-line basket comparison — paste a shopping list (public)",
+    response_model=BasketLinesResponse,
+    response_model_exclude_unset=True,
 )
 async def basket_lines(payload: BasketLinesRequest) -> dict[str, Any]:
     """Generic-line basket comparison (issue bureksirovic-web/cjena-hr#278,
@@ -7856,6 +7903,8 @@ class BasketLinesAliasRequest(BaseModel):
 @router.post(
     "/basket-lines/",
     summary="Alias of /v2/basket/lines — town as a query parameter (public)",
+    response_model=BasketLinesResponse,
+    response_model_exclude_unset=True,
 )
 async def basket_lines_alias(
     payload: BasketLinesAliasRequest,

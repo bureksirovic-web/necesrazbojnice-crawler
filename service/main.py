@@ -303,6 +303,33 @@ _install_raw_utf8_acceptance()
 
 db = None if settings.public_mode else settings.get_db()
 v2_db = settings.get_v2_db()
+
+
+_build_sha_cache: str | None = None
+
+
+def _build_sha() -> str:
+    """hr#1782: short HEAD of this checkout, resolved once and cached."""
+    global _build_sha_cache
+    if _build_sha_cache is None:
+        import subprocess
+
+        try:
+            _build_sha_cache = (
+                subprocess.run(
+                    ["git", "rev-parse", "--short", "HEAD"],
+                    capture_output=True,
+                    text=True,
+                    timeout=5,
+                    cwd=os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+                ).stdout.strip()
+                or "unknown"
+            )
+        except Exception:
+            _build_sha_cache = "unknown"
+    return _build_sha_cache
+
+
 # Registration pool (issue #66): built here, connected in the lifespan only
 # when REG_DB_DSN is set. The object is never pinned by the router — the
 # endpoint resolves settings.get_reg_db() per request, so tests can rebind.
@@ -412,6 +439,33 @@ async def root():
 async def health_check():
     """Health check endpoint."""
     return {"status": "healthy"}
+
+
+@app.get("/health/info", tags=["Service status"])
+async def health_info():
+    """hr#1782 (SCAN S1): build SHA + newest accepted data date.
+
+    Separate from /health so the existing /health contract (exactly
+    {"status": "healthy"}) is untouched. ``sha`` is the CJENA_BUILD_SHA
+    env when set, else the fork's short HEAD at first use (cached).
+    ``data_date`` is the scalar maximum of the importer-maintained
+    chain_latest_price summary; null when the probe fails.
+    """
+    sha = os.environ.get("CJENA_BUILD_SHA")
+    if not sha:
+        sha = _build_sha()
+    data_date = None
+    try:
+        row = await v2_db.fetchval(
+            "SELECT max(latest_price) FROM cjena.chain_latest_price"
+        )
+        if isinstance(row, datetime):
+            row = row.date()
+        if isinstance(row, date):
+            data_date = row.isoformat()
+    except Exception as exc:
+        logging.warning("Health data-date probe failed: %s", exc)
+    return {"sha": sha, "data_date": data_date}
 
 
 @app.get("/health/ready", tags=["Service status"])

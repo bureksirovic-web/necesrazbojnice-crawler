@@ -1,0 +1,42 @@
+[
+  {
+    "store_id": 21,
+    "line": 0,
+    "query": "tikvice",
+    "missing": true,
+    "chosen_ean": null,
+    "chosen_name": null,
+    "price": null,
+    "pack_count": null
+  },
+  {
+    "store_id": 21,
+    "line": 1,
+    "query": "mlijeko",
+    "missing": true,
+    "chosen_ean": null,
+    "chosen_name": null,
+    "price": null,
+    "pack_count": null
+  },
+  {
+    "store_id": 22,
+    "line": 0,
+    "query": "tikvice",
+    "missing": false,
+    "chosen_ean": "222",
+    "chosen_name": "TIKVICA KRASTAVAC SVJEZA",
+    "price": 3.4,
+    "pack_count": 2
+  },
+  {
+    "store_id": 22,
+    "line": 1,
+    "query": "mlijeko",
+    "missing": false,
+    "chosen_ean": "333",
+    "chosen_name": "MLIJEKO CIEDE 1 L",
+    "price": 2.2,
+    "pack_count": 2
+  }
+]
