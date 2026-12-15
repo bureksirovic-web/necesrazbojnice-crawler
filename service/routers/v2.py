@@ -65,6 +65,7 @@ from typing import Annotated, Any, Literal
 from asyncpg import (
     InsufficientPrivilegeError,
     QueryCanceledError,
+    UndefinedColumnError,
     UndefinedTableError,
 )
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
@@ -2021,7 +2022,7 @@ def _cheapest_price_rows(
     internal code ordering of the price rows, and search could advertise one
     price while the basket charged another.
 
-    Rows with a NULL effective price are missing. Among priced rows, the
+    Only positive effective prices qualify. Among priced rows, the
     lowest effective price wins, with ties broken by lowest chain_product_id.
     """
 
@@ -2031,7 +2032,7 @@ def _cheapest_price_rows(
     index: dict[tuple[int, str], dict[str, Any]] = {}
     for row in price_rows:
         ean = ean_by_cp.get(row["chain_product_id"])
-        if not ean or row["eff_price"] is None:
+        if not ean or (row["eff_price"] or 0) <= 0:
             continue
         key = (row["store_id"], ean)
         current = index.get(key)
@@ -3434,7 +3435,7 @@ async def _scan_missing_price_batches(
             CROSS JOIN LATERAL ({latest_row}) p
             WHERE listing.id = ANY($1::int[]) AND store.id = ANY($3::int[])
               AND ($4::bool OR p.available IS DISTINCT FROM FALSE)
-              AND {eff} IS NOT NULL
+              AND {eff} > 0
             """,
             pending,
             date,
@@ -3461,7 +3462,7 @@ async def _nearby_prices_for_missing(
     priced = {
         key_by_listing.get(row["chain_product_id"])
         for row in latest
-        if row["eff_price"] is not None
+        if (row["eff_price"] or 0) > 0
     }
     missing = [cid for cid, key in key_by_listing.items() if key not in priced]
     if not missing:
@@ -3620,6 +3621,13 @@ async def _alias_listings(
             JOIN public.chains c ON c.code = a.chain
             JOIN public.chain_products cp
               ON cp.product_id = retailer.id AND cp.chain_id = c.id
+             AND cp.code = a.retailer_code
+             AND jsonb_build_array(cp.name, cp.brand, cp.quantity, cp.unit) = a.retailer_pack
+            JOIN public.chains source ON source.code = a.canonical_chain
+            JOIN public.chain_products original
+              ON original.product_id = requested.id AND original.chain_id = source.id
+             AND original.code = a.canonical_code
+             AND jsonb_build_array(original.name, original.brand, original.quantity, original.unit) = a.canonical_pack
             WHERE a.canonical_ean = ANY($1::text[])
               AND ($2::text[] IS NULL OR a.chain = ANY($2::text[]))
               AND a.confidence >= $3
@@ -3629,6 +3637,7 @@ async def _alias_listings(
             Decimal(str(MIN_ALIAS_CONFIDENCE)),
         )
     except (
+        UndefinedColumnError,
         UndefinedTableError,
         InsufficientPrivilegeError,
         QueryCanceledError,
@@ -6198,9 +6207,7 @@ async def basket(
         price_rows, ean_by_cp
     )
     if aliases:
-        fallback = _cheapest_price_rows(
-            [row for row in price_rows if (row["eff_price"] or 0) > 0], alias_by_cp
-        )
+        fallback = _cheapest_price_rows(price_rows, alias_by_cp)
         for key, row in fallback.items():
             price_index.setdefault(key, row)
     # cr#597: ONE request-scoped reviewed-pack read keyed by the listings
@@ -6222,7 +6229,7 @@ async def basket(
     # nearby gap rows), no unscoped fetch. The selection mirrors
     # _aggregate_chains: priced rows only (eff_price > 0), the cheapest
     # eff_price wins, ties by chain_product_id then store_id.
-    chain_min_by_key: dict[tuple[str, str], dict[str, Any]] = {}
+    chain_min_by_key: dict[tuple[str, str | int], dict[str, Any]] = {}
     if scoped_eans:
         code_by_chain_id = await _chain_id_to_code()
         for grow in parity_pool:
@@ -6233,22 +6240,25 @@ async def basket(
             cp = cp_by_id.get(grow["chain_product_id"])
             if not ean or cp is None:
                 continue
-            # Keep exact and aliased unit price quotes separate.
-            key = (
-                code_by_chain_id.get(cp["chain_id"], "unknown"),
-                cp.get("chain_ean", ean),
-            )
-            current = chain_min_by_key.get(key)
-            if current is None or (
-                eff,
-                grow["chain_product_id"],
-                grow["store_id"],
-            ) < (
-                current["eff_price"],
-                current["chain_product_id"],
-                current["store_id"],
-            ):
-                chain_min_by_key[key] = grow
+            # The exact barcode can have other listings, even in a basket
+            # requesting both barcodes. Alias parity stays on the reviewed ID.
+            chain_code = code_by_chain_id.get(cp["chain_id"], "unknown")
+            keys: list[str | int] = [cp.get("chain_ean", ean)]
+            if grow["chain_product_id"] in alias_by_cp:
+                keys.append(grow["chain_product_id"])
+            for identity in keys:
+                key = (chain_code, identity)
+                current = chain_min_by_key.get(key)
+                if current is None or (
+                    eff,
+                    grow["chain_product_id"],
+                    grow["store_id"],
+                ) < (
+                    current["eff_price"],
+                    current["chain_product_id"],
+                    current["store_id"],
+                ):
+                    chain_min_by_key[key] = grow
 
     stores_out = []
     for sr in store_rows:
@@ -6284,7 +6294,7 @@ async def basket(
                 # search only if search itself quoted this store's row.
                 alias = _alias_fields(cp_by_id[row["chain_product_id"]], ean)
                 quote_row = chain_min_by_key.get(
-                    (sr["chain_code"], alias.get("chain_ean", ean)), row
+                    (sr["chain_code"], row["chain_product_id"] if alias else ean), row
                 )
                 items.append(
                     {

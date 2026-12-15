@@ -15,6 +15,15 @@ BEGIN
         UNIQUE (chain, chain_ean),
         CHECK (chain_ean <> canonical_ean)
     );
+    -- Older staging rows lack review bindings and cannot join either listing.
+    ALTER TABLE cjena.ean_alias
+        ADD COLUMN IF NOT EXISTS retailer_code text,
+        ADD COLUMN IF NOT EXISTS retailer_pack jsonb,
+        ADD COLUMN IF NOT EXISTS canonical_chain text,
+        ADD COLUMN IF NOT EXISTS canonical_code text,
+        ADD COLUMN IF NOT EXISTS canonical_pack jsonb,
+        ADD COLUMN IF NOT EXISTS snapshot_day date,
+        ADD COLUMN IF NOT EXISTS batch_hash text;
     GRANT SELECT ON cjena.ean_alias TO cjena_ro;
 END;
 $$;

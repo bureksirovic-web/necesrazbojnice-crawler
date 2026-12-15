@@ -10,29 +10,41 @@ import asyncio
 import csv
 import hashlib
 import json
+import logging
 import re
 from collections import Counter, defaultdict
 from collections.abc import Iterator
 from dataclasses import asdict, dataclass
+from datetime import date
 from decimal import Decimal
+from functools import lru_cache
 from pathlib import Path
 
 import asyncpg
 
 from common.barcodes import MIN_ALIAS_CONFIDENCE, is_degenerate_ean, normalize_barcode
+from crawler.cli import daily
 from scripts.ai0 import enrich_batch
 from service.listing_queries import fold_name
 from service.pack_size import canonicalise_pack
 from service.product_info import canonical_ean
+from service.search_groups import _normalize_brand
 
 DDL = (
     Path(__file__).resolve().parents[2]
     / "service/db/migrations/2026-12-15_ean_alias.sql"
 )
 PREFIXES = ("385888", "385889", "385989")
-PACKAGE = re.compile(r"\b(tetra\s*pak|tb|pet|staklo|limenka)\b")
-SIZE = re.compile(r"(?<![\d.])\d+(?:\.\d+)?\s*(?:kg|g|ml|cl|dl|l)\b")
+PACKAGE = re.compile(
+    r"\b(tetra[\s-]*pak|tb|brik|karton|pet|staklo|limenka|lim|tuba|vrecica|staklenka)\b"
+)
+SIZE = re.compile(r"(?<![\d.])\d+(?:\.\d+)?\s*(?:kg|gr?|ml|cl|dl|l)\b")
 METHOD = "pack-v1+qwen+human"
+
+
+@lru_cache(maxsize=16384)
+def brand_key(raw: str) -> str:
+    return re.sub(r"[\W_]+", " ", _normalize_brand(raw) or "").strip()
 
 
 @dataclass(frozen=True)
@@ -43,19 +55,32 @@ class Listing:
     name: str
     quantity: str
     unit: str
+    product_id: str
 
-    def identity(self) -> tuple | None:
+    def fingerprint(self) -> str:
+        # Match the importer's NULL convention and the reader's jsonb_build_array.
+        return json.dumps(
+            [self.name, self.brand or None, self.quantity or None, self.unit or None]
+        )
+
+    def identity(self, *, expected_brand: str = "") -> tuple | None:
         """Only explicit single packs. Keep variant tokens including percentages."""
-        brand = fold_name(self.brand).strip()
-        if brand in {"", "-", "no brand", "nema brend", "bez brenda"}:
+        brand = brand_key(self.brand)
+        if not self.brand and expected_brand:
+            # Secondary evidence only. Both reviewed listings need a real brand.
+            if f" {expected_brand} " in f" {brand_key(self.name)} ":
+                brand = expected_brand
+        if brand in {"", "nema brend", "bez brenda"}:
             return None
         name = re.sub(r"(?<=\d),(?=\d)", ".", fold_name(self.name))
         packages = PACKAGE.findall(name)
-        if len(packages) != 1 or len(SIZE.findall(name)) != 1:
+        if len(packages) > 1 or len(SIZE.findall(name)) > 1:
             return None
-        package = packages[0]
-        if package == "tb" or package.startswith("tetra"):
+        package = packages[0] if packages else ""
+        if package in {"tb", "brik", "karton"} or package.startswith("tetra"):
             package = "tetrapak"
+        elif package == "lim":
+            package = "limenka"
         # Kaufland records KOM as the sales unit. A bare number must
         # describe one piece or agree with the measured pack in base units.
         if self.unit.lower() in {"kom", "ko"} and re.fullmatch(
@@ -65,7 +90,8 @@ class Listing:
             if Decimal(self.quantity.replace(",", ".")) not in (1, pack.size):
                 return None
         else:
-            pack = canonicalise_pack(name, self.quantity, self.unit)
+            unit = None if self.unit.lower() in {"kom", "ko"} else self.unit
+            pack = canonicalise_pack(name, self.quantity, unit)
         if (
             not pack.trusted
             or pack.unit_base not in {"l", "kg"}
@@ -76,7 +102,14 @@ class Listing:
             return None
         name = SIZE.sub(" ", PACKAGE.sub(" ", name))
         name = re.sub(r"%\s*m\.?m\b", "%", name)
-        name = re.sub(rf"\b{re.escape(brand)}\b", " ", name)
+        brand_pattern = r"[\W_]+".join(map(re.escape, brand.split()))
+        name, removed = re.subn(rf"\b{brand_pattern}\b", " ", name)
+        # Some feeds repeat just the surname of a multiword brand at the
+        # end of the title ("Riso Gallo" / "riža arborio ... Gallo").
+        if not removed and " " in brand:
+            last = brand.split()[-1]
+            if len(last) >= 4 and last.isalpha():
+                name = re.sub(rf"\b{last}\s*$", "", name)
         tokens = sorted(re.findall(r"\d+(?:\.\d+)?|[^\W\d]+|[%+]", name))
         if not tokens or not any(token.isalpha() for token in tokens):
             return None
@@ -87,6 +120,10 @@ class Listing:
 class Pair:
     retailer: Listing
     canonical: Listing
+
+    @property
+    def band(self) -> str:
+        return "high" if PACKAGE.search(fold_name(self.retailer.name)) else "medium"
 
     @property
     def key(self) -> str:
@@ -104,59 +141,86 @@ def listings(path: Path) -> Iterator[Listing]:
                 row["name"].strip(),
                 row["quantity"].strip(),
                 row["unit"].strip(),
+                row["product_id"].strip(),
             )
 
 
-def candidates(day: Path, chain: str) -> tuple[list[Pair], Counter[str]]:
-    """One-to-one matches only. Prefix counts measure exposure, never equivalence."""
+def candidates(
+    day: Path, chain: str, *, blocked: list[Pair] | None = None
+) -> tuple[list[Pair], Counter[str]]:
+    """One-to-one matches. Prefixes measure exposure, never equivalence."""
     if not re.fullmatch(r"[a-z0-9][a-z0-9_.-]*", chain):
         raise ValueError("invalid chain")
     target = day / chain / "products.csv"
-    counts: Counter[str] = Counter()
-    present = set()
+    paths = sorted(day.glob("*/products.csv"))
+    counts: Counter[str] = Counter(
+        high=0, medium=0, blocked=0, high_pairs=0, medium_pairs=0
+    )
+    present: Counter = Counter()
     own: dict[tuple, dict[str, Listing]] = defaultdict(dict)
-    identities: dict[str, set[tuple]] = defaultdict(set)
     for item in listings(target):
         counts["rows"] += 1
-        present.add(normalize_barcode(item.ean))
+        present[normalize_barcode(item.ean)] += 1
         if item.ean.startswith(PREFIXES):
             counts[item.ean[:6]] += 1
-        if chain == "kaufland" and not item.ean.startswith(PREFIXES):
-            continue
         if (
             not is_degenerate_ean(item.ean)
             and (ean := canonical_ean(item.ean))
             and (key := item.identity())
         ):
             own[key][ean] = item
-            identities[ean].add(key)
 
     brands = {key[0] for key in own}
+    unmatched = present.copy()
     matches: dict[tuple, dict[str, Listing]] = defaultdict(dict)
-    for path in sorted(day.glob("*/products.csv")):
+    for path in paths:
         if path == target:
             continue
         for item in listings(path):
-            if fold_name(item.brand) not in brands or is_degenerate_ean(item.ean):
+            ean = normalize_barcode(item.ean)
+            if ean in present:
+                unmatched.pop(ean, None)
                 continue
-            ean = canonical_ean(item.ean)
-            if not ean or ean in present:
+            if brand_key(item.brand) not in brands or is_degenerate_ean(item.ean):
                 continue
-            key = item.identity()
-            if key is not None:
-                identities[ean].add(key)
-                if key in own:
-                    matches[key].setdefault(ean, item)
-    # Even a single matching row is unsafe if the same barcode has a
-    # different explicit identity elsewhere in this crawl.
+            if (ean := canonical_ean(item.ean)) and (key := item.identity()) in own:
+                matches[key].setdefault(ean, item)
+    counts["no_exact_ean"] = unmatched.total()
+    counts["chains"] = len(paths)
+
+    # Revisit EVERY occurrence on both sides, including other brands, padded
+    # codes, unparseable packs and target barcodes seen outside the target.
+    # Only the small set of possible matches needs a full identity index.
+    possible = {k for k in matches if len(own[k]) == len(matches[k]) == 1}
+    relevant = {ean: k[0] for k in possible for ean in (*own[k], *matches[k])}
+    identities = defaultdict(set)
+    if relevant:
+        for path in paths:
+            for item in listings(path):
+                if (ean := normalize_barcode(item.ean)) in relevant:
+                    identities[ean].add(item.identity(expected_brand=relevant[ean]))
+
     unique = []
-    for key, others in matches.items():
-        if len(own[key]) != 1 or len(others) != 1:
-            continue
+    for key in possible:
         ((retailer_ean, retailer),) = own[key].items()
-        ((other_ean, other),) = others.items()
-        if len(identities[retailer_ean]) == len(identities[other_ean]) == 1:
-            unique.append(Pair(retailer, other))
+        ((other_ean, other),) = matches[key].items()
+        pair = Pair(retailer, other)
+        counts[f"{pair.band}_pairs"] += 1
+        if identities[retailer_ean] != {key} or identities[other_ean] != {key}:
+            counts["blocked"] += 1
+            if blocked is not None:
+                blocked.append(pair)
+            continue
+        counts[pair.band] += 1
+        unique.append(pair)
+    if blocked is not None:
+        blocked.sort(
+            key=lambda p: (
+                normalize_barcode(p.retailer.ean) not in unmatched,
+                p.band,
+                p.key,
+            )
+        )
     counts["candidates"] = len(unique)
     return sorted(unique, key=lambda p: p.key), counts
 
@@ -192,8 +256,36 @@ def valid_score(value: object) -> bool:
     )
 
 
-def packet(pairs: list[Pair], votes: dict[str, float]) -> dict:
-    """Blind, reproducible sample of positive proposals, all for small batches."""
+def snapshot(day: Path) -> dict[str, str]:
+    """Use the crawler's independent roster and completeness thresholds."""
+    version = date.fromisoformat(day.name)
+    if version.isoformat() != day.name or version > date.today():
+        raise ValueError("invalid archive day")
+    paths = sorted(day.glob("*/products.csv"))
+    if {p.parent.name for p in paths} != set(daily.EXPECTED):
+        raise ValueError("incomplete chain roster")
+    digest = hashlib.sha256()
+    for path in paths:
+        chain = path.parent.name
+        counts = daily.count_rows(path.parent)
+        if not counts or not counts.products or not daily.is_complete(chain, counts):
+            raise ValueError(f"incomplete archive for {chain}")
+        digest.update(chain.encode())
+        with path.open("rb") as stream:
+            digest.update(hashlib.file_digest(stream, "sha256").digest())
+    return {"day": day.name, "sha256": digest.hexdigest()}
+
+
+def reviewed_inputs(day: Path, chain: str) -> tuple[list[Pair], dict[str, str]]:
+    version = snapshot(day)
+    pairs, _ = candidates(day, chain)
+    if snapshot(day) != version:
+        raise ValueError("archive changed during matching")
+    return pairs, version
+
+
+def packet(pairs: list[Pair], votes: dict[str, float], version: dict[str, str]) -> dict:
+    """Blind review of every proposed listing that could be served."""
     if set(votes) != {p.key for p in pairs} or not all(
         map(valid_score, votes.values())
     ):
@@ -201,25 +293,33 @@ def packet(pairs: list[Pair], votes: dict[str, float]) -> dict:
     positives = sorted(
         (p for p in pairs if votes[p.key] >= MIN_ALIAS_CONFIDENCE), key=lambda p: p.key
     )
-    held_out = positives[: max(50, (len(positives) + 9) // 10)]
+    payload = json.dumps([version, votes], sort_keys=True)
     return {
-        "batch": hashlib.sha256(json.dumps(votes, sort_keys=True).encode()).hexdigest(),
-        "review": [{"key": p.key, **asdict(p), "approved": None} for p in held_out],
+        "snapshot": version,
+        "batch": hashlib.sha256(payload.encode()).hexdigest(),
+        "review": [{"key": p.key, **asdict(p), "approved": None} for p in positives],
     }
 
 
 async def publish(
-    database: str, chain: str, pairs: list[Pair], votes: dict[str, float], review: dict
+    database: str, chain: str, day: Path, votes: dict[str, float], review: dict
 ) -> None:
     if not re.fullmatch(r"cjena_stage_[a-z0-9_]+", database):
         raise ValueError("staging database required")
+    pairs, version = reviewed_inputs(day, chain)
     if not pairs or any(p.retailer.chain != chain for p in pairs):
         raise ValueError("expected a non-empty single-chain batch")
     for pair in pairs:
         key = pair.retailer.identity()
-        if pair.canonical.chain == chain or not key or pair.canonical.identity() != key:
+        if (
+            not pair.retailer.product_id
+            or not pair.canonical.product_id
+            or pair.canonical.chain == chain
+            or not key
+            or pair.canonical.identity() != key
+        ):
             raise ValueError("unsafe alias pair")
-    expected = packet(pairs, votes)
+    expected = packet(pairs, votes, version)
     for row in expected["review"]:
         row["approved"] = True
     if (
@@ -229,6 +329,7 @@ async def publish(
     ):
         raise ValueError("missing, changed or failed human review")
     accepted = [p for p in pairs if votes[p.key] >= MIN_ALIAS_CONFIDENCE]
+    source_day = date.fromisoformat(version["day"])
     conn = await asyncpg.connect(database=database, host="/run/postgresql", port=5432)
     try:
         async with conn.transaction():
@@ -236,6 +337,20 @@ async def publish(
                 raise ValueError("unexpected staging database")
             await conn.execute(DDL.read_text())
             await conn.execute("LOCK TABLE cjena.ean_alias IN SHARE ROW EXCLUSIVE MODE")
+            current = await conn.fetchrow(
+                """SELECT snapshot_day, batch_hash FROM cjena.ean_alias
+                   WHERE chain = $1 AND method = $2 AND snapshot_day IS NOT NULL
+                   ORDER BY snapshot_day DESC LIMIT 1""",
+                chain,
+                METHOD,
+            )
+            if current and current["snapshot_day"] >= source_day:
+                if (
+                    current["snapshot_day"] == source_day
+                    and current["batch_hash"] == expected["batch"]
+                ):
+                    return
+                raise ValueError("stale or conflicting alias snapshot")
             await conn.execute(
                 "DELETE FROM cjena.ean_alias WHERE chain = $1 AND method = $2",
                 chain,
@@ -243,8 +358,10 @@ async def publish(
             )
             await conn.executemany(
                 """INSERT INTO cjena.ean_alias
-                   (chain, chain_ean, canonical_ean, method, confidence)
-                   VALUES ($1, $2, $3, $4, $5)""",
+                   (chain, chain_ean, canonical_ean, method, confidence,
+                    retailer_code, retailer_pack, canonical_chain, canonical_code,
+                    canonical_pack, snapshot_day, batch_hash)
+                   VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)""",
                 [
                     (
                         chain,
@@ -252,6 +369,13 @@ async def publish(
                         normalize_barcode(p.canonical.ean),
                         METHOD,
                         Decimal(str(votes[p.key])),
+                        p.retailer.product_id,
+                        p.retailer.fingerprint(),
+                        p.canonical.chain,
+                        p.canonical.product_id,
+                        p.canonical.fingerprint(),
+                        source_day,
+                        expected["batch"],
                     )
                     for p in accepted
                 ],
@@ -268,12 +392,26 @@ def main() -> None:
     action = parser.add_mutually_exclusive_group()
     action.add_argument("--propose", type=Path, metavar="BATCH_DIR")
     action.add_argument("--publish", type=Path, metavar="BATCH_DIR")
+    parser.add_argument(
+        "--samples", type=int, default=0, help="preview matched and blocked pairs"
+    )
     args = parser.parse_args()
-    pairs, counts = candidates(args.day, args.chain)
-    print(json.dumps(counts, sort_keys=True))
+    if not args.propose and not args.publish:
+        blocked: list[Pair] = []
+        pairs, counts = candidates(args.day, args.chain, blocked=blocked)
+        print(json.dumps(counts, sort_keys=True))
+        for pair in (pairs + blocked)[: max(0, args.samples)]:
+            print(
+                json.dumps(
+                    {"band": pair.band, "blocked": pair in blocked, **asdict(pair)},
+                    ensure_ascii=False,
+                )
+            )
+        return
     if args.propose:
+        pairs, version = reviewed_inputs(args.day, args.chain)
         votes = asyncio.run(propose(pairs))
-        review = packet(pairs, votes)
+        review = packet(pairs, votes, version)
         args.propose.mkdir()
         (args.propose / "votes.json").write_text(json.dumps(votes))
         (args.propose / "review.json").write_text(
@@ -282,11 +420,12 @@ def main() -> None:
     if args.publish:
         votes = json.loads((args.publish / "votes.json").read_text())
         review = json.loads((args.publish / "review.json").read_text())
-        asyncio.run(publish(args.database, args.chain, pairs, votes, review))
+        asyncio.run(publish(args.database, args.chain, args.day, votes, review))
         print(
             f"Published {sum(v >= MIN_ALIAS_CONFIDENCE for v in votes.values())} aliases"
         )
 
 
 if __name__ == "__main__":
+    logging.getLogger("pack_size").setLevel(logging.ERROR)
     main()
