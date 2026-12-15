@@ -26,6 +26,7 @@ CHAIN_DISPLAY_NAMES: dict[str, str] = {
     "biofarm": "Biofarm",
     "bjelovar": "Ljekarna Bjelovar",
     "bipa": "Bipa",
+    "biobio": "Bio& bio",
     "boso": "Boso",
     "branka": "Branka",
     "brodokomerc": "Brodokomerc",
