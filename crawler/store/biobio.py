@@ -103,6 +103,18 @@ class BiobioCrawler(BaseCrawler):
         r"(?P<date>\d{8})T(?P<time>\d{6})\.csv$"
     )
 
+    # The full published path shape (Luna FIX, PR #643 round 1): a link
+    # is accepted only when its path is EXACTLY
+    # /upload_data/digital_pricelists/web/<64 hex>/<file name>. The
+    # encoded-separator traversal (%2e%2e%2f, double-encoded variants)
+    # cannot survive an exact-shape match: any deviation — extra
+    # segments, "..", a foreign prefix — fails the pattern and the link
+    # is rejected before fetch_text ever sees it.
+    PATH_PATTERN = re.compile(
+        r"^/upload_data/digital_pricelists/web/[0-9a-f]{64}/"
+        r"proizvodi-web-webshop-web-\d+-\d{8}T\d{6}\.csv$"
+    )
+
     PRICE_MAP = {
         # "maloprodajna_cijena" is the retail price;
         # "cijena_za_jedinicu_mjere" is empty on every measured row (the
@@ -256,7 +268,15 @@ class BiobioCrawler(BaseCrawler):
             url = urljoin(self.INDEX_URL, href)
             if not self._is_chain_url(url):
                 continue
-            file_name = urlsplit(url).path.rsplit("/", 1)[-1]
+            parts = urlsplit(url)
+            # Exact published path shape (Luna FIX round 1): the decoded
+            # path must be the price-list directory + the file name, so
+            # encoded separators (%2e%2e%2f, double-encoded variants)
+            # and any extra segment are rejected before the fetch.
+            if self.PATH_PATTERN.match(parts.path) is None:
+                logger.debug(f"Skipping index link outside the price-list path: {href}")
+                continue
+            file_name = parts.path.rsplit("/", 1)[-1]
             m = self.FILE_NAME_PATTERN.search(file_name)
             if m is None:
                 continue

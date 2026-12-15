@@ -3,8 +3,8 @@
 Parser tests run against the REAL published rows captured 2026-12-15
 from the live file ``proizvodi-web-webshop-web-80-20261215T010954.csv``
 (https://www.biobio.hr/cjenik-proizvoda/ →
-/upload_data/digital_pricelists/web/eab1afb7.../); the header and the
-first five data rows are kept byte-for-byte in
+/upload_data/digital_pricelists/web/eab1afb7.../); the FULL published
+file (header + all 3046 data rows) is kept byte-for-byte in
 tests/fixtures/biobio/sample.csv (UTF-8 BOM, LF, ";" delimited, dot
 decimals — re-verified against the live file). Fixture rows are never
 invented: every price, product id, brand and availability flag asserted
@@ -38,6 +38,10 @@ from service.chain_names import CHAIN_DISPLAY_NAMES
 SAMPLE = (
     Path(__file__).resolve().parents[1] / "tests" / "fixtures" / "biobio" / "sample.csv"
 )
+
+# The FULL published file of 2026-12-15 (header + 3046 data rows), kept
+# byte-for-byte: Luna FIX round 1 (PR #643) — the recorded measurement
+# of all 3046 rows is the fixture itself, not a comment.
 
 # The real published file names, from the live index probe of 2026-12-15
 # (one per day, newest first). The hash segment is synthetic scaffolding;
@@ -109,6 +113,10 @@ def test_index_rejects_foreign_host_and_traversal(monkeypatch):
     html = index_html(
         "https://evil.example.com/x/proizvodi-web-webshop-web-80-20261215T010954.csv",
         "https://www.biobio.hr/upload_data/../../etc/proizvodi-web-webshop-web-80-20261215T010954.csv",
+        # Luna FIX round 1: encoded separators must not survive the
+        # exact-path match either (single- and double-encoded).
+        f"https://www.biobio.hr/upload_data/%2e%2e%2fetc/{HASH}/proizvodi-web-webshop-web-80-20261215T010954.csv",
+        f"https://www.biobio.hr/upload_data/%252e%252e%252fetc/{HASH}/proizvodi-web-webshop-web-80-20261215T010954.csv",
         REAL_URL_74,
     )
     entries = BiobioCrawler().get_index_page(html, datetime.date(2026, 12, 15))
@@ -130,8 +138,10 @@ def test_parse_csv_real_rows():
     crawler = BiobioCrawler()
     text = SAMPLE.read_text(encoding="utf-8-sig")
     products = crawler.parse_csv(text, delimiter=";")
-    # The fixture carries the header + five real rows, all priced.
-    assert len(products) == 5
+    # The fixture is the FULL published file: header + 3046 rows, every
+    # row priced with a distinct sifra (the recorded measurement).
+    assert len(products) == 3046
+    assert len({p.product_id for p in products}) == 3046
     first = products[0]
     assert first.product == "Tekka začin u prahu"
     assert first.product_id == "28"
@@ -146,8 +156,12 @@ def test_parse_csv_real_rows():
     assert first.available is True
     assert first.special_sale_type is None  # published empty
     last = products[-1]
-    assert last.product == "Namaz od kikirikija"
-    assert last.barcode == "biobio:90"
+    assert last.product == "REGENERATOR ZA KOSU HRANJIVI S HIJAL. KIS. 250ml"
+    assert last.product_id == "25572"
+    assert last.barcode == "biobio:25572"
+    # The measured no-EAN fact: not one row of the full file carries a
+    # published barcode.
+    assert all(p.barcode.startswith("biobio:") for p in products)
 
 
 def test_keep_row_drops_missing_and_zero_prices():
@@ -167,7 +181,7 @@ def test_iter_stores_webshop_store_and_provenance(monkeypatch):
     assert store.store_id == "web"
     assert store.store_type == "webshop"
     assert store.name == "Bio& bio"
-    assert len(store.items) == 5
+    assert len(store.items) == 3046
     # Per-price provenance (#581): from the file name, never guessed.
     item = store.items[0]
     assert item.source_file == "proizvodi-web-webshop-web-80-20261215T010954.csv"
