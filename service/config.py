@@ -85,6 +85,7 @@ class Settings:
         # An unset V2_DB_DSN makes ReadOnlyDatabase.connect() refuse to start,
         # naming the variable.
         self.v2_db_dsn: str = os.getenv("V2_DB_DSN", "")
+        self.v2_ean_aliases = os.getenv("V2_EAN_ALIASES", "").lower() in {"1", "true"}
         # Pool sizes are per uvicorn worker (issue #181; Luna FIX, PR #236:
         # the stated default is TWO connections per worker, and the default
         # minimum used to be 1, so four workers could open four connections
