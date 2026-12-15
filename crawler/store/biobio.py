@@ -216,7 +216,7 @@ class BiobioCrawler(BaseCrawler):
             parser.parse(["User-agent: *", "Disallow: /"])
         else:
             parser = None if resp is None else RobotFileParser()
-            if parser is not None:
+            if parser is not None and resp is not None:
                 parser.parse(resp.text.lstrip("\ufeff").splitlines())
         self._robots[host] = parser
 
