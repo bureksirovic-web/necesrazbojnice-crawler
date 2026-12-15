@@ -294,14 +294,21 @@ class BiobioCrawler(BaseCrawler):
             if not self._is_chain_url(url):
                 continue
             parts = urlsplit(url)
-            # Exact published path shape (Luna FIX round 1): the decoded
-            # path must be the price-list directory + the file name, so
-            # encoded separators (%2e%2e%2f, double-encoded variants)
-            # and any extra segment are rejected before the fetch.
-            if self.PATH_PATTERN.match(parts.path) is None:
+            # Exact published path shape (Luna FIX round 1): the raw path
+            # must be the price-list directory + the file name. Luna FIX
+            # round 4: the raw path must ALSO equal its own decoded form
+            # (no percent-escapes at all) — a server-side decode of
+            # %2e%2e / %2f / %30-style escapes can reshape the path after
+            # validation, so any escape in the raw path is rejected before
+            # the join, and dot segments never survive either.
+            raw_path = parts.path
+            if unquote(raw_path) != raw_path or ".." in raw_path.split("/"):
+                logger.debug(f"Skipping index link with encoded path: {href}")
+                continue
+            if self.PATH_PATTERN.match(raw_path) is None:
                 logger.debug(f"Skipping index link outside the price-list path: {href}")
                 continue
-            file_name = parts.path.rsplit("/", 1)[-1]
+            file_name = raw_path.rsplit("/", 1)[-1]
             m = self.FILE_NAME_PATTERN.search(file_name)
             if m is None:
                 continue

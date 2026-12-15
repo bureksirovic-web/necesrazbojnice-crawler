@@ -125,6 +125,30 @@ def test_index_rejects_foreign_host_and_traversal(monkeypatch):
     ]
 
 
+def test_index_rejects_encoded_dot_segments(monkeypatch):
+    # Luna FIX round 4: a raw path carrying percent-escapes is rejected
+    # even when its server-side decode lands inside the expected shape —
+    # %2e%2e%2fweb/<hash>/... decodes to a valid-looking path, so the
+    # escape identity check (unquote(raw) == raw) is what refuses it.
+    encoded = (
+        f"https://www.biobio.hr/upload_data/digital_pricelists/web/"
+        f"%2e%2e%2fweb/{HASH}/proizvodi-web-webshop-web-80-20261215T010954.csv"
+    )
+    entries = BiobioCrawler().get_index_page(
+        index_html(encoded, REAL_URL_74), datetime.date(2026, 12, 15)
+    )
+    assert entries == [
+        (REAL_URL_74, "proizvodi-web-webshop-web-74-20261213T010953.csv")
+    ]
+    # The decoded form of the encoded link is a different file location;
+    # pin that it would have decoded inside the price-list tree.
+    from urllib.parse import unquote
+
+    assert unquote("/upload_data/digital_pricelists/web/%2e%2e%2fweb/" + HASH) == (
+        "/upload_data/digital_pricelists/web/../web/" + HASH
+    )
+
+
 def test_index_without_files_marks_chain_incomplete(monkeypatch):
     crawler = make_crawler(monkeypatch, index_html("<a href='/o-nama'>about</a>"))
     with pytest.raises(CrawlerBlocked):
