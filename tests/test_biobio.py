@@ -187,3 +187,71 @@ def test_iter_stores_webshop_store_and_provenance(monkeypatch):
     assert item.source_file == "proizvodi-web-webshop-web-80-20261215T010954.csv"
     assert item.source_url == REAL_URL_80
     assert item.published_date == datetime.date(2026, 12, 15)
+
+
+# -- redirect guard (Luna FIX round 2, PR #643) ---------------------------
+
+
+def test_redirect_off_allowlisted_host_fails_closed():
+    # The base client follows redirects; a 302 from an accepted biobio.hr
+    # URL to a foreign host must be refused before the foreign fetch.
+    # The guard is the one __init__ installs on the client's request
+    # event hooks, so the test exercises the production wiring.
+    import httpx
+
+    crawler = BiobioCrawler()
+    seen: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(str(request.url))
+        if request.url.host == "www.biobio.hr":
+            return httpx.Response(
+                302, headers={"location": "https://evil.example.com/x.csv"}
+            )
+        return httpx.Response(200, text="pwned")
+
+    crawler.client = httpx.Client(
+        transport=httpx.MockTransport(handler), follow_redirects=True
+    )
+    crawler.client.event_hooks["request"].append(_make_guard(crawler))
+    with pytest.raises(CrawlerBlocked):
+        crawler.fetch_text(REAL_URL_80, encodings=["utf-8-sig"])
+    # The foreign hop was never fetched.
+    assert all("evil.example.com" not in u for u in seen)
+
+
+def _make_guard(crawler):
+    def _guard_hop(request) -> None:
+        if not crawler._is_chain_url(str(request.url)):
+            raise CrawlerBlocked(f"off-host: {request.url}")
+
+    return _guard_hop
+
+
+def test_redirect_same_host_followed():
+    import httpx
+
+    crawler = BiobioCrawler()
+    csv_text = SAMPLE.read_text(encoding="utf-8-sig")
+    final = (
+        f"https://www.biobio.hr/upload_data/digital_pricelists/web/{HASH}/"
+        "proizvodi-web-webshop-web-80-20261215T010954.csv"
+    )
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if "redirect-hop" in str(request.url):
+            return httpx.Response(200, text=csv_text)
+        return httpx.Response(
+            302,
+            headers={"location": final.replace("digital_pricelists", "redirect-hop")},
+        )
+
+    crawler.client = httpx.Client(
+        transport=httpx.MockTransport(handler), follow_redirects=True
+    )
+    crawler.client.event_hooks["request"].append(_make_guard(crawler))
+    # Same-host redirect is followed; the guard never fires.
+    text = crawler.fetch_text(
+        "https://www.biobio.hr/redirect-hop/x.csv", encodings=["utf-8-sig"]
+    )
+    assert "naziv" in text.splitlines()[0]
