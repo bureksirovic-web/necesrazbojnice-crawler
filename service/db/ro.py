@@ -29,7 +29,9 @@ from __future__ import annotations
 
 import logging
 import re
-from collections.abc import Sequence
+from collections.abc import AsyncIterator, Sequence
+from contextlib import asynccontextmanager, nullcontext
+from contextvars import ContextVar
 from typing import Any
 
 import asyncpg
@@ -98,6 +100,9 @@ class ReadOnlyDatabase:
         self.max_size = max_size
         self.application_name = application_name
         self._pool: asyncpg.Pool | None = None
+        self._snapshot: ContextVar[asyncpg.Connection | None] = ContextVar(
+            "read_snapshot", default=None
+        )
 
     def _server_settings(self) -> dict[str, str]:
         """Per-connection GUCs handed to every pool connection."""
@@ -139,11 +144,27 @@ class ReadOnlyDatabase:
             raise RuntimeError("ReadOnlyDatabase.connect() was not called")
         return self._pool
 
+    @asynccontextmanager
+    async def repeatable_read(self) -> AsyncIterator[None]:
+        """Pin sequential reads in this task to one read-only snapshot."""
+        async with self._require_pool().acquire() as conn:
+            async with conn.transaction(isolation="repeatable_read", readonly=True):
+                token = self._snapshot.set(conn)
+                try:
+                    yield
+                finally:
+                    self._snapshot.reset(token)
+
+    def _connection(self):
+        conn = self._snapshot.get()
+        return nullcontext(conn) if conn is not None else self._require_pool().acquire()
+
     async def fetch(
         self,
         query: str,
         *args: Any,
         set_config: Sequence[tuple[str, str]] = (),
+        recoverable: bool = False,
     ) -> list[asyncpg.Record]:
         """SELECT rows, optionally with transaction-local GUC overrides.
 
@@ -153,14 +174,17 @@ class ReadOnlyDatabase:
         can never leak to the next query on the same pooled connection.
         The pool's ``default_transaction_read_only=on`` still applies, and
         the rollback keeps this method read-only by construction — it is
-        not a general execute path. With no ``set_config`` entries the
-        query runs exactly as before (implicit single-statement
-        transaction).
+        not a general execute path. Within a repeatable-read snapshot,
+        ``recoverable`` isolates an optional query behind a savepoint.
         """
-        if not set_config:
-            async with self._require_pool().acquire() as conn:
+        async with self._connection() as conn:
+            if not set_config:
+                # Roll back a failed optional query to a savepoint so the
+                # caller can continue reading from the same snapshot.
+                if recoverable and self._snapshot.get() is not None:
+                    async with conn.transaction():
+                        return await conn.fetch(query, *args)
                 return await conn.fetch(query, *args)
-        async with self._require_pool().acquire() as conn:
             txn = conn.transaction()
             await txn.start()
             try:
@@ -182,9 +206,9 @@ class ReadOnlyDatabase:
                     )
 
     async def fetchrow(self, query: str, *args: Any) -> asyncpg.Record | None:
-        async with self._require_pool().acquire() as conn:
+        async with self._connection() as conn:
             return await conn.fetchrow(query, *args)
 
     async def fetchval(self, query: str, *args: Any) -> Any:
-        async with self._require_pool().acquire() as conn:
+        async with self._connection() as conn:
             return await conn.fetchval(query, *args)

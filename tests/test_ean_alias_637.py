@@ -7,6 +7,7 @@ import sqlite3
 import subprocess
 import sys
 from contextlib import asynccontextmanager
+from copy import copy
 from dataclasses import astuple, replace
 from datetime import date
 from decimal import Decimal
@@ -21,6 +22,7 @@ import pytest
 from fastapi import FastAPI
 
 from scripts.ai0 import ean_alias as job
+from service.db.ro import ReadOnlyDatabase
 from tests.test_basket_pack_parity import BasketDB, _load_v2
 from tests.test_eggunit_253 import _latest_row
 
@@ -465,6 +467,7 @@ class Offers(BasketDB):
         self.history = []
         self.alias_reads = 0
         self.missing_table = False
+        self.import_after_lookup = None
         self.db = sqlite3.connect(":memory:")
         self.db.row_factory = sqlite3.Row
         self.db.create_function("jsonb_build_array", 4, lambda *args: json.dumps(args))
@@ -511,6 +514,56 @@ class Offers(BasketDB):
         ).fetchone()
         self.cp_rows.append(dict(listing, id=44, product_id=1))
         self.price(44, amount)
+
+    @asynccontextmanager
+    async def acquire(self):
+        # A new checkout sees committed imports. A repeatable-read checkout
+        # keeps the prices it saw when it validated the two listings.
+        snapshot = None
+        aborted = False
+
+        @asynccontextmanager
+        async def transaction(*, isolation=None, readonly=False):
+            nonlocal snapshot, aborted
+            if isolation == "repeatable_read":
+                assert readonly
+                snapshot = copy(self)
+            try:
+                yield
+            except asyncpg.PostgresError:
+                aborted = False  # rollback of a transaction or savepoint
+                raise
+
+        async def fetch(sql, *args):
+            nonlocal aborted
+            assert not aborted, "query after failed statement without rollback"
+            if "FROM public.prices" in sql and snapshot is not None:
+                return await snapshot.fetch(sql, *args)
+            try:
+                rows = await self.fetch(sql, *args)
+            except asyncpg.PostgresError:
+                aborted = True
+                raise
+            if "FROM cjena.ean_alias" in sql and snapshot is not None:
+                snapshot.alias_reads = self.alias_reads
+            if "FROM cjena.ean_alias" in sql and self.import_after_lookup:
+                self.db.execute(
+                    "UPDATE public.chain_products SET name='changed' WHERE id=?",
+                    (self.import_after_lookup,),
+                )
+                self.latest_rows = [
+                    dict(row, eff_price=Decimal("0.79")) for row in self.latest_rows
+                ]
+                self.history = []
+                self.import_after_lookup = None
+            return rows
+
+        yield SimpleNamespace(
+            transaction=transaction,
+            fetch=fetch,
+            fetchrow=self.fetchrow,
+            fetchval=self.fetchval,
+        )
 
     async def fetch(self, sql, *args):
         if "FROM cjena.ean_alias" in sql:
@@ -579,7 +632,9 @@ def offers(monkeypatch):
     v2 = _load_v2()
     db = Offers()
     monkeypatch.setattr(v2.settings, "v2_ean_aliases", True)
-    monkeypatch.setattr(v2, "_v2db", lambda: db)
+    reader = ReadOnlyDatabase(STAGE)
+    monkeypatch.setattr(reader, "_require_pool", lambda: db)
+    monkeypatch.setattr(v2, "_v2db", lambda: reader)
     monkeypatch.setattr(v2, "pack_for", AsyncMock(return_value=[]))
     monkeypatch.setattr(v2, "_nearby_offer_stores", AsyncMock(return_value=[]))
     app = FastAPI()
@@ -616,6 +671,34 @@ def test_carton_basket_and_resolve(offers):
         assert row["alias_of"] == SCAN.ean and row["chain_ean"] == CARTON.ean
         assert row["base_quantity"] == 1 and row["unit_price_min"] == 1.29
     assert db.alias_reads == 2
+
+
+@pytest.mark.parametrize("listing_id", [42, 46])
+@pytest.mark.parametrize("store_id", [903, 905])
+@pytest.mark.parametrize("basket", [True, False])
+def test_alias_snapshot_during_import(nearby_offers, listing_id, store_id, basket):
+    db, get, _ = nearby_offers
+    claim = db.latest_rows[0]
+    claim.update(
+        store_id=store_id, price_date=date(2026, 12, 10), special_price=Decimal("1.29")
+    )
+    db.history = [dict(claim, price_date=date(2026, 12, 9))]
+    db.import_after_lookup = listing_id
+    if basket:
+        assert asyncio.run(get(eans=SCAN.ean))["cheapest"]["total"] == 1.29
+    else:
+        offer = asyncio.run(get("products/" + SCAN.ean))["chains"][0]
+        assert offer["min_price"] == 1.29
+        assert offer["akcija"]["history_days"] == 1
+    assert db.import_after_lookup is None
+    assert asyncio.run(get(eans=SCAN.ean))["cheapest"] is None
+
+
+def test_missing_alias_table_preserves_exact_price(offers):
+    db, get = offers
+    db.exact_price("1.49")
+    db.missing_table = True
+    assert asyncio.run(get(eans=SCAN.ean))["cheapest"]["total"] == 1.49
 
 
 def test_exact_wins_even_when_dearer(offers):
@@ -692,20 +775,63 @@ def test_nearby_skips_pre_snapshot_prices(nearby_offers):
     assert len(basket["stores"]) == 2
 
 
+@pytest.mark.parametrize("old_store", [903, 904])
+def test_both_barcodes_nearby(nearby_offers, old_store):
+    db, get, _ = nearby_offers
+    db.latest_rows[0].update(store_id=old_store, price_date=date(2026, 12, 7))
+    db.price(42, "1.39")
+    db.latest_rows[-1]["store_id"] = 905
+    both = asyncio.run(get(eans=f"{SCAN.ean},{CARTON.ean}"))
+    assert both["cheapest"] is not None
+    assert both["cheapest"]["total"] == 2.78
+    priced = [s for s in both["stores"] if s["items"][1]["price"] is not None]
+    assert [s["items"][0]["price"] for s in priced] == [None, 1.39]
+    assert [s["items"][1]["price"] for s in priced] == [1.29, 1.39]
+
+
 def test_discount_excludes_pre_snapshot_history(offers):
     db, get = offers
     claim = db.latest_rows[0]
     claim.update(
         special_price=Decimal("1.29"),
         regular_price=Decimal("2.29"),
+        best_price_30=Decimal("0.39"),
         price_date=date(2026, 12, 10),
     )
     db.history = [
         dict(claim, price_date=date(2026, 12, day), eff_price=Decimal(price))
-        for day, price in [(7, "0.39"), (8, "1.59")]
+        for day, price in [(7, "0.39"), (8, "1.59"), (9, "1.69")]
     ]
     offer = asyncio.run(get("products/" + SCAN.ean))["chains"][0]
-    assert offer["akcija"]["history_min"] == 1.59
+    flag = offer["akcija"]
+    assert flag["verdict"] == "genuine"
+    assert flag["best_price_30"] is None
+    assert flag["reference_min"] == flag["history_min"] == 1.59
+    assert flag["reference"] == "history_min"
+    db.history.clear()
+    flag = asyncio.run(get("products/" + SCAN.ean))["chains"][0]["akcija"]
+    assert flag["verdict"] == "insufficient-history"
+    assert flag["reference_min"] is None
+
+
+@pytest.mark.parametrize("day, expected", [(6, None), (7, 0.39)])
+def test_discount_review_boundary(offers, day, expected):
+    db, get = offers
+    # The claim lags the request. Jan 7 is exactly 30 days after review.
+    db.latest_rows[0].update(
+        price_date=date(2027, 1, day),
+        special_price=Decimal("1.29"),
+        regular_price=Decimal("2.29"),
+        best_price_30=Decimal("0.39"),
+    )
+    # A newer branch's full window cannot stand in for the claim's short one.
+    db.store_rows.append(dict(db.store_rows[0], store_id=904, store_code="1331"))
+    db.price(42, "2.29")
+    db.latest_rows[-1].update(
+        store_id=904, price_date=date(2027, 1, 8), best_price_30=Decimal("0.49")
+    )
+    offer = asyncio.run(get("products/" + SCAN.ean, date="2027-01-08"))["chains"][0]
+    assert offer["akcija"]["best_price_30"] == expected
 
 
 @pytest.mark.parametrize("amount", ["0", "-1"])
