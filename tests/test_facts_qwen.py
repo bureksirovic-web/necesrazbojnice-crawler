@@ -12,10 +12,11 @@ from pathlib import Path
 from unittest.mock import AsyncMock
 
 import pytest
+from dotenv import dotenv_values
 
 from scripts.ai0 import enrich_batch
 from scripts.facts import merge, qwen, refresh
-from tests.test_facts_refresh import FakeDB
+from tests.test_facts_refresh import FakeDB, _seed
 
 
 def overlay(directory, name, *rows):
@@ -281,6 +282,21 @@ def test_preserve_override_and_sibling_rule(tmp_path, model, suffix):
     assert db.batch_report(8)["qwen_applied"] == 0
 
 
+def test_fold_checks_unfolded_grocery_siblings(tmp_path):
+    rows = [
+        listing(1),
+        listing(1, chain="lidl", chain_product_id=201, name="Banane", category="voce"),
+        listing(2, chain="lidl"),
+    ]
+    db = FakeDB(listings=rows, folds=_seed()._folds)
+    overlay(tmp_path, "_verified", (1, "meso.piletina", 1, "published"))
+    assert refresh.refresh(db, qwen_dir=tmp_path) == 0
+    (fact,) = db.active_facts()
+    assert fact["product_id"] == 1 and fact["leaf_id"] is None
+    assert db.batch_report(8)["qwen_applied"] == 0
+    assert [r["chain_product_id"] for r in db.active_packs()] == [101]
+
+
 def test_new_fold_and_overlay_only_rollback(tmp_path):
     db = FakeDB(
         listings=[listing(1)],
@@ -389,6 +405,13 @@ def test_overlay_only_preserves_other_facts_and_every_pack(tmp_path, timer):
     assert run() == 0 and db.head_batch() == 9
 
 
+def _unit_env(service, tmp_path, dsn):
+    path = tmp_path / Path(service["EnvironmentFile"]).relative_to("/home/tomi")
+    path.parent.mkdir(parents=True)
+    path.write_text(f"CJENA_DSN={dsn}\n")
+    return {k: v for k, v in dotenv_values(path).items() if v}
+
+
 @pytest.mark.parametrize("name", ["cjena-facts", "cjena-facts-qwen"])
 def test_unit_entry_point(name, tmp_path):
     unit = Path("ops/systemd", name + ".service").resolve()
@@ -401,8 +424,15 @@ def test_unit_entry_point(name, tmp_path):
     assert cmd[0] == "/usr/bin/uv"
     if not Path(cmd[0]).exists():
         cmd[0] = shutil.which("uv") or cmd[0]
+    env = {}
+    if name == "cjena-facts":
+        # Load the required file and exercise startup up to the DSN guard.
+        env = _unit_env(service, tmp_path, merge.STAGING_DSN)
+        cmd[cmd.index("--qwen-dir") + 1] = str(tmp_path)
+    else:
+        cmd.append("--help")
     result = subprocess.run(
-        [*cmd, "--help"],
+        cmd,
         cwd=cwd,
         text=True,
         capture_output=True,
@@ -413,8 +443,13 @@ def test_unit_entry_point(name, tmp_path):
             "UV_NO_CACHE": "1",
             "UV_PROJECT_ENVIRONMENT": sys.prefix,
             "TMPDIR": str(tmp_path),
+            **env,
         },
     )
+    if name == "cjena-facts":
+        assert result.returncode == 2, result.stderr
+        assert "--prod requires the cjena database" in result.stderr
+        return
     assert result.returncode == 0, result.stderr
     assert "scripts.facts.refresh" in result.stdout and "--qwen" in result.stdout
 
@@ -427,34 +462,41 @@ def test_production_unit_and_manual_default(monkeypatch, tmp_path):
     service = config["Service"]
     cmd = shlex.split(service["ExecStart"])
     args = cmd[cmd.index("scripts.facts.refresh") + 1 :]
-    assert args == ["--prod"]
-    assert service["EnvironmentFile"].startswith("/")
+    assert args[:2] == ["--prod", "--qwen-dir"]
+    args[2] = str(tmp_path)
     prod = "postgresql://writer:fake@example.invalid/cjena"
-    monkeypatch.setenv("CJENA_DSN", prod)
+    for key, value in _unit_env(service, tmp_path, prod).items():
+        monkeypatch.setenv(key, value)
     monkeypatch.delenv("DB_DSN", raising=False)
     connect = AsyncMock(return_value=AsyncMock())
     monkeypatch.setattr(asyncpg, "connect", connect)
-    run = AsyncMock(return_value=0)
-    monkeypatch.setattr(refresh, "_arefresh", run)
-    assert refresh.main([]) == 0
-    connect.assert_awaited_once_with(merge.STAGING_DSN)
+    with monkeypatch.context() as patch:
+        patch.setattr(refresh, "_arefresh", AsyncMock(return_value=0))
+        assert refresh.main([]) == 0
+        connect.assert_awaited_once_with(merge.STAGING_DSN)
+    with pytest.raises(SystemExit, match="2"):
+        refresh.main(["--prod"])
+    (tmp_path / ".database").write_text("cjena\n")
+    with pytest.raises(SystemExit, match="2"):
+        refresh.main(args)
+    (tmp_path / "facts_overrides.tsv").write_text(
+        "product_id\tleaf\tsource\n101\tvoce.banane\thuman\n"
+    )
+    db = _seed()
+    db._active_facts[0]["source"] = "review"
+    db._listings[0] = listing(101)
+    run = refresh._arefresh
+    monkeypatch.setattr(refresh, "_arefresh", lambda adapter, **kw: run(db, **kw))
     assert refresh.main(args) == 0
     connect.assert_awaited_with(prod)
-    assert run.await_args_list[-1].kwargs["qwen_dir"] is None
-    assert run.await_args_list[-1].kwargs["overrides"] == {}
-    with pytest.raises(SystemExit, match="2"):
-        refresh.main([*args, "--qwen"])
-    (tmp_path / ".database").write_text("cjena")
-    (tmp_path / "facts_overrides.tsv").write_text(
-        "product_id\tleaf\tsource\n7\tmeso.piletina\thuman\n"
-    )
-    assert refresh.main([*args, "--qwen-dir", str(tmp_path)]) == 0
-    assert run.await_args_list[-1].kwargs["overrides"] == {7: "meso.piletina"}
+    assert db.head_batch() == 8
+    (fact,) = db.active_facts()
+    assert (fact["leaf_id"], fact["source"]) == ("voce.banane", "review")
     monkeypatch.delenv("CJENA_DSN")
     for extra in ([], ["--dsn", merge.STAGING_DSN]):
         with pytest.raises(SystemExit, match="2"):
             refresh.main(args + extra)
-    assert connect.await_count == 3
+    assert connect.await_count == 2
 
 
 @pytest.mark.parametrize("entry", [refresh.main, merge.main])
@@ -475,6 +517,39 @@ def test_production_refuses_unbound_or_staging_files(entry, tmp_path, monkeypatc
             (tmp_path / ".database").write_text(db)
         with pytest.raises(SystemExit, match="2"):
             entry(args)
+
+
+def test_release_seed_matches_unit(tmp_path, monkeypatch):
+    steps = (
+        Path("docs/contracts/product-facts.md").read_text().split("## Release steps")[1]
+    )
+    config = ConfigParser(interpolation=None)
+    config.read("ops/systemd/cjena-facts.service")
+    service = config["Service"]
+    assert service["EnvironmentFile"] in steps and "CJENA_DSN=" in steps
+    assert r"printf 'cjena\n'" in steps and "$dir/.database" in steps
+    seed = next(
+        line for line in steps.splitlines() if " -m scripts.facts.merge " in line
+    )
+    args = shlex.split(seed.split(" -m scripts.facts.merge ")[1])
+    i = args.index("--qwen-dir") + 1
+    assert f"dir={args[i]}" in steps
+    assert f"--qwen-dir {args[i]}" in service["ExecStart"]
+    args[i] = str(tmp_path)
+    (tmp_path / ".database").write_text("cjena\n")
+    (tmp_path / "leaf.tsv").write_text(
+        "product_id\tleaf\treview_status\n7\t\tunknown\n"
+    )
+    (tmp_path / "pack.tsv").write_text("chain_product_id\n")
+    (tmp_path / "facts_overrides.tsv").write_text(
+        "product_id\tleaf\tsource\n7\tvoce.banane\thuman\n"
+    )
+    load = AsyncMock(return_value=1)
+    monkeypatch.setattr(merge, "load_staging", load)
+    assert merge.main(args) == 0
+    (call,) = load.await_args_list
+    assert call.args[1][0]["source"] == "review"
+    assert not call.kwargs["apply_migration"]
 
 
 def test_merge_bound_verified_overlay(tmp_path, monkeypatch):
@@ -514,7 +589,7 @@ def test_round_the_clock_timer():
 
 
 def test_staging_cli_with_simulated_database_and_model(tmp_path, model, monkeypatch):
-    """Drive the asyncpg adapter through a fold, then a same-date correction."""
+    """Seed, publish via the timer, reseed, then test recovery and a fold."""
     import asyncpg
 
     monkeypatch.delenv("CJENA_DSN", raising=False)
@@ -524,11 +599,16 @@ def test_staging_cli_with_simulated_database_and_model(tmp_path, model, monkeypa
     monkeypatch.setattr(asyncpg, "connect", connect)
     rank = AsyncMock(return_value={2: 3})
     monkeypatch.setattr(enrich_batch, "_facts_offer_counts", rank)
-    reports = [{}]
+    reports = []
+    locked = False
 
     async def fetchval(sql, *args):
         if "pg_try_advisory_lock" in sql:
             return True
+        if "INSERT INTO cjena.facts_batch" in sql:
+            assert locked and "RETURNING id" in sql and "(id," not in sql
+            reports.append(json.loads(args[2]))
+            return len(reports)
         assert "report->>'overlay_sha'" in sql
         return reports[-1].get("overlay_sha")
 
@@ -554,6 +634,9 @@ def test_staging_cli_with_simulated_database_and_model(tmp_path, model, monkeypa
             assert "Europe/Zagreb" in sql
             assert all(isinstance(d, date) for d in args[2])
             return rows
+        if "cp.product_id = ANY" in sql:
+            assert "lidl" in args[1]
+            return rows
         if "SELECT cp.id AS chain_product_id" in sql:
             return rows
         assert "_active" in sql
@@ -565,11 +648,18 @@ def test_staging_cli_with_simulated_database_and_model(tmp_path, model, monkeypa
         return {"batch_id": len(reports)}
 
     async def execute(sql, *args):
-        if sql == "BEGIN":
+        nonlocal locked
+        if sql == "BEGIN" and reports:
             assert model == [[2, 1]]
             assert (tmp_path / "kind_qwen_20261215.tsv").exists()
-        if "INSERT INTO cjena.facts_batch" in sql:
-            reports.append(json.loads(args[1]))
+        if "pg_advisory_xact_lock(hashtext('cjena.facts_head'))" in sql:
+            assert conn.execute.await_args_list[-2].args == ("BEGIN",)
+            locked = True
+        if sql.startswith(("UPDATE cjena.facts_head", "INSERT INTO cjena.facts_head")):
+            assert locked and args == (len(reports),)
+        if sql == "COMMIT":
+            assert locked
+            locked = False
 
     facts = []
 
@@ -581,6 +671,10 @@ def test_staging_cli_with_simulated_database_and_model(tmp_path, model, monkeypa
     conn.fetchrow.side_effect = fetchrow
     conn.execute.side_effect = execute
     conn.executemany.side_effect = executemany
+    seed = (merge.STAGING_DSN, [], "taxonomy", "rules")
+    assert asyncio.run(merge.load_staging(*seed)) == 1
+    assert not locked
+    connect.reset_mock()
     args = ["--qwen-dir", str(tmp_path)]
     assert refresh.main(["--qwen", *args]) == 0
     connect.assert_awaited_once_with(merge.STAGING_DSN)
@@ -589,8 +683,11 @@ def test_staging_cli_with_simulated_database_and_model(tmp_path, model, monkeypa
     assert reports[-1]["coverage_pct"] == 66.6667
     assert reports[-1]["qwen_applied_after_20261213"] == 2
     assert conn.execute.await_args.args == ("COMMIT",)
+    assert len(reports) == 2 and {r[0] for r in facts} == {2}
+    assert asyncio.run(merge.load_staging(*seed)) == 3
+    assert not locked
     # Simulate rollback between the atomic export and advancing the DB head.
-    reports.pop()
+    del reports[1:]
     assert refresh.main(["--qwen", *args]) == 0
     assert len(reports) == 2 and model == [[2, 1]]
     assert refresh.main(["--qwen", *args]) == 0

@@ -89,13 +89,17 @@ class FakeDB:
     def listings(self, chain_ids: set, fold_dates=None) -> list[dict]:
         return [r for r in self._listings if r["chain"] in chain_ids]
 
+    def siblings(self, product_ids, chain_codes):
+        return [r for r in self.listings(chain_codes) if r["product_id"] in product_ids]
+
     def active_facts(self) -> list[dict]:
         return list(self._active_facts)
 
     # -- write surface (all staged; commit/rollback materialise) ------------
-    def insert_batch(self, batch_id: int, report: dict) -> None:
-        self.pending_batch = batch_id
+    def insert_batch(self, report: dict) -> int:
+        self.pending_batch = max(self._batches, default=self._head or 0) + 1
         self.pending_report = report
+        return self.pending_batch
 
     def insert_facts(self, rows: list[dict]) -> None:
         self.pending_facts = list(rows)

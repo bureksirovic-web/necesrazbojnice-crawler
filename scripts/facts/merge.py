@@ -335,6 +335,30 @@ def _int(v: Any) -> int | None:
     return int(f)
 
 
+async def lock_head(conn) -> None:
+    # The advisory lock also serializes bootstrap before the singleton exists.
+    await conn.execute("SELECT pg_advisory_xact_lock(hashtext('cjena.facts_head'))")
+    await conn.execute(
+        "SELECT batch_id FROM cjena.facts_head WHERE singleton FOR UPDATE"
+    )
+
+
+async def insert_batch(conn, taxonomy_sha, rules_sha, report) -> int:
+    # Legacy refreshes inserted explicit IDs ahead of the identity sequence.
+    # Skip those occupied IDs without resetting the sequence on head rollback.
+    payload = json.dumps(report)
+    while True:
+        batch_id = await conn.fetchval(
+            "INSERT INTO cjena.facts_batch (taxonomy_sha, rules_sha, report) "
+            "VALUES ($1, $2, $3::jsonb) ON CONFLICT (id) DO NOTHING RETURNING id",
+            taxonomy_sha,
+            rules_sha,
+            payload,
+        )
+        if batch_id is not None:
+            return batch_id
+
+
 async def load_staging(
     dsn: str,
     rows: list[dict],
@@ -342,20 +366,19 @@ async def load_staging(
     rules_sha: str,
     report: dict | None = None,
     pack_rows: list[dict] | None = None,
+    *,
+    apply_migration: bool = True,
 ) -> int:
-    """Apply the migration to ``dsn``, insert one facts batch, flip the head."""
+    """Apply staging DDL if needed, then publish atomically. #622 owns prod DDL."""
     import asyncpg
 
     conn = await asyncpg.connect(dsn)
     try:
-        await conn.execute(MIGRATION.read_text(encoding="utf-8"))
-        batch_id = await conn.fetchval(
-            "INSERT INTO cjena.facts_batch (taxonomy_sha, rules_sha, report) "
-            "VALUES ($1, $2, $3::jsonb) RETURNING id",
-            taxonomy_sha,
-            rules_sha,
-            json.dumps(report or {}),
-        )
+        if apply_migration:
+            await conn.execute(MIGRATION.read_text(encoding="utf-8"))
+        await conn.execute("BEGIN")
+        await lock_head(conn)
+        batch_id = await insert_batch(conn, taxonomy_sha, rules_sha, report or {})
         await conn.executemany(
             "INSERT INTO cjena.product_facts "
             "(batch_id, product_id, leaf_id, commodity, variant, brand, "
@@ -404,6 +427,7 @@ async def load_staging(
         await conn.execute(
             "UPDATE cjena.facts_head SET batch_id = $1 WHERE singleton", batch_id
         )
+        await conn.execute("COMMIT")
         return batch_id
     finally:
         await conn.close()
@@ -706,7 +730,15 @@ def main(argv: list[str] | None = None) -> int:
         "conflicts": _conflict_products(classified),
     }
     batch_id = asyncio.run(
-        load_staging(args.dsn, rows, taxonomy_sha, rules_sha, report, pack_rows)
+        load_staging(
+            args.dsn,
+            rows,
+            taxonomy_sha,
+            rules_sha,
+            report,
+            pack_rows,
+            apply_migration=not args.prod,
+        )
     )
     qwen_coverage = report["qwen_coverage"]
     cov = f"{qwen_coverage:.2%}" if qwen_coverage is not None else "n/a"

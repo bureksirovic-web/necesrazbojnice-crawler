@@ -169,7 +169,7 @@ def _recompute(
     return merge.merge_facts(classified)
 
 
-async def _publish(db, batch_id, report, listings, fresh, facts, packs, overlay_sha):
+async def _publish(db, report, listings, fresh, facts, packs, overlay_sha):
     """Report actual published products, counting each priced product only once."""
     priced = {int(r["product_id"]) for r in listings if r.get("price_dependent")}
     recent = {
@@ -198,8 +198,8 @@ async def _publish(db, batch_id, report, listings, fresh, facts, packs, overlay_
         "published_priced_products": covered,
         "coverage_pct": round(100 * covered / len(priced), 4) if priced else None,
     }
-    await _m(
-        db, "insert_batch", batch_id, {**report, **metrics, "overlay_sha": overlay_sha}
+    batch_id = await _m(
+        db, "insert_batch", {**report, **metrics, "overlay_sha": overlay_sha}
     )
     await _m(db, "insert_facts", facts)
     await _m(db, "insert_packs", packs)
@@ -209,9 +209,7 @@ async def _publish(db, batch_id, report, listings, fresh, facts, packs, overlay_
     return 0
 
 
-async def _publish_overlay(
-    db, batch_id, report, listings, answers, overrides, overlay_sha
-):
+async def _publish_overlay(db, report, listings, answers, overrides, overlay_sha):
     """Apply new or withdrawn answers without advancing the crawl checkpoint."""
     facts = {r["product_id"]: r for r in await _m(db, "active_facts")}
     previous = set(report.get("override_ids", []))
@@ -240,7 +238,6 @@ async def _publish_overlay(
     facts.update((r["product_id"], r) for r in fresh)
     return await _publish(
         db,
-        batch_id,
         {**report, "override_ids": sorted(overrides)},
         listings,
         fresh,
@@ -327,7 +324,6 @@ async def _arefresh(
             # the tracked chains and stores the new fingerprints; the fold
             # checkpoint is kept (no fold changed). A carry-only batch (no
             # fingerprint change) preserves the prior report state.
-            nb = (head or 0) + 1
             # Luna #619 round 13 finding 3: track ALL processed chains (the
             # excluded ones plus the prior scope), so later correction checks
             # never miss a listing change on an in-scope chain.
@@ -371,7 +367,7 @@ async def _arefresh(
                 if not qwen_dir or overlay_sha == report.get("overlay_sha"):
                     return 0
                 return await _publish_overlay(
-                    db, nb, report, listings_fp, answers, overrides, overlay_sha
+                    db, report, listings_fp, answers, overrides, overlay_sha
                 )
             fresh_fp = _recompute(listings_fp, overlay, overrides)
             # Luna #619 round 15 finding 3: a listing that left the current
@@ -442,7 +438,6 @@ async def _arefresh(
             fp_report["scope_by_chain"] = {c: sorted(v) for c, v in _cbc.items()}
             return await _publish(
                 db,
-                nb,
                 fp_report,
                 listings_fp,
                 fresh_fp,
@@ -496,7 +491,17 @@ async def _arefresh(
             pbd = r.get("price_basis_date")
             if pbd is None or pbd <= fd:
                 listings.append(r)
-        fresh = _recompute(listings, overlay, overrides)
+        # Only the folded offers contribute packs and checkpoints. For overlay
+        # eligibility, include every grocery sibling of the affected products.
+        candidates = {r["product_id"] for r in listings if r["product_id"] in overlay}
+        group = listings
+        if candidates:
+            seen = {r["chain_product_id"] for r in listings}
+            siblings = await _m(db, "siblings", sorted(candidates), sorted(scope))
+            group = listings + [
+                r for r in siblings if r["chain_product_id"] not in seen
+            ]
+        fresh = _recompute(group, overlay, overrides)
         # Complete replacement batch: recomputed rows for the affected
         # products, unchanged active rows carried over for the rest.
         # Luna #619 round 18 finding 2: products removed from the scanned
@@ -592,7 +597,6 @@ async def _arefresh(
         pack_rows = sorted(
             fresh_packs + carried_packs, key=lambda r: int(r["chain_product_id"])
         )
-        batch_id = (head or 0) + 1
         # Luna #619 round 1 finding 1: the checkpoint is tied to the folds
         # ACTUALLY processed (max folded_at), not wall-clock now — a fold
         # committed after the query but before commit would otherwise be
@@ -611,7 +615,6 @@ async def _arefresh(
         )
         return await _publish(
             db,
-            batch_id,
             {
                 "override_ids": sorted(overrides),
                 "refresh_checkpoint": checkpoint_next.isoformat(),
@@ -695,6 +698,8 @@ def main(argv: list[str] | None = None) -> int:
         ap.error("--prod requires a writer DSN")
     database = merge.check_target(ap, args.dsn, args.prod)
     args.qwen_dir, override_path = merge.artifact_paths(ap, database, args.qwen_dir)
+    if args.prod and (override_path is None or not override_path.is_file()):
+        ap.error("--prod requires a bound --qwen-dir with facts_overrides.tsv")
     if args.qwen and args.qwen_dir is None:
         ap.error("--qwen requires a database-bound --qwen-dir")
 
@@ -706,15 +711,7 @@ def main(argv: list[str] | None = None) -> int:
             self._batch: int | None = None
 
         async def lock_head(self):
-            # Luna #619 round 12 finding 1: a transaction-scoped advisory lock
-            # is guaranteed even when the facts_head singleton row is absent,
-            # so concurrent first refreshes cannot race on the same batch ID.
-            await self.conn.execute(
-                "SELECT pg_advisory_xact_lock(hashtext('cjena.facts_head'))"
-            )
-            await self.conn.execute(
-                "SELECT batch_id FROM cjena.facts_head WHERE singleton FOR UPDATE"
-            )
+            await merge.lock_head(self.conn)
 
         async def head_batch(self):
             row = await self.conn.fetchrow(
@@ -765,6 +762,16 @@ def main(argv: list[str] | None = None) -> int:
             return await self.conn.fetch(
                 "SELECT cp.id AS chain_product_id FROM public.chain_products cp "
                 "JOIN public.chains c ON c.id = cp.chain_id WHERE c.code = ANY($1)",
+                chain_codes,
+            )
+
+        async def siblings(self, product_ids, chain_codes):
+            return await self.conn.fetch(
+                "SELECT cp.product_id, cp.id AS chain_product_id, cp.name, cp.category, p.ean "
+                "FROM public.chain_products cp JOIN public.products p ON p.id = cp.product_id "
+                "JOIN public.chains c ON c.id = cp.chain_id "
+                "WHERE cp.product_id = ANY($1::int[]) AND c.code = ANY($2::text[])",
+                product_ids,
                 chain_codes,
             )
 
@@ -824,14 +831,9 @@ def main(argv: list[str] | None = None) -> int:
             )
             return [dict(r) for r in rows]
 
-        async def insert_batch(self, batch_id, report):
-            self._batch = batch_id
-            await self.conn.execute(
-                "INSERT INTO cjena.facts_batch (id, taxonomy_sha, rules_sha, report) "
-                "VALUES ($1, '', '', $2::jsonb)",
-                batch_id,
-                json.dumps(report),
-            )
+        async def insert_batch(self, report):
+            self._batch = await merge.insert_batch(self.conn, "", "", report)
+            return self._batch
 
         async def insert_facts(self, rows):
             await self.conn.executemany(

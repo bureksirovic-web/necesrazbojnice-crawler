@@ -11,5 +11,5 @@ Type=oneshot
 WorkingDirectory=%Y
 # Required writer CJENA_DSN or DB_DSN, never passed on the command line.
 EnvironmentFile=/home/tomi/.config/cjena/facts.env
-ExecStart=/usr/bin/uv run --directory ../.. --frozen python -m scripts.facts.refresh --prod
+ExecStart=/usr/bin/uv run --directory ../.. --frozen python -m scripts.facts.refresh --prod --qwen-dir /home/tomi/.local/share/cjena/facts
 User=tomi
