@@ -189,14 +189,15 @@ def test_iter_stores_webshop_store_and_provenance(monkeypatch):
     assert item.published_date == datetime.date(2026, 12, 15)
 
 
-# -- redirect guard (Luna FIX round 2, PR #643) ---------------------------
+# -- redirect guard (Luna FIX rounds 2-3, PR #643) ------------------------
 
 
 def test_redirect_off_allowlisted_host_fails_closed():
     # The base client follows redirects; a 302 from an accepted biobio.hr
     # URL to a foreign host must be refused before the foreign fetch.
-    # The guard is the one __init__ installs on the client's request
-    # event hooks, so the test exercises the production wiring.
+    # Luna FIX round 3: the test installs the PRODUCTION hook — the exact
+    # _install_redirect_guard __init__ calls — on a MockTransport client,
+    # so removing or breaking the hook from __init__ fails this test.
     import httpx
 
     crawler = BiobioCrawler()
@@ -213,19 +214,11 @@ def test_redirect_off_allowlisted_host_fails_closed():
     crawler.client = httpx.Client(
         transport=httpx.MockTransport(handler), follow_redirects=True
     )
-    crawler.client.event_hooks["request"].append(_make_guard(crawler))
+    crawler._install_redirect_guard(crawler.client)
     with pytest.raises(CrawlerBlocked):
         crawler.fetch_text(REAL_URL_80, encodings=["utf-8-sig"])
     # The foreign hop was never fetched.
     assert all("evil.example.com" not in u for u in seen)
-
-
-def _make_guard(crawler):
-    def _guard_hop(request) -> None:
-        if not crawler._is_chain_url(str(request.url)):
-            raise CrawlerBlocked(f"off-host: {request.url}")
-
-    return _guard_hop
 
 
 def test_redirect_same_host_followed():
@@ -249,9 +242,23 @@ def test_redirect_same_host_followed():
     crawler.client = httpx.Client(
         transport=httpx.MockTransport(handler), follow_redirects=True
     )
-    crawler.client.event_hooks["request"].append(_make_guard(crawler))
-    # Same-host redirect is followed; the guard never fires.
+    crawler._install_redirect_guard(crawler.client)
+    # Same-host redirect is followed; the production guard never fires.
     text = crawler.fetch_text(
         "https://www.biobio.hr/redirect-hop/x.csv", encodings=["utf-8-sig"]
     )
     assert "naziv" in text.splitlines()[0]
+
+
+def test_production_init_installs_the_guard():
+    # The __init__ wiring itself: a fresh crawler's client carries the
+    # guard hook, and the installed hook rejects an off-host URL.
+    import httpx
+
+    crawler = BiobioCrawler()
+    assert len(crawler.client.event_hooks["request"]) >= 1
+    hook = crawler.client.event_hooks["request"][0]
+    with pytest.raises(CrawlerBlocked):
+        hook(httpx.Request("GET", "https://evil.example.com/x.csv"))
+    # A same-host URL passes the hook without raising.
+    hook(httpx.Request("GET", REAL_URL_80))

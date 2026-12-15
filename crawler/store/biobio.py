@@ -168,23 +168,32 @@ class BiobioCrawler(BaseCrawler):
     def __init__(self):
         super().__init__()
         self.client.headers["User-Agent"] = self.USER_AGENT
+        self._install_redirect_guard(self.client)
+        self._robots: dict[str, RobotFileParser | None] = {}
 
-        # Luna FIX round 2 (PR #643): the base client follows redirects,
-        # and _is_chain_url validates only the INITIAL URL — an accepted
-        # biobio.hr link could redirect the fetch to another host. Every
-        # hop must stay on the allowlisted host over HTTPS, default port,
-        # no credentials; a redirect elsewhere fails closed. The event
-        # hook fires on EVERY request httpx sends, redirects included, so
-        # the check covers the whole chain (the response-event path only
-        # sees hops httpx already resolved).
+    def _install_redirect_guard(self, client: httpx.Client) -> None:
+        """Luna FIX round 2 (PR #643): the base client follows redirects,
+        and _is_chain_url validates only the INITIAL URL — an accepted
+        biobio.hr link could redirect the fetch to another host. Every
+        hop must stay on the allowlisted host over HTTPS, default port,
+        no credentials; a redirect elsewhere fails closed. The event
+        hook fires on EVERY request httpx sends, redirects included, so
+        the check covers the whole chain (the response-event path only
+        sees hops httpx already resolved).
+
+        Luna FIX round 3: the installer is a method so the tests exercise
+        the PRODUCTION wiring — they swap in a MockTransport client and
+        call this exact installer, so removing or breaking the hook from
+        __init__ fails the tests.
+        """
+
         def _guard_hop(request: httpx.Request) -> None:
             if not self._is_chain_url(str(request.url)):
                 raise CrawlerBlocked(
                     f"{self.CHAIN}: request off the allowlisted host: {request.url}"
                 )
 
-        self.client.event_hooks["request"].append(_guard_hop)
-        self._robots: dict[str, RobotFileParser | None] = {}
+        client.event_hooks["request"].append(_guard_hop)
 
     # -- robots.txt (RFC 9309, Aromatica pattern) ----------------------------
 
