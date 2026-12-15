@@ -185,7 +185,9 @@ class BiobioCrawler(BaseCrawler):
         def send() -> httpx.Response | None:
             resp = self.client.get(robots_url)
             if resp.status_code == 404:
-                logger.info(f"{self.CHAIN}: robots.txt not published (404); allowing all")
+                logger.info(
+                    f"{self.CHAIN}: robots.txt not published (404); allowing all"
+                )
                 return None
             resp.raise_for_status()
             return resp
@@ -196,7 +198,9 @@ class BiobioCrawler(BaseCrawler):
         except httpx.HTTPStatusError as err:
             status = err.response.status_code
             if status < 500 and status not in (403, 429):
-                logger.info(f"{self.CHAIN}: robots.txt returned HTTP {status}; allowing all")
+                logger.info(
+                    f"{self.CHAIN}: robots.txt returned HTTP {status}; allowing all"
+                )
                 parser = None
             else:
                 logger.warning(

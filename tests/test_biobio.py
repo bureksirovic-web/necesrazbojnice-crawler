@@ -35,7 +35,9 @@ from crawler.store.base import CrawlerBlocked
 from service.chain_categories import CHAIN_CATEGORIES
 from service.chain_names import CHAIN_DISPLAY_NAMES
 
-SAMPLE = Path(__file__).resolve().parents[1] / "tests" / "fixtures" / "biobio" / "sample.csv"
+SAMPLE = (
+    Path(__file__).resolve().parents[1] / "tests" / "fixtures" / "biobio" / "sample.csv"
+)
 
 # The real published file names, from the live index probe of 2026-12-15
 # (one per day, newest first). The hash segment is synthetic scaffolding;
@@ -81,11 +83,15 @@ def test_registered_everywhere():
 
 
 def test_index_picks_newest_file_on_or_before_date(monkeypatch):
-    crawler = make_crawler(monkeypatch, index_html(REAL_URL_80, REAL_URL_77, REAL_URL_74))
+    crawler = make_crawler(
+        monkeypatch, index_html(REAL_URL_80, REAL_URL_77, REAL_URL_74)
+    )
     entries = crawler.get_index_page(
         index_html(REAL_URL_80, REAL_URL_77, REAL_URL_74), datetime.date(2026, 12, 15)
     )
-    assert entries == [(REAL_URL_80, "proizvodi-web-webshop-web-80-20261215T010954.csv")]
+    assert entries == [
+        (REAL_URL_80, "proizvodi-web-webshop-web-80-20261215T010954.csv")
+    ]
 
 
 def test_index_skips_future_files(monkeypatch):
@@ -94,7 +100,9 @@ def test_index_skips_future_files(monkeypatch):
     entries = BiobioCrawler().get_index_page(
         index_html(REAL_URL_80, REAL_URL_77, REAL_URL_74), datetime.date(2026, 12, 14)
     )
-    assert entries == [(REAL_URL_77, "proizvodi-web-webshop-web-77-20261214T010953.csv")]
+    assert entries == [
+        (REAL_URL_77, "proizvodi-web-webshop-web-77-20261214T010953.csv")
+    ]
 
 
 def test_index_rejects_foreign_host_and_traversal(monkeypatch):
@@ -104,7 +112,9 @@ def test_index_rejects_foreign_host_and_traversal(monkeypatch):
         REAL_URL_74,
     )
     entries = BiobioCrawler().get_index_page(html, datetime.date(2026, 12, 15))
-    assert entries == [(REAL_URL_74, "proizvodi-web-webshop-web-74-20261213T010953.csv")]
+    assert entries == [
+        (REAL_URL_74, "proizvodi-web-webshop-web-74-20261213T010953.csv")
+    ]
 
 
 def test_index_without_files_marks_chain_incomplete(monkeypatch):
