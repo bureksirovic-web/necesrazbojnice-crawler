@@ -2022,7 +2022,7 @@ def _cheapest_price_rows(
     internal code ordering of the price rows, and search could advertise one
     price while the basket charged another.
 
-    Only positive effective prices qualify. Among priced rows, the
+    Rows with a NULL effective price are missing. Among priced rows, the
     lowest effective price wins, with ties broken by lowest chain_product_id.
     """
 
@@ -2032,7 +2032,7 @@ def _cheapest_price_rows(
     index: dict[tuple[int, str], dict[str, Any]] = {}
     for row in price_rows:
         ean = ean_by_cp.get(row["chain_product_id"])
-        if not ean or (row["eff_price"] or 0) <= 0:
+        if not ean or row["eff_price"] is None:
             continue
         key = (row["store_id"], ean)
         current = index.get(key)
@@ -3388,6 +3388,16 @@ def _nearby_merge_rank(
     )
 
 
+def _eligible_offer(
+    row: Mapping[str, Any], min_dates: dict[int, dt.date] | None
+) -> bool:
+    """Only alias comparisons require positive prices and a reviewed date floor."""
+    earliest = min_dates.get(row["chain_product_id"]) if min_dates else None
+    if earliest is None:
+        return row["eff_price"] is not None
+    return (row["eff_price"] or 0) > 0 and row["price_date"] >= earliest
+
+
 async def _scan_missing_price_batches(
     candidates: list[dict[str, Any]],
     pending: list[Any],
@@ -3395,6 +3405,7 @@ async def _scan_missing_price_batches(
     date: dt.date,
     include_unavailable: bool,
     stores: dict[int, dict[str, Any]],
+    min_dates: dict[int, dt.date] | None = None,
 ) -> list[dict[str, Any]]:
     """The nearest-first batching price scan (cjena-crawler#272).
 
@@ -3435,7 +3446,7 @@ async def _scan_missing_price_batches(
             CROSS JOIN LATERAL ({latest_row}) p
             WHERE listing.id = ANY($1::int[]) AND store.id = ANY($3::int[])
               AND ($4::bool OR p.available IS DISTINCT FROM FALSE)
-              AND {eff} > 0
+              AND {eff} IS NOT NULL
             """,
             pending,
             date,
@@ -3443,6 +3454,8 @@ async def _scan_missing_price_batches(
             include_unavailable,
         )
         for row in rows:
+            if not _eligible_offer(row, min_dates):
+                continue
             key = key_by_listing[row["chain_product_id"]]
             current = nearest.get(key)
             if current is None or rank(row) < rank(current):
@@ -3458,11 +3471,12 @@ async def _nearby_prices_for_missing(
     latest: list[dict[str, Any]],
     date: dt.date,
     include_unavailable: bool,
+    min_dates: dict[int, dt.date] | None = None,
 ) -> list[dict[str, Any]]:
     priced = {
         key_by_listing.get(row["chain_product_id"])
         for row in latest
-        if (row["eff_price"] or 0) > 0
+        if _eligible_offer(row, min_dates)
     }
     missing = [cid for cid, key in key_by_listing.items() if key not in priced]
     if not missing:
@@ -3479,7 +3493,13 @@ async def _nearby_prices_for_missing(
         key=lambda row: (row["distance_m"], row["store_id"]),
     )[:NEARBY_STORE_CEILING]
     nearest = await _scan_missing_price_batches(
-        candidates, list(missing), key_by_listing, date, include_unavailable, stores
+        candidates,
+        list(missing),
+        key_by_listing,
+        date,
+        include_unavailable,
+        stores,
+        min_dates,
     )
     # cjena-crawler#313 part 2 (Luna FIX, PR #371): ALSO consider stores in
     # polygon-adjacent municipalities. Additive and fail-open. The widened
@@ -3529,6 +3549,7 @@ async def _nearby_prices_for_missing(
             date,
             include_unavailable,
             stores,
+            min_dates,
         )
         if widened_hits:
             # Merge under the endpoint's price-selection rule
@@ -3614,7 +3635,7 @@ async def _alias_listings(
             """
             SELECT cp.id, cp.chain_id, requested.id AS product_id, cp.code,
                    cp.name, cp.brand, cp.category, cp.unit, cp.quantity,
-                   a.canonical_ean AS alias_of, a.chain_ean
+                   a.canonical_ean AS alias_of, a.chain_ean, a.snapshot_day
             FROM cjena.ean_alias a
             JOIN public.products requested ON requested.ean = a.canonical_ean
             JOIN public.products retailer ON retailer.ean = a.chain_ean
@@ -3630,6 +3651,7 @@ async def _alias_listings(
              AND jsonb_build_array(original.name, original.brand, original.quantity, original.unit) = a.canonical_pack
             WHERE a.canonical_ean = ANY($1::text[])
               AND ($2::text[] IS NULL OR a.chain = ANY($2::text[]))
+              AND a.snapshot_day IS NOT NULL
               AND a.confidence >= $3
             """,
             eans,
@@ -3732,8 +3754,13 @@ async def _build_products_response(
         if listing_filter is None
         or listing_filter.accepts(row["name"], row.get("category"))
     ]
-    if resolve_aliases:
-        cp_rows.extend(await _alias_listings([p["ean"] for p in products], chain_codes))
+    aliases = (
+        await _alias_listings([p["ean"] for p in products], chain_codes)
+        if resolve_aliases
+        else []
+    )
+    cp_rows.extend(aliases)
+    alias_days = {cp["id"]: cp["snapshot_day"] for cp in aliases}
     # RC7-T3a (#297) / RC7-T3b (#298): ONE batched identity query for the
     # canonical display name — shared with the /products/list/ endpoint.
     canonical_names = await _canonical_names_for_products(products)
@@ -3750,33 +3777,35 @@ async def _build_products_response(
         include_unavailable,
         validate_store_chain=True,
     )
+    if alias_days:
+        latest = [
+            r
+            for r in latest
+            if r["chain_product_id"] not in alias_days or _eligible_offer(r, alias_days)
+        ]
     locations = scope.stores if scope is not None else None
     if scope is not None and search_store_id is None:
         ean_by_id = {p["id"]: global_ean_key(p["ean"]) or p["id"] for p in products}
+        # Keep each chain's exact and fallback scans independent through
+        # batching and widening. _aggregate_chains chooses the exact offer.
+        keys: dict[int, Any] = {cp["id"]: ean_by_id[cp["product_id"]] for cp in cp_rows}
+        min_dates = {}
+        if aliases:
+            competing = {(cp["product_id"], cp["chain_id"]) for cp in aliases}
+            for cp in cp_rows:
+                group = (cp["product_id"], cp["chain_id"])
+                if group in competing:
+                    cid = cp["id"]
+                    keys[cid] = (*group, cid in alias_days)
+                    min_dates[cid] = alias_days.get(cid, dt.date.min)
         nearby_prices = await _nearby_prices_for_missing(
-            scope,
-            {row["id"]: ean_by_id[row["product_id"]] for row in cp_rows},
-            latest,
-            date,
-            include_unavailable,
+            scope, keys, latest, date, include_unavailable, min_dates
         )
         if nearby_prices:
-            # Drop unpriced local rows for products now carrying a nearby offer.
-            nearby_listing_ids = {row["chain_product_id"] for row in nearby_prices}
-            nearby_items = {
-                ean_by_id[cp["product_id"]]
-                for cp in cp_rows
-                if cp["id"] in nearby_listing_ids
-            }
-            unpriced_listings = {
-                cp["id"]
-                for cp in cp_rows
-                if ean_by_id[cp["product_id"]] in nearby_items
-            }
+            # Drop only the unpriced local rows for the resolved keys.
+            nearby_items = {keys[r["chain_product_id"]] for r in nearby_prices}
             latest = [
-                row
-                for row in latest
-                if row["chain_product_id"] not in unpriced_listings
+                r for r in latest if keys[r["chain_product_id"]] not in nearby_items
             ]
             latest.extend(nearby_prices)
             locations = (scope.nearby or {}) | scope.stores
@@ -3797,6 +3826,9 @@ async def _build_products_response(
             include_unavailable,
         )
         for r in hist_rows:
+            floor = alias_days.get(r["chain_product_id"])
+            if floor is not None and r["price_date"] < floor:
+                continue
             # #38 (F07): keep the store attribution — the verdict must be
             # built on the claimed branch's OWN history. Synthetic rows
             # without store_id (tests) attribute as None and are kept.
@@ -6131,6 +6163,19 @@ async def basket(
     cp_by_id = {r["id"]: r for r in cp_rows}
     aliases = await _alias_listings(sorted(found_eans), chain_filter)
     alias_by_cp = {r["id"]: r["alias_of"] for r in aliases}
+    alias_days = {r["id"]: r["snapshot_day"] for r in aliases}
+    # A directly requested retailer barcode keeps its own price history.
+    # Restrict positive-only ranking to exact listings competing with an alias.
+    competing = {(r["chain_id"], r["alias_of"]) for r in aliases}
+    min_dates = {cid: day for cid, day in alias_days.items() if cid not in ean_by_cp}
+    if aliases:
+        min_dates.update(
+            {
+                cid: dt.date.min
+                for cid, ean in ean_by_cp.items()
+                if (cp_by_id[cid]["chain_id"], ean) in competing
+            }
+        )
     cp_by_id.update({r["id"]: r for r in aliases})
     # A basket can request both barcodes. Keep the exact key for that
     # listing and build the fallback index separately below.
@@ -6151,7 +6196,7 @@ async def basket(
         )
 
     nearby_prices = await _nearby_prices_for_missing(
-        scope, scoped_eans, price_rows, today, include_unavailable
+        scope, scoped_eans, price_rows, today, include_unavailable, min_dates
     )
     # cjena-crawler#285 (RC3-T3a) + Luna FIX #7 (PR #383): the parity pool
     # is the SAME row set a town-scoped /v2/search aggregates for this town
@@ -6203,11 +6248,15 @@ async def basket(
     # codes map to one global product, the same key can appear more than
     # once; the CHEAPEST row wins deterministically (see _cheapest_price_rows)
     # instead of the old last-row-wins overwrite.
+    if min_dates:
+        price_rows = [r for r in price_rows if _eligible_offer(r, min_dates)]
     price_index: dict[tuple[int, str], dict[str, Any]] = _cheapest_price_rows(
         price_rows, ean_by_cp
     )
     if aliases:
-        fallback = _cheapest_price_rows(price_rows, alias_by_cp)
+        fallback = _cheapest_price_rows(
+            [r for r in price_rows if _eligible_offer(r, alias_days)], alias_by_cp
+        )
         for key, row in fallback.items():
             price_index.setdefault(key, row)
     # cr#597: ONE request-scoped reviewed-pack read keyed by the listings
@@ -6244,7 +6293,9 @@ async def basket(
             # requesting both barcodes. Alias parity stays on the reviewed ID.
             chain_code = code_by_chain_id.get(cp["chain_id"], "unknown")
             keys: list[str | int] = [cp.get("chain_ean", ean)]
-            if grow["chain_product_id"] in alias_by_cp:
+            if grow["chain_product_id"] in alias_by_cp and _eligible_offer(
+                grow, alias_days
+            ):
                 keys.append(grow["chain_product_id"])
             for identity in keys:
                 key = (chain_code, identity)

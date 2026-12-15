@@ -24,6 +24,21 @@ BEGIN
         ADD COLUMN IF NOT EXISTS canonical_pack jsonb,
         ADD COLUMN IF NOT EXISTS snapshot_day date,
         ADD COLUMN IF NOT EXISTS batch_hash text;
+
+    -- Retain the last reviewed day even when a replacement removes all rows.
+    CREATE TABLE IF NOT EXISTS cjena.ean_alias_snapshot (
+        chain text NOT NULL,
+        method text NOT NULL,
+        snapshot_day date NOT NULL,
+        batch_hash text NOT NULL,
+        PRIMARY KEY (chain, method)
+    );
+    INSERT INTO cjena.ean_alias_snapshot (chain, method, snapshot_day, batch_hash)
+    SELECT DISTINCT ON (chain, method) chain, method, snapshot_day, batch_hash
+    FROM cjena.ean_alias
+    WHERE snapshot_day IS NOT NULL AND batch_hash IS NOT NULL
+    ORDER BY chain, method, snapshot_day DESC
+    ON CONFLICT (chain, method) DO NOTHING;
     GRANT SELECT ON cjena.ean_alias TO cjena_ro;
 END;
 $$;

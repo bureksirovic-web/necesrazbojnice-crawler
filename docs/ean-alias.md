@@ -37,8 +37,10 @@ new. Keep `votes.json` unchanged. Give the human reviewer only `review.json`
 to compare the two source listings for every eligible pair. Set each
 `approved` value to JSON `true` for the same retail pack or `false` for a
 mismatch or uncertainty. Scores below 0.98 are excluded. Every eligible
-pair must pass, including confirmation of packaging. Any rejection,
-missing review, mismatched digest or empty batch stops publication.
+pair must pass, including confirmation of packaging. If no pair qualifies,
+the review contains a single `revoke_all` entry naming the chain. Approving
+it removes this method's aliases for that chain. Any rejection, missing
+review or mismatched digest stops publication.
 The digest binds the reviewed packet to the inputs and scores. Keep the
 batch directory under trusted operator control.
 
@@ -51,9 +53,11 @@ Publication uses the local PostgreSQL socket and defaults to
 The staging writer needs table creation rights in the existing `cjena`
 schema. The migration grants SELECT to `cjena_ro`. Under the publication
 lock, a newer day replaces this method's rows for the selected chain.
+The snapshot date and digest survive removal in `cjena.ean_alias_snapshot`.
 Identical replays do nothing. Older days and different same-day batches
 are rejected. Both chain listing codes and the reviewed name, brand,
-quantity and unit must still match at lookup time.
+quantity and unit must still match at lookup time. Alias prices and
+discount history start on the reviewed snapshot day.
 
 Enable `V2_EAN_ALIASES=true` on the staging API and restart its workers.
 Rollback by setting it to `false` and restarting. The default is off.

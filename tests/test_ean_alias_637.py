@@ -4,11 +4,15 @@ import asyncio
 import csv
 import json
 import sqlite3
+import subprocess
 import sys
 from contextlib import asynccontextmanager
 from dataclasses import astuple, replace
 from datetime import date
 from decimal import Decimal
+from pathlib import Path
+from shutil import copytree
+from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import asyncpg
@@ -280,6 +284,162 @@ def test_offline_cli_and_staging_publish(monkeypatch, tmp_path, complete_day):
     conn.executemany.assert_awaited_once()
 
 
+def test_reviewed_revocation(monkeypatch, complete_day, tmp_path):
+    connect = AsyncMock()
+    monkeypatch.setattr(asyncpg, "connect", connect)
+    archive(complete_day, replace(CARTON, brand="Unrelated"))
+    batch = tmp_path / "empty"
+    monkeypatch.setattr(
+        sys, "argv", ["ean_alias", str(complete_day), "--propose", str(batch)]
+    )
+    job.main()
+    packet = json.loads((batch / "review.json").read_text())
+    assert packet["review"] == [{"revoke_all": "kaufland", "approved": None}]
+    for approval in [None, False, 1, "true"]:
+        packet["review"][0]["approved"] = approval
+        with pytest.raises(ValueError, match="human review"):
+            asyncio.run(job.publish(STAGE, "kaufland", complete_day, {}, packet))
+    packet["review"][0]["approved"] = True
+    with pytest.raises(ValueError, match="human review"):
+        asyncio.run(job.publish(STAGE, "plodine", complete_day, {}, packet))
+    connect.assert_not_awaited()
+
+
+@pytest.fixture
+def staging_pg(tmp_path, monkeypatch):
+    """Run real publisher transactions via stdin in a private socketless cluster."""
+    pg = Path(subprocess.check_output(["pg_config", "--bindir"], text=True).strip())
+    data = tmp_path / "pg"
+    subprocess.run(
+        [pg / "initdb", "-D", data, "--no-sync", "--no-locale", "-E", "UTF8"],
+        check=True,
+    )
+    backend = [
+        pg / "postgres",
+        "--single",
+        "-D",
+        data,
+        "-j",
+        "-F",
+        "-c",
+        "exit_on_error=on",
+    ]
+
+    def sql(statement, database=STAGE):
+        return subprocess.run(
+            [*backend, database],
+            input=statement + "\n\n",
+            text=True,
+            stdout=subprocess.PIPE,
+            check=True,
+        ).stdout
+
+    sql(f"CREATE DATABASE {STAGE};", "postgres")
+    sql("CREATE ROLE cjena_ro; CREATE SCHEMA cjena;")
+
+    # Adapt only the transport. PREPARE checks the original $n parameters,
+    # and PostgreSQL supplies both the current database and snapshot guard.
+    @asynccontextmanager
+    async def transaction():
+        with subprocess.Popen(
+            [*backend, STAGE],
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            text=True,
+        ) as process:
+            stdin, stdout = process.stdin, process.stdout
+            assert stdin is not None and stdout is not None
+
+            async def execute(query, *params):
+                if params:
+                    values = ", ".join(
+                        "'" + str(v).replace("'", "''") + "'" for v in params
+                    )
+                    query = f"PREPARE q AS {query}; EXECUTE q({values}); DEALLOCATE q"
+                # -j terminates input on a semicolon followed by a blank line.
+                stdin.write(query.rstrip(";\n").replace("\n\n", "\n") + ";\n\n")
+
+            async def executemany(query, rows):
+                for row in rows:
+                    await execute(query, *row)
+
+            async def fetchrow(query, *params):
+                await execute(
+                    f"SELECT coalesce((SELECT row_to_json(r) FROM ({query}) r), 'null'::json) AS result",
+                    *params,
+                )
+                stdin.flush()
+                for line in stdout:
+                    if "FATAL:" in line:
+                        pytest.fail(line)
+                    if 'result = "' in line:
+                        row, _ = json.JSONDecoder().raw_decode(
+                            line.split('result = "', 1)[1]
+                        )
+                        if row and "snapshot_day" in row:
+                            row["snapshot_day"] = date.fromisoformat(
+                                row["snapshot_day"]
+                            )
+                        return row
+                pytest.fail("PostgreSQL closed before returning the result")
+
+            async def fetchval(query):
+                return (await fetchrow(query))["current_database"]
+
+            conn.execute, conn.executemany = execute, executemany
+            conn.fetchrow, conn.fetchval = fetchrow, fetchval
+            await execute("BEGIN")
+            yield
+            output, _ = process.communicate("COMMIT;\n\n", timeout=10)
+            if process.returncode:
+                raise RuntimeError(output)
+
+    conn = SimpleNamespace(transaction=transaction, close=AsyncMock())
+    monkeypatch.setattr(asyncpg, "connect", AsyncMock(return_value=conn))
+    return sql
+
+
+@pytest.mark.parametrize(
+    "empty_score", [None, 0.97], ids=["no-pairs", "below-threshold"]
+)
+def test_postgres_replacement_and_rollback(staging_pg, complete_day, empty_score):
+    def publish(day, score):
+        folder = copytree(complete_day, complete_day.with_name(day), dirs_exist_ok=True)
+        if score is None:
+            archive(folder, replace(CARTON, brand="Unrelated"))
+        pairs, version = job.reviewed_inputs(folder, "kaufland")
+        votes = {pair.key: score for pair in pairs}
+        packet = job.packet(pairs, votes, version, chain="kaufland")
+        packet["review"][0]["approved"] = True
+        asyncio.run(job.publish(STAGE, "kaufland", folder, votes, packet))
+        return packet["batch"]
+
+    first = publish("2026-12-11", 0.98)
+    assert first in staging_pg("SELECT batch_hash FROM cjena.ean_alias;")
+    # Simulate upgrading staging with an existing reviewed row.
+    staging_pg("DROP TABLE cjena.ean_alias_snapshot;")
+    with pytest.raises(ValueError, match="stale"):
+        publish("2026-12-11", 0.99)
+    second = publish("2026-12-12", 0.99)
+    assert second in staging_pg("SELECT batch_hash FROM cjena.ean_alias;")
+    staging_pg(
+        "ALTER TABLE cjena.ean_alias ADD CONSTRAINT force_failure CHECK (confidence < 1);"
+    )
+    with pytest.raises(RuntimeError, match='violates check constraint "force_failure"'):
+        publish("2026-12-13", 1.0)
+    for table in ["ean_alias", "ean_alias_snapshot"]:
+        assert second in staging_pg(f"SELECT batch_hash FROM cjena.{table};")
+    revoked = publish("2026-12-14", empty_score)
+    assert 'count = "0"' in staging_pg("SELECT count(*) FROM cjena.ean_alias;")
+    assert revoked in staging_pg("SELECT batch_hash FROM cjena.ean_alias_snapshot;")
+    assert publish("2026-12-14", empty_score) == revoked
+    for day in ("2026-12-13", "2026-12-14"):
+        with pytest.raises(ValueError, match="stale"):
+            publish(day, 0.98)
+    assert 'count = "0"' in staging_pg("SELECT count(*) FROM cjena.ean_alias;")
+
+
 class Offers(BasketDB):
     """Run the actual alias join in memory with SQLite equivalents for PG arrays."""
 
@@ -302,6 +462,7 @@ class Offers(BasketDB):
             store_code="1330", chain_code="kaufland", town_name="Đakovo"
         )
         self.price(42, "1.29")
+        self.history = []
         self.alias_reads = 0
         self.missing_table = False
         self.db = sqlite3.connect(":memory:")
@@ -314,13 +475,13 @@ class Offers(BasketDB):
             INSERT INTO public.chains VALUES(28,'kaufland'),(29,'spar'),(30,'plodine');
             CREATE TABLE public.products(id,ean);
             CREATE TABLE public.chain_products(id,chain_id,product_id,code,name,brand,category,quantity,unit);
-            CREATE TABLE cjena.ean_alias(chain,chain_ean,canonical_ean,confidence,retailer_code,retailer_pack,canonical_chain,canonical_code,canonical_pack);
+            CREATE TABLE cjena.ean_alias(chain,chain_ean,canonical_ean,confidence,retailer_code,retailer_pack,canonical_chain,canonical_code,canonical_pack,snapshot_day);
         """)
         self.db.executemany(
             "INSERT INTO public.products VALUES (?,?)", [(1, SCAN.ean), (2, CARTON.ean)]
         )
         self.db.execute(
-            "INSERT INTO cjena.ean_alias VALUES ('kaufland',?,?,0.98,?,?,?,?,?)",
+            "INSERT INTO cjena.ean_alias VALUES ('kaufland',?,?,0.98,?,?,?,?,?,'2026-12-08')",
             (
                 CARTON.ean,
                 SCAN.ean,
@@ -344,6 +505,13 @@ class Offers(BasketDB):
         price = Decimal(amount)
         self.latest_rows.append(_latest_row(cp, unit_price=price, regular=price))
 
+    def exact_price(self, amount):
+        listing = self.db.execute(
+            "SELECT * FROM public.chain_products WHERE id=42"
+        ).fetchone()
+        self.cp_rows.append(dict(listing, id=44, product_id=1))
+        self.price(44, amount)
+
     async def fetch(self, sql, *args):
         if "FROM cjena.ean_alias" in sql:
             self.alias_reads += 1
@@ -358,25 +526,36 @@ class Offers(BasketDB):
                 .replace("= ANY($2::text[])", "IN (SELECT value FROM json_each(?2))")
                 .replace("$3", "?3")
             )
-            return list(
-                self.db.execute(
-                    sql,
-                    (
-                        json.dumps(eans),
-                        json.dumps(chains) if chains else None,
-                        float(threshold),
-                    ),
-                )
+            rows = self.db.execute(
+                sql,
+                (
+                    json.dumps(eans),
+                    json.dumps(chains) if chains else None,
+                    float(threshold),
+                ),
             )
+            return [
+                {
+                    k: date.fromisoformat(r[k]) if k == "snapshot_day" else r[k]
+                    for k in r.keys()
+                }
+                for r in rows
+            ]
         if "SELECT id FROM public.chains" in sql:
-            return [{"id": 28}]
+            return [r for r in self.chain_rows if r["code"] in args[0]]
         if "FROM public.prices" in sql:
             if "anchor_price_date" not in sql:
-                return []
-            assert args[2] == [903] and args[3] is False
-            if 42 in args[0]:
+                return self.history
+            assert args[3] is False
+            if 42 in args[0] and "current_store_prices" in sql and self.alias_reads:
                 assert "s.chain_id = listing.chain_id" in sql
-            return [r for r in self.latest_rows if r["chain_product_id"] in args[0]]
+            return [
+                r
+                for r in self.latest_rows
+                if r["chain_product_id"] in args[0]
+                and r["store_id"] in args[2]
+                and r["price_date"] <= args[1]
+            ]
         if "FROM public.products WHERE ean = ANY" in sql and CARTON.ean in args[0]:
             return [self.product, dict(self.product, id=2, ean=CARTON.ean)]
         if "FROM public.chain_products" in sql and 2 in args[0]:
@@ -441,14 +620,7 @@ def test_carton_basket_and_resolve(offers):
 
 def test_exact_wins_even_when_dearer(offers):
     db, get = offers
-    db.cp_rows.append(
-        dict(
-            db.db.execute("SELECT * FROM public.chain_products WHERE id=42").fetchone(),
-            id=44,
-            product_id=1,
-        )
-    )
-    db.price(44, "1.49")
+    db.exact_price("1.49")
     basket = asyncio.run(get(eans=SCAN.ean))
     item = basket["stores"][0]["items"][0]
     offer = asyncio.run(get("products/" + SCAN.ean))["chains"][0]
@@ -456,6 +628,94 @@ def test_exact_wins_even_when_dearer(offers):
     for row in [item, offer]:
         assert row["unit_price_min"] == 1.49
         assert "alias_of" not in row and "chain_ean" not in row
+
+
+@pytest.fixture
+def nearby_offers(offers, monkeypatch):
+    db, _ = offers
+    v2 = _load_v2()
+    monkeypatch.setattr(v2, "NEARBY_STORE_BATCH_SIZE", 1)
+    nearby = [
+        dict(db.store_rows[0], store_id=i, distance_m=i, nearby=True)
+        for i in [904, 905]
+    ]
+    monkeypatch.setattr(v2, "_nearby_offer_stores", AsyncMock(return_value=nearby))
+    return *offers, nearby
+
+
+@pytest.mark.parametrize("exact_store", [904, 905])
+def test_nearby_detail_exact_wins(nearby_offers, exact_store):
+    db, get, _ = nearby_offers
+    db.latest_rows[0]["store_id"] = 904
+    db.exact_price("1.49")
+    db.latest_rows[-1]["store_id"] = exact_store
+    offer = asyncio.run(get("products/" + SCAN.ean))["chains"][0]
+    assert offer["min_price"] == offer["avg_price"] == 1.49
+    assert "alias_of" not in offer
+
+
+def test_nearby_detail_keeps_other_chains_alias(nearby_offers):
+    db, get, stores = nearby_offers
+    db.chain_rows.append(dict(id=29, code="spar"))
+    db.latest_rows[0]["store_id"] = 904
+    db.exact_price("1.49")
+    db.cp_rows[-1]["chain_id"] = 29
+    db.latest_rows[-1]["store_id"] = 905
+    stores[1]["chain_code"] = "spar"
+    detail = asyncio.run(get("products/" + SCAN.ean, chains="kaufland,spar"))
+    offers = {o["chain"]: o for o in detail["chains"]}
+    assert offers["kaufland"]["alias_of"] == SCAN.ean
+    assert offers["spar"]["min_price"] == 1.49
+
+
+def test_pre_snapshot_price_is_not_an_alias(offers, monkeypatch):
+    db, get = offers
+    db.latest_rows[0]["price_date"] = date(2026, 12, 7)
+    both = asyncio.run(get(eans=f"{SCAN.ean},{CARTON.ean}"))
+    alias, exact = both["stores"][0]["items"]
+    assert alias["price"] is None and exact["price"] == 1.29
+    monkeypatch.setattr(
+        _load_v2(), "_product_price_fallback", AsyncMock(return_value={})
+    )
+    detail = asyncio.run(get("products/" + SCAN.ean, date="2026-12-07"))
+    assert not detail["chains"]
+
+
+def test_nearby_skips_pre_snapshot_prices(nearby_offers):
+    db, get, _ = nearby_offers
+    db.latest_rows[0].update(store_id=904, price_date=date(2026, 12, 7))
+    db.price(42, "1.39")
+    db.latest_rows[-1]["store_id"] = 905
+    assert asyncio.run(get("products/" + SCAN.ean))["chains"][0]["min_price"] == 1.39
+    basket = asyncio.run(get(eans=SCAN.ean))
+    assert basket["cheapest"]["total"] == 1.39
+    assert len(basket["stores"]) == 2
+
+
+def test_discount_excludes_pre_snapshot_history(offers):
+    db, get = offers
+    claim = db.latest_rows[0]
+    claim.update(
+        special_price=Decimal("1.29"),
+        regular_price=Decimal("2.29"),
+        price_date=date(2026, 12, 10),
+    )
+    db.history = [
+        dict(claim, price_date=date(2026, 12, day), eff_price=Decimal(price))
+        for day, price in [(7, "0.39"), (8, "1.59")]
+    ]
+    offer = asyncio.run(get("products/" + SCAN.ean))["chains"][0]
+    assert offer["akcija"]["history_min"] == 1.59
+
+
+@pytest.mark.parametrize("amount", ["0", "-1"])
+def test_flag_off_preserves_exact_basket(offers, monkeypatch, amount):
+    db, get = offers
+    monkeypatch.setattr(_load_v2().settings, "v2_ean_aliases", False)
+    db.latest_rows.clear()
+    db.price(42, amount)
+    store = asyncio.run(get(eans=CARTON.ean))["stores"][0]
+    assert store["complete"] and store["total"] == float(amount)
 
 
 def test_both_barcodes_requested(offers):
@@ -466,7 +726,9 @@ def test_both_barcodes_requested(offers):
     assert "alias_of" not in exact and db.alias_reads == 1
 
 
-@pytest.mark.parametrize("condition", ["disabled", "absent", "low", "unpriced"])
+@pytest.mark.parametrize(
+    "condition", ["disabled", "absent", "low", "unpriced", "undated"]
+)
 def test_missing_stays_incomplete(offers, monkeypatch, condition):
     db, get = offers
     if condition == "disabled":
@@ -477,6 +739,8 @@ def test_missing_stays_incomplete(offers, monkeypatch, condition):
         db.db.execute("UPDATE cjena.ean_alias SET confidence=0.979")
     if condition == "unpriced":
         db.latest_rows.clear()
+    if condition == "undated":
+        db.db.execute("UPDATE cjena.ean_alias SET snapshot_day=NULL")
     result = asyncio.run(get(eans=SCAN.ean))
     store = result["stores"][0]
     assert store["missing_eans"] == [SCAN.ean] and store["total"] is None
@@ -531,14 +795,7 @@ def test_conflicting_brand_anywhere(tmp_path, listing):
 @pytest.mark.parametrize("amount", ["0", "-1"])
 def test_positive_before_ranking(offers, amount):
     db, get = offers
-    db.cp_rows.append(
-        dict(
-            db.db.execute("SELECT * FROM public.chain_products WHERE id=42").fetchone(),
-            id=44,
-            product_id=1,
-        )
-    )
-    db.price(44, amount)
+    db.exact_price(amount)
     basket = asyncio.run(get(eans=SCAN.ean))
     assert basket["cheapest"]["total"] == 1.29
     assert basket["stores"][0]["items"][0]["chain_ean"] == CARTON.ean

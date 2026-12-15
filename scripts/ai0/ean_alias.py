@@ -284,7 +284,13 @@ def reviewed_inputs(day: Path, chain: str) -> tuple[list[Pair], dict[str, str]]:
     return pairs, version
 
 
-def packet(pairs: list[Pair], votes: dict[str, float], version: dict[str, str]) -> dict:
+def packet(
+    pairs: list[Pair],
+    votes: dict[str, float],
+    version: dict[str, str],
+    *,
+    chain: str | None = None,
+) -> dict:
     """Blind review of every proposed listing that could be served."""
     if set(votes) != {p.key for p in pairs} or not all(
         map(valid_score, votes.values())
@@ -293,11 +299,22 @@ def packet(pairs: list[Pair], votes: dict[str, float], version: dict[str, str]) 
     positives = sorted(
         (p for p in pairs if votes[p.key] >= MIN_ALIAS_CONFIDENCE), key=lambda p: p.key
     )
-    payload = json.dumps([version, votes], sort_keys=True)
+    review = [{"key": p.key, **asdict(p), "approved": None} for p in positives]
+    if not review:
+        # With no surviving pairs the digest would otherwise be identical
+        # for every chain in the archive. Require an explicit removal vote.
+        if pairs:
+            chain = pairs[0].retailer.chain
+        if not chain:
+            raise ValueError("revocation requires a chain")
+        review = [{"revoke_all": chain, "approved": None}]
+    payload = json.dumps(
+        [version, votes] if positives else [version, votes, review], sort_keys=True
+    )
     return {
         "snapshot": version,
         "batch": hashlib.sha256(payload.encode()).hexdigest(),
-        "review": [{"key": p.key, **asdict(p), "approved": None} for p in positives],
+        "review": review,
     }
 
 
@@ -307,8 +324,8 @@ async def publish(
     if not re.fullmatch(r"cjena_stage_[a-z0-9_]+", database):
         raise ValueError("staging database required")
     pairs, version = reviewed_inputs(day, chain)
-    if not pairs or any(p.retailer.chain != chain for p in pairs):
-        raise ValueError("expected a non-empty single-chain batch")
+    if any(p.retailer.chain != chain for p in pairs):
+        raise ValueError("expected a single-chain batch")
     for pair in pairs:
         key = pair.retailer.identity()
         if (
@@ -319,13 +336,11 @@ async def publish(
             or pair.canonical.identity() != key
         ):
             raise ValueError("unsafe alias pair")
-    expected = packet(pairs, votes, version)
+    expected = packet(pairs, votes, version, chain=chain)
     for row in expected["review"]:
         row["approved"] = True
-    if (
-        not expected["review"]
-        or review != expected
-        or any(row["approved"] is not True for row in review["review"])
+    if review != expected or any(
+        row["approved"] is not True for row in review["review"]
     ):
         raise ValueError("missing, changed or failed human review")
     accepted = [p for p in pairs if votes[p.key] >= MIN_ALIAS_CONFIDENCE]
@@ -338,9 +353,8 @@ async def publish(
             await conn.execute(DDL.read_text())
             await conn.execute("LOCK TABLE cjena.ean_alias IN SHARE ROW EXCLUSIVE MODE")
             current = await conn.fetchrow(
-                """SELECT snapshot_day, batch_hash FROM cjena.ean_alias
-                   WHERE chain = $1 AND method = $2 AND snapshot_day IS NOT NULL
-                   ORDER BY snapshot_day DESC LIMIT 1""",
+                """SELECT snapshot_day, batch_hash FROM cjena.ean_alias_snapshot
+                   WHERE chain = $1 AND method = $2""",
                 chain,
                 METHOD,
             )
@@ -351,6 +365,16 @@ async def publish(
                 ):
                     return
                 raise ValueError("stale or conflicting alias snapshot")
+            await conn.execute(
+                """INSERT INTO cjena.ean_alias_snapshot (chain, method, snapshot_day, batch_hash)
+                   VALUES ($1, $2, $3, $4)
+                   ON CONFLICT (chain, method) DO UPDATE
+                   SET snapshot_day = excluded.snapshot_day, batch_hash = excluded.batch_hash""",
+                chain,
+                METHOD,
+                source_day,
+                expected["batch"],
+            )
             await conn.execute(
                 "DELETE FROM cjena.ean_alias WHERE chain = $1 AND method = $2",
                 chain,
@@ -411,7 +435,7 @@ def main() -> None:
     if args.propose:
         pairs, version = reviewed_inputs(args.day, args.chain)
         votes = asyncio.run(propose(pairs))
-        review = packet(pairs, votes, version)
+        review = packet(pairs, votes, version, chain=args.chain)
         args.propose.mkdir()
         (args.propose / "votes.json").write_text(json.dumps(votes))
         (args.propose / "review.json").write_text(
