@@ -4,10 +4,11 @@ Description=Local Qwen grocery facts and staging refresh
 [Service]
 Type=oneshot
 User=tomi
-WorkingDirectory=/home/tomi/Research/jobs/2026-12-06-cjena-hr/fork
+# Link this unit from the deployed checkout. %Y resolves to its ops/systemd.
+WorkingDirectory=%Y
 Environment=PATH=/home/tomi/bin:/usr/local/bin:/usr/bin
 Environment=TZ=Europe/Zagreb
-ExecStart=/usr/bin/uv run --frozen python -m scripts.facts.refresh --qwen --dsn postgresql:///cjena_stage_grocery?host=/run/postgresql
+ExecStart=/usr/bin/uv run --directory ../.. --frozen python -m scripts.facts.refresh --qwen --dsn postgresql:///cjena_stage_grocery?host=/run/postgresql
 TimeoutStartSec=infinity
 Nice=19
 IOSchedulingClass=idle

@@ -17,8 +17,8 @@ head is locked for the duration; overlapping invocations see the moved
 checkpoint and produce no second batch. Bootstrap without a checkpoint is
 conservative: every folded publication is recomputed.
 
-Every pass consumes the dated overlays. The separate --qwen timer fills
-them before BEGIN, one idle-engine request at a time, at any hour (#625).
+The separate --qwen timer fills database-specific overlays before BEGIN,
+one idle-engine request at a time, at any hour (#625).
 
 Do NOT call ``load_staging()`` (scripts/facts/merge.py) — it applies DDL
 and publishes independently.
@@ -209,27 +209,74 @@ async def _publish(db, batch_id, report, listings, fresh, facts, packs, overlay_
     return 0
 
 
+async def _publish_overlay(
+    db, batch_id, report, listings, answers, overrides, overlay_sha
+):
+    """Apply new or withdrawn answers without advancing the crawl checkpoint."""
+    facts = {r["product_id"]: r for r in await _m(db, "active_facts")}
+    previous = set(report.get("override_ids", []))
+    affected = set()
+    for pid in answers.terminal | overrides.keys() | previous:
+        row = facts.get(pid)
+        if pid in overrides:
+            if not row or row["source"] != "review" or row["leaf_id"] != overrides[pid]:
+                affected.add(pid)
+        elif pid in previous:
+            affected.add(pid)
+        elif row and row["source"] == "qwen":
+            # Only a terminal answer can retract a previous Qwen decision.
+            answer = answers.rows.get(pid)
+            if not answer or (
+                row["leaf_id"] != answer["leaf"]
+                or row["review_status"] != answer["review_status"]
+                or float(row["confidence"]) != answer["confidence"]
+            ):
+                affected.add(pid)
+        elif pid in answers.rows and (not row or row["review_status"] == "unknown"):
+            affected.add(pid)
+    fresh = _recompute(
+        [r for r in listings if r["product_id"] in affected], answers.rows, overrides
+    )
+    facts.update((r["product_id"], r) for r in fresh)
+    return await _publish(
+        db,
+        batch_id,
+        {**report, "override_ids": sorted(overrides)},
+        listings,
+        fresh,
+        sorted(facts.values(), key=lambda r: r["product_id"]),
+        await _m(db, "active_packs"),
+        overlay_sha,
+    )
+
+
 async def _arefresh(
     db: Any,
     *,
     now: datetime | None = None,
     qwen_dir: Path | None = None,
     overlay_only: bool = False,
+    overrides: dict[int, str] | None = None,
 ) -> int:
     """One refresh pass; returns the process exit code (0 ok, 1 failure)."""
     now = now or datetime.now(timezone.utc)
     try:
         await _m(db, "lock_head")
         head = await _m(db, "head_batch")
-        overlay = merge.read_overlays(qwen_dir).rows if qwen_dir else {}
-        overrides = merge._read_overrides(merge.OVERRIDES) if qwen_dir else {}
+        answers = merge.read_overlays(qwen_dir) if qwen_dir else merge.Overlays()
+        overlay = answers.rows
+        if overrides is None:
+            overrides = merge._read_overrides(merge.OVERRIDES) if qwen_dir else {}
         # A new answer can arrive without a fold or listing change. Ignore
         # transport-only changes, which cannot change the published batch.
         overlay_sha = (
             hashlib.sha256(
-                json.dumps([overlay, overrides], sort_keys=True).encode()
+                json.dumps(
+                    [overlay, overrides, sorted(answers.terminal - overlay.keys())],
+                    sort_keys=True,
+                ).encode()
             ).hexdigest()
-            if overlay or overrides
+            if answers.terminal or overrides
             else None
         )
         # A previous pass may have installed the TSV but failed to publish.
@@ -254,13 +301,13 @@ async def _arefresh(
         # run and let the key-set dedupe (known/excluded_known) decide what
         # is new. No chain bound — out-of-scope chains must still be seen so
         # they can be tracked as excluded and revisited when they enter scope.
-        folds = [
-            f for f in await _m(db, "folded_keys", None) if f.get("verdict") == "folded"
-        ]
+        folds = [] if overlay_only else await _m(db, "folded_keys", None)
         new_folds = [
             f
             for f in folds
-            if _fold_key(f) not in known and _fold_key(f) not in excluded_known
+            if f.get("verdict") == "folded"
+            and _fold_key(f) not in known
+            and _fold_key(f) not in excluded_known
         ]
         scope = scope0
         # Luna #619 round 5 finding 1: folds for chains outside the grocery
@@ -320,15 +367,12 @@ async def _arefresh(
                 # Nothing scanned and nothing removed: zero recomputations,
                 # no new batch.
                 return 0
-            if (
-                fp_now == fp_prev
-                and not removed_pids
-                and overlay_sha == report.get("overlay_sha")
-            ):
-                # Identical eligible publications AND fingerprints: zero
-                # recomputations, no new batch (a listing newer than the
-                # checkpoint belongs to a later fold, not this scan).
-                return 0
+            if overlay_only or (fp_now == fp_prev and not removed_pids):
+                if not qwen_dir or overlay_sha == report.get("overlay_sha"):
+                    return 0
+                return await _publish_overlay(
+                    db, nb, report, listings_fp, answers, overrides, overlay_sha
+                )
             fresh_fp = _recompute(listings_fp, overlay, overrides)
             # Luna #619 round 15 finding 3: a listing that left the current
             # scan would otherwise keep its old fact carried forward. Track
@@ -362,6 +406,7 @@ async def _arefresh(
                 key=lambda r: int(r["chain_product_id"]),
             )
             fp_report = dict(report)
+            fp_report["override_ids"] = sorted(overrides)
             fp_report["listing_fingerprints"] = sorted(fp_now)
             fp_report["excluded_fold_keys"] = sorted(
                 excluded_known | {_fold_key(f) for f in excluded}
@@ -568,6 +613,7 @@ async def _arefresh(
             db,
             batch_id,
             {
+                "override_ids": sorted(overrides),
                 "refresh_checkpoint": checkpoint_next.isoformat(),
                 "last_price_date": (
                     last_price_date.isoformat() if last_price_date else None
@@ -619,26 +665,38 @@ def refresh(
     return __import__("asyncio").run(_arefresh(db, now=now, qwen_dir=qwen_dir))
 
 
-def _resolve_dsn() -> str:
-    return os.environ.get("CJENA_DSN") or os.environ.get("DB_DSN") or merge.STAGING_DSN
+def _resolve_dsn() -> str | None:
+    """Writer URI supplied by the production unit's EnvironmentFile."""
+    return os.environ.get("CJENA_DSN") or os.environ.get("DB_DSN")
 
 
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(prog="scripts.facts.refresh", allow_abbrev=False)
+    ap.add_argument("--dsn", help="PostgreSQL URI (default staging)")
     ap.add_argument(
-        "--dsn", default=_resolve_dsn(), help="PostgreSQL URI (default staging)"
-    )
-    ap.add_argument(
-        "--prod", action="store_true", help="permit an explicit production DSN"
+        "--prod",
+        action="store_true",
+        help="require production DSN from --dsn or CJENA_DSN/DB_DSN",
     )
     ap.add_argument(
         "--qwen",
         action="store_true",
         help="fill missing facts on the idle local engine before refreshing",
     )
-    ap.add_argument("--qwen-dir", type=Path, default=merge.DEFAULT_QWEN_DIR)
+    ap.add_argument(
+        "--qwen-dir",
+        type=Path,
+        help="overlay directory (.database must name the target outside grocery staging)",
+    )
     args = ap.parse_args(argv)
-    merge.check_target(ap, args.dsn, args.prod)
+    if args.dsn is None:
+        args.dsn = _resolve_dsn() if args.prod else merge.STAGING_DSN
+    if not args.dsn:
+        ap.error("--prod requires a writer DSN")
+    database = merge.check_target(ap, args.dsn, args.prod)
+    args.qwen_dir, override_path = merge.artifact_paths(ap, database, args.qwen_dir)
+    if args.qwen and args.qwen_dir is None:
+        ap.error("--qwen requires a database-bound --qwen-dir")
 
     import asyncpg
 
@@ -853,6 +911,7 @@ def main(argv: list[str] | None = None) -> int:
         if args.qwen and not qwen.admit():
             print("Qwen facts deferred")
             return 0
+        overrides = merge._read_overrides(override_path) if override_path else {}
         conn = await asyncpg.connect(args.dsn)
         try:
             if args.qwen:
@@ -865,12 +924,14 @@ def main(argv: list[str] | None = None) -> int:
                 await qwen.fill(
                     await qwen.candidates(conn),
                     args.qwen_dir,
-                    merge._read_overrides(merge.OVERRIDES),
+                    overrides,
                     dsn=args.dsn,
                 )
             await conn.execute("BEGIN")
             db = PgDB(conn)
-            return await _arefresh(db, qwen_dir=args.qwen_dir, overlay_only=args.qwen)
+            return await _arefresh(
+                db, qwen_dir=args.qwen_dir, overlay_only=args.qwen, overrides=overrides
+            )
         finally:
             await conn.close()
 

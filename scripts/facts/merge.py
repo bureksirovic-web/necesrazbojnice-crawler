@@ -49,10 +49,11 @@ OFF_MAP = REPO / "data" / "off_map.yaml"
 
 OVERRIDES = REPO / "data" / "facts_overrides.tsv"
 DEFAULT_QWEN_DIR = JOB / "facts-20261213"
-STAGING_DSN = "postgresql:///cjena_stage_grocery?host=/run/postgresql"
+STAGING_DB = "cjena_stage_grocery"
+STAGING_DSN = f"postgresql:///{STAGING_DB}?host=/run/postgresql"
 
 
-def check_target(parser: argparse.ArgumentParser, dsn: str, prod: bool) -> None:
+def check_target(parser: argparse.ArgumentParser, dsn: str, prod: bool) -> str:
     """Check the database name before any connection. Disallow DSN overrides."""
     try:
         uri = urlsplit(dsn)
@@ -67,10 +68,34 @@ def check_target(parser: argparse.ArgumentParser, dsn: str, prod: bool) -> None:
         )
     ):
         parser.error("expected a PostgreSQL URI without database overrides")
-    if re.fullmatch(r"/cjena_stage_[a-zA-Z0-9_]+", uri.path):
-        return
-    if not (prod and uri.path == "/cjena"):
+    if prod:
+        if uri.path != "/cjena":
+            parser.error("--prod requires the cjena database")
+    elif not re.fullmatch(r"/cjena_stage_[a-zA-Z0-9_]+", uri.path):
         parser.error("expected cjena_stage_* database (production requires --prod)")
+    return uri.path[1:]
+
+
+def artifact_paths(
+    parser: argparse.ArgumentParser, database: str, directory: Path | None
+) -> tuple[Path | None, Path | None]:
+    """Only the grocery staging clone shares IDs with the legacy snapshot.
+
+    Other databases opt in with --qwen-dir containing a .database file
+    naming the target and their own facts_overrides.tsv, if any.
+    """
+    if database == STAGING_DB:
+        directory = directory or DEFAULT_QWEN_DIR
+        if not (directory / ".database").exists():
+            return directory, OVERRIDES
+    elif directory is None:
+        return None, None
+    marker = directory / ".database"
+    if not marker.is_file() or marker.read_text().strip() != database:
+        parser.error("--qwen-dir needs a matching .database file")
+    if any(path.is_symlink() for path in directory.iterdir()):
+        parser.error("database-bound artifacts must be local files")
+    return directory, directory / "facts_overrides.tsv"
 
 
 # source values the product_facts.source CHECK accepts.
@@ -610,8 +635,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "--qwen-dir", type=Path, help="directory with kind_qwen_YYYYMMDD.tsv files"
     )
-    parser.add_argument("--leaf", default=str(JOB / "facts-20261213" / "leaf.tsv"))
-    parser.add_argument("--pack", default=str(JOB / "facts-20261213" / "pack.tsv"))
+    parser.add_argument("--leaf", type=Path)
+    parser.add_argument("--pack", type=Path)
     parser.add_argument(
         "--qwen",
         type=Path,
@@ -629,24 +654,43 @@ def main(argv: list[str] | None = None) -> int:
     )
     parser.add_argument(
         "--overrides",
-        default=str(OVERRIDES),
+        type=Path,
         help="human product overrides (#588); win over rule/OFF/Qwen",
     )
     parser.add_argument("--no-pack", action="store_true")
     args = parser.parse_args(argv)
 
-    check_target(parser, args.dsn, args.prod)
-    classified = _read_tsv(Path(args.leaf))
-    directory = args.qwen_dir or (args.qwen.parent if args.qwen else DEFAULT_QWEN_DIR)
+    database = check_target(parser, args.dsn, args.prod)
+    directory, overrides = artifact_paths(
+        parser, database, args.qwen_dir or (args.qwen.parent if args.qwen else None)
+    )
+    if directory is None or overrides is None:
+        parser.error("this database requires a database-bound --qwen-dir")
+    inputs = DEFAULT_QWEN_DIR
+    if database != STAGING_DB:
+        inputs = directory
+        for path in (
+            args.leaf,
+            args.pack,
+            args.overrides,
+            args.qwen,
+            args.qwen_retry,
+            args.qwen_verified,
+        ):
+            if path and path.parent.resolve() != directory.resolve():
+                parser.error("all inputs must belong to the database-bound directory")
+    classified = _read_tsv(args.leaf or inputs / "leaf.tsv")
     overlay = read_overlays(
         directory, args.qwen, args.qwen_retry, args.qwen_verified
     ).rows
     classified, overrides_applied = _apply_overrides(
-        classified, _read_overrides(Path(args.overrides))
+        classified, _read_overrides(args.overrides or overrides)
     )
     classified, qwen_applied, silent_total = _apply_qwen_overlay(classified, overlay)
     rows = merge_facts(classified)
-    pack_rows = [] if args.no_pack else merge_packs(_read_tsv(Path(args.pack)))
+    pack_rows = (
+        [] if args.no_pack else merge_packs(_read_tsv(args.pack or inputs / "pack.tsv"))
+    )
 
     taxonomy_sha = hashlib.sha256(TAXONOMY.read_bytes()).hexdigest()
     rules_sha = hashlib.sha256(OFF_MAP.read_bytes()).hexdigest()

@@ -7,10 +7,9 @@ After=cjena-crawl.service
 
 [Service]
 Type=oneshot
-WorkingDirectory=/home/tomi/cjena-crawler
-# Luna #619 round 14 finding 1: the oneshot gets no CJENA_DSN of its own, so
-# load the writer credential the same way cjena-crawl.service does; refresh's
-# _resolve_dsn() reads $CREDENTIALS_DIRECTORY and builds the DSN.
-LoadCredentialEncrypted=importer-db-password.cred:/etc/cjena/importer-db-password.cred
-ExecStart=/home/tomi/.local/bin/uv run python -m scripts.facts.refresh
+# Link this unit from the deployed checkout. %Y resolves to its ops/systemd.
+WorkingDirectory=%Y
+# Required writer CJENA_DSN or DB_DSN, never passed on the command line.
+EnvironmentFile=/home/tomi/.config/cjena/facts.env
+ExecStart=/usr/bin/uv run --directory ../.. --frozen python -m scripts.facts.refresh --prod
 User=tomi

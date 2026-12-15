@@ -2,8 +2,14 @@
 
 import asyncio
 import json
+import shlex
+import shutil
+import subprocess
+import sys
+from configparser import ConfigParser
 from datetime import date, datetime
 from pathlib import Path
+from unittest.mock import AsyncMock
 
 import pytest
 
@@ -323,11 +329,180 @@ def test_nonstage_rejected_before_io(entry, dsn, monkeypatch):
     assert exc.value.code == 2
 
 
-def test_round_the_clock_timer():
-    from configparser import ConfigParser
+@pytest.mark.parametrize("timer", [False, True])
+def test_overlay_only_preserves_other_facts_and_every_pack(tmp_path, timer):
+    rows = [listing(1, quantity="500", unit="g"), listing(2), listing(3)]
+    off = dict(
+        product_id=1,
+        source="OFF",
+        review_status="published",
+        leaf_id="voce.banane",
+        input_hash="off",
+        brand="original",
+    )
+    unrelated = dict(off, product_id=3, source="qwen", confidence=0.9)
+    packs = [
+        dict(
+            chain_product_id=cp,
+            family="mass",
+            size=500,
+            inner_qty=500,
+            pack_count=1,
+            input_hash="pack",
+        )
+        for cp in (101, 102)
+    ]
+    report = {
+        "fold_keys": ["previous"],
+        "listing_fingerprints": sorted(map(refresh.listing_fingerprint, rows)),
+    }
+    pending = dict(
+        chain="konzum",
+        verdict="folded",
+        price_date=date(2026, 12, 14),
+        folded_at=datetime(2026, 12, 14, 14),
+    )
+    db = FakeDB(
+        listings=rows,
+        active_facts=[off, unrelated],
+        active_packs=packs,
+        report=report,
+        folds=[pending] if timer else [],
+    )
+    overlay(tmp_path, "_verified", (2, "meso.piletina", 1, "published"))
 
+    def run():
+        return asyncio.run(refresh._arefresh(db, qwen_dir=tmp_path, overlay_only=timer))
+
+    assert run() == 0
+    assert db.active_facts()[0] == off
+    assert db.active_facts()[1]["leaf_id"] == "meso.piletina"
+    assert db.active_facts()[2] == unrelated
+    assert db.active_packs() == packs
+    assert db.batch_report(8)["fold_keys"] == report["fold_keys"]
+    assert db.batch_report(8)["recomputed"] == 1
+    # A pass-2 reversal must retract only the previously applied answer.
+    (tmp_path / "verify-pass2.jsonl").write_text('{"product_id":2,"match":false}\n')
+    assert run() == 0
+    assert db.active_facts()[1]["leaf_id"] is None
+    assert db.active_facts()[0] == off and db.active_packs() == packs
+    assert run() == 0 and db.head_batch() == 9
+
+
+@pytest.mark.parametrize("name", ["cjena-facts", "cjena-facts-qwen"])
+def test_unit_entry_point(name, tmp_path):
+    unit = Path("ops/systemd", name + ".service").resolve()
+    config = ConfigParser(interpolation=None, strict=False)
+    config.read(unit)
+    service = config["Service"]
+    cwd = Path(service["WorkingDirectory"].replace("%Y", str(unit.parent)))
+    cmd = shlex.split(service["ExecStart"])
+    # CI installs uv on PATH outside the rig's /usr/bin.
+    assert cmd[0] == "/usr/bin/uv"
+    if not Path(cmd[0]).exists():
+        cmd[0] = shutil.which("uv") or cmd[0]
+    result = subprocess.run(
+        [*cmd, "--help"],
+        cwd=cwd,
+        text=True,
+        capture_output=True,
+        env={
+            "PATH": "/usr/bin:/bin",
+            "UV_NO_SYNC": "1",
+            "UV_OFFLINE": "1",
+            "UV_NO_CACHE": "1",
+            "UV_PROJECT_ENVIRONMENT": sys.prefix,
+            "TMPDIR": str(tmp_path),
+        },
+    )
+    assert result.returncode == 0, result.stderr
+    assert "scripts.facts.refresh" in result.stdout and "--qwen" in result.stdout
+
+
+def test_production_unit_and_manual_default(monkeypatch, tmp_path):
+    import asyncpg
+
+    config = ConfigParser(interpolation=None)
+    config.read("ops/systemd/cjena-facts.service")
+    service = config["Service"]
+    cmd = shlex.split(service["ExecStart"])
+    args = cmd[cmd.index("scripts.facts.refresh") + 1 :]
+    assert args == ["--prod"]
+    assert service["EnvironmentFile"].startswith("/")
+    prod = "postgresql://writer:fake@example.invalid/cjena"
+    monkeypatch.setenv("CJENA_DSN", prod)
+    monkeypatch.delenv("DB_DSN", raising=False)
+    connect = AsyncMock(return_value=AsyncMock())
+    monkeypatch.setattr(asyncpg, "connect", connect)
+    run = AsyncMock(return_value=0)
+    monkeypatch.setattr(refresh, "_arefresh", run)
+    assert refresh.main([]) == 0
+    connect.assert_awaited_once_with(merge.STAGING_DSN)
+    assert refresh.main(args) == 0
+    connect.assert_awaited_with(prod)
+    assert run.await_args_list[-1].kwargs["qwen_dir"] is None
+    assert run.await_args_list[-1].kwargs["overrides"] == {}
+    with pytest.raises(SystemExit, match="2"):
+        refresh.main([*args, "--qwen"])
+    (tmp_path / ".database").write_text("cjena")
+    (tmp_path / "facts_overrides.tsv").write_text(
+        "product_id\tleaf\tsource\n7\tmeso.piletina\thuman\n"
+    )
+    assert refresh.main([*args, "--qwen-dir", str(tmp_path)]) == 0
+    assert run.await_args_list[-1].kwargs["overrides"] == {7: "meso.piletina"}
+    monkeypatch.delenv("CJENA_DSN")
+    for extra in ([], ["--dsn", merge.STAGING_DSN]):
+        with pytest.raises(SystemExit, match="2"):
+            refresh.main(args + extra)
+    assert connect.await_count == 3
+
+
+@pytest.mark.parametrize("entry", [refresh.main, merge.main])
+def test_production_refuses_unbound_or_staging_files(entry, tmp_path, monkeypatch):
+    import asyncpg
+
+    monkeypatch.setattr(asyncpg, "connect", lambda *a: pytest.fail("unsafe connect"))
+    monkeypatch.setattr(merge, "_read_tsv", lambda *a: pytest.fail("unsafe read"))
+    args = [
+        "--prod",
+        "--dsn",
+        "postgresql://example.invalid/cjena",
+        "--qwen-dir",
+        str(tmp_path),
+    ]
+    for db in (None, "cjena_stage_grocery"):
+        if db:
+            (tmp_path / ".database").write_text(db)
+        with pytest.raises(SystemExit, match="2"):
+            entry(args)
+
+
+def test_merge_bound_verified_overlay(tmp_path, monkeypatch):
+    (tmp_path / ".database").write_text("cjena\n")
+    (tmp_path / "leaf.tsv").write_text(
+        "product_id\tleaf\treview_status\n9584\t\tunknown\n"
+    )
+    overlay(tmp_path, "_verified", (9584, "meso.piletina", 1, "published"))
+    load = AsyncMock(return_value=8)
+    monkeypatch.setattr(merge, "load_staging", load)
+    args = [
+        "--prod",
+        "--dsn",
+        "postgresql://example.invalid/cjena",
+        "--qwen-dir",
+        str(tmp_path),
+        "--no-pack",
+    ]
+    assert merge.main(args) == 0
+    (fact,) = load.await_args_list[0].args[1]
+    assert (fact["leaf_id"], fact["source"]) == ("meso.piletina", "qwen")
+    with pytest.raises(SystemExit, match="2"):
+        merge.main([*args, "--overrides", str(merge.OVERRIDES)])
+
+
+def test_round_the_clock_timer():
     units = Path("ops/systemd")
-    config = ConfigParser(strict=False)
+    config = ConfigParser(strict=False, interpolation=None)
     config.read(
         [units / f"cjena-facts-qwen.{suffix}" for suffix in ("timer", "service")]
     )
@@ -340,8 +515,6 @@ def test_round_the_clock_timer():
 
 def test_staging_cli_with_simulated_database_and_model(tmp_path, model, monkeypatch):
     """Drive the asyncpg adapter through a fold, then a same-date correction."""
-    from unittest.mock import AsyncMock
-
     import asyncpg
 
     monkeypatch.delenv("CJENA_DSN", raising=False)
