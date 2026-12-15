@@ -396,14 +396,31 @@ class Overlays:
     terminal: set[int] = field(default_factory=set)
 
 
-def _read_qwen_overlay(path: Path, terminal: set[int] | None = None) -> dict[int, dict]:
+def _record_rejection(row: dict, rejected: set[int]) -> None:
+    if str(row.get("match")).strip().lower() == "false":
+        try:
+            rejected.add(int(row["product_id"]))
+        except (KeyError, TypeError, ValueError):
+            pass
+
+
+def _read_qwen_overlay(
+    path: Path, terminal: set[int] | None = None, *, rejected: set[int] | None = None
+) -> dict[int, dict]:
     """Highest confidence per product WITHIN one file, with #584's 0.4 floor."""
     best: dict[int, dict] = {}
     if not path.exists():
+        if rejected is not None:
+            print(f"Skipping missing verified overlay: {path}", file=sys.stderr)
         return best
     with path.open(newline="", encoding="utf-8") as fh:
         for row in csv.DictReader(fh, delimiter="\t"):
-            if row.get("review_status") not in ("published", "quarantined"):
+            if rejected is not None:
+                # A pass-2 no may have neither a leaf nor a confidence.
+                _record_rejection(row, rejected)
+                if row.get("review_status") != "published":
+                    continue
+            elif row.get("review_status") not in ("published", "quarantined"):
                 # #583 rejected means transport/response failure, never an answer.
                 continue
             try:
@@ -449,9 +466,12 @@ def overlay_paths(
 
 
 def read_overlays(
-    directory: Path, base: Path | None = None, retry: Path | None = None
+    directory: Path,
+    base: Path | None = None,
+    retry: Path | None = None,
+    verified: Path | None = None,
 ) -> Overlays:
-    """Legacy v2/v3 share a generation. Each dated answer supersedes older ones."""
+    """Merge v2/v3, then dated answers, then pass-2 decisions by product."""
     state = Overlays()
     for i, path in enumerate(overlay_paths(directory, base, retry)):
         answered: set[int] = set()
@@ -464,6 +484,20 @@ def read_overlays(
             prior = state.rows.get(pid)
             if prior is None or float(row["confidence"]) > float(prior["confidence"]):
                 state.rows[pid] = row
+
+    verified = verified or directory / "kind_qwen_verified.tsv"
+    rejected: set[int] = set()
+    state.rows.update(_read_qwen_overlay(verified, state.terminal, rejected=rejected))
+    pass2 = verified.with_name("verify-pass2.jsonl")
+    if pass2.exists():
+        with pass2.open(encoding="utf-8") as fh:
+            for line in fh:
+                if line.strip():
+                    _record_rejection(json.loads(line), rejected)
+    # An explicit no wins even if a published TSV row is still present.
+    state.terminal.update(rejected)
+    for pid in rejected:
+        state.rows.pop(pid, None)
     return state
 
 
@@ -589,6 +623,11 @@ def main(argv: list[str] | None = None) -> int:
         help="v3 transport-reject retry overlay (#583); merged after --qwen",
     )
     parser.add_argument(
+        "--qwen-verified",
+        type=Path,
+        help="second-opinion TSV (default: kind_qwen_verified.tsv), next to verify-pass2.jsonl",
+    )
+    parser.add_argument(
         "--overrides",
         default=str(OVERRIDES),
         help="human product overrides (#588); win over rule/OFF/Qwen",
@@ -599,7 +638,9 @@ def main(argv: list[str] | None = None) -> int:
     check_target(parser, args.dsn, args.prod)
     classified = _read_tsv(Path(args.leaf))
     directory = args.qwen_dir or (args.qwen.parent if args.qwen else DEFAULT_QWEN_DIR)
-    overlay = read_overlays(directory, args.qwen, args.qwen_retry).rows
+    overlay = read_overlays(
+        directory, args.qwen, args.qwen_retry, args.qwen_verified
+    ).rows
     classified, overrides_applied = _apply_overrides(
         classified, _read_overrides(Path(args.overrides))
     )

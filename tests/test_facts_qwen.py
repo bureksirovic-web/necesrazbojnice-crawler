@@ -79,6 +79,51 @@ def test_latest_dated_overlay_and_legacy(tmp_path):
     }
 
 
+def test_verified_promotes_quarantine_even_at_lower_confidence(tmp_path):
+    overlay(tmp_path, "_20261215", (1, "voce.banane", 0.75, "quarantined"))
+    overlay(tmp_path, "_verified", (1, "voce.banane", 0.7, "published"))
+    state = merge.read_overlays(tmp_path)
+    assert state.rows[1]["review_status"] == "published"
+    assert state.rows[1]["leaf"] == "voce.banane"
+
+
+@pytest.mark.parametrize("source", ["jsonl", "tsv"])
+def test_pass2_no_removes_leaf_and_stays_terminal(tmp_path, source):
+    overlay(tmp_path, "", (1, "voce.banane", 0.7, "quarantined"))
+    if source == "jsonl":
+        (tmp_path / "verify-pass2.jsonl").write_text(
+            '{"product_id": 1, "match": false}\n'
+        )
+    else:
+        (tmp_path / "kind_qwen_verified.tsv").write_text(
+            "product_id\tleaf\tconfidence\treview_status\tmatch\n"
+            "1\t\t\trejected\tfalse\n"
+        )
+    state = merge.read_overlays(tmp_path)
+    assert 1 not in state.rows
+    assert 1 in state.terminal
+
+
+def test_missing_verified_logs_and_keeps_pass1(tmp_path, capsys):
+    overlay(tmp_path, "", (1, "voce.banane", 0.7, "quarantined"))
+    state = merge.read_overlays(tmp_path)
+    assert state.rows[1]["review_status"] == "quarantined"
+    assert "kind_qwen_verified.tsv" in capsys.readouterr().err
+
+
+def test_custom_verified_path_respects_explicit_no(tmp_path):
+    overlay(
+        tmp_path,
+        "_custom",
+        (1, "voce.banane", 1, "published"),
+        (2, "voce.banane", 1, "published"),
+    )
+    (tmp_path / "verify-pass2.jsonl").write_text('{"product_id": 1, "match": false}\n')
+    state = merge.read_overlays(tmp_path, verified=tmp_path / "kind_qwen_custom.tsv")
+    assert set(state.rows) == {2}
+    assert state.terminal == {1, 2}
+
+
 def test_qwen_new_and_rejected_then_unchanged_refresh(tmp_path, model):
     overlay(tmp_path, "", (1, "", 0, "rejected"), (2, "", 0, "quarantined"))
     rows = [
@@ -200,21 +245,24 @@ def test_gate_idle_only_and_hold(tmp_path, monkeypatch):
     assert not qwen.admit()
 
 
-def test_preserve_override_and_sibling_rule(tmp_path, model):
+@pytest.mark.parametrize("suffix", ["_20261214", "_verified"])
+def test_preserve_override_and_sibling_rule(tmp_path, model, suffix):
     rows = [
         listing(9584),
         listing(11),
         listing(11, name="Banane", category="voce"),
         listing(10, name="Banane"),
+        listing(12, name="Banane", category="voce"),
     ]
     overrides = merge._read_overrides(merge.OVERRIDES)
     asyncio.run(qwen.fill(rows, tmp_path, overrides))
     assert not model
     overlay(
         tmp_path,
-        "_20261214",
-        *((pid, "meso.piletina", 1, "published") for pid in (9584, 10, 11)),
+        suffix,
+        *((pid, "meso.piletina", 1, "published") for pid in (9584, 10, 11, 12)),
     )
+    assert set(merge.read_overlays(tmp_path).rows) == {9584, 10, 11, 12}
     db = FakeDB(listings=rows)
     assert refresh.refresh(db, qwen_dir=tmp_path) == 0
     facts = {r["product_id"]: r for r in db.active_facts()}
@@ -222,6 +270,8 @@ def test_preserve_override_and_sibling_rule(tmp_path, model):
     assert facts[9584]["leaf_id"] == "voce.banane"
     assert facts[10]["leaf_id"] is None
     assert facts[11]["leaf_id"] is None
+    assert facts[12]["source"] == "rule"
+    assert facts[12]["leaf_id"] == "voce.banane"
     assert db.batch_report(8)["qwen_applied"] == 0
 
 
