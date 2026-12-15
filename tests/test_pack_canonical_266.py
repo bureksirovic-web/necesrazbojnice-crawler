@@ -6,7 +6,8 @@ from decimal import Decimal
 import pytest
 
 from service.pack_size import canonicalise_pack
-from service.routers.v2 import _aggregate_chains
+from service.product_facts import OfferPack
+from service.routers.v2 import _aggregate_chains, _pack_parity_fields
 
 # cjena-hr #801 round 2 (PR #251): the pivac supplier feed's EGG family fails
 # closed (unit_price_min = null) when no supplier row's own unit price proves
@@ -479,6 +480,46 @@ def test_wholesale_case_marker_pins_the_dataclasses_replace_branch():
     assert row["wholesale_case"] is True
     assert row["canonical_pack"]["evidence"] == "case-marker"
     assert row["canonical_pack"]["pack_count"] == 1000
+
+
+def test_roto_salt_reviewed_case_without_family():
+    # #648 (hr#1227): the Roto "Sol 2 g 1000/1 (15)" case. The reviewed row
+    # carries the TOTAL in base units (size 2 kg); with family absent the
+    # helper must resolve the unit family from the listing's own unit token
+    # ("g" -> mass -> kg), never reinterpret the total in the raw gram unit.
+    # Pre-fix this published base_quantity 0.002 and 4,890 EUR/kg.
+    cp = _listing("Sol 2 g 1000/1 (15)", "2 G", "g")
+    cp["code"] = "90649336"
+    price = _price("9.78", "4890")
+    pack = OfferPack(
+        chain_product_id=1,
+        family=None,
+        inner_qty=Decimal("0.002"),
+        pack_count=1000,
+        size=Decimal("2"),
+        wholesale_case=False,
+        evidence="case-marker",
+        price_dependent=False,
+        price_basis_date=None,
+        input_hash="h",
+    )
+
+    row = _aggregate_chains([cp], [price], {1: "roto"}, packs_by_cp={1: pack})["roto"][
+        0
+    ]
+    assert row["min_price"] == pytest.approx(9.78)
+    assert row["base_quantity"] == pytest.approx(2.0)
+    assert row["unit"] == "kg"
+    assert row["unit_price_min"] == pytest.approx(4.89)
+
+    # Same denominator and unit price through the basket projection
+    # (_pack_parity_fields is the shared search/basket calculation).
+    parity = _pack_parity_fields(
+        cp, chain_code="roto", price_row=price, product_name=None, pack=pack
+    )
+    assert parity["base_quantity"] == pytest.approx(2.0)
+    assert parity["unit"] == "kg"
+    assert parity["unit_price_min"] == pytest.approx(4.89)
 
 
 @pytest.mark.parametrize(
