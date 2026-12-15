@@ -7,11 +7,17 @@ Red-first: ``test_merge_is_deterministic_under_shuffle`` fails at import
 
 from __future__ import annotations
 
+import asyncio
 import os
 import random
+import secrets
+import tempfile
 import unittest
 from pathlib import Path
 
+import pytest
+
+from scripts.facts import merge
 from scripts.facts.merge import _apply_qwen_overlay, load_staging, merge_facts
 
 MIGRATION = (
@@ -393,7 +399,6 @@ class TestMergePure(unittest.TestCase):
     def test_overlay_malformed_confidence_never_crashes_load(self):
         # Luna PR #605 round 19: one bad confidence in the Qwen TSV must not
         # crash the staging load — the row is skipped, the good row survives.
-        import tempfile
         from scripts.facts.merge import _read_qwen_overlay
 
         with tempfile.NamedTemporaryFile(
@@ -515,12 +520,173 @@ class TestMergePure(unittest.TestCase):
         self.assertIsNone(got[0]["size"])
 
 
+def _seed_inputs(directory: Path) -> list[str]:
+    """The verifier exports positives only. Its JSONL can veto a stale TSV."""
+    header = "product_id\tleaf\tconfidence\treview_status\tsource\n"
+    (directory / "leaf.tsv").write_text(
+        header
+        + "".join(f"{pid}\t\t0\tunknown\t\n" for pid in range(1, 7))
+        + "7\tvoce.banane\t0.9\tpublished\toff\n"
+        "8\tvoce.banane\t0.8\tpublished\trule\n"
+        "9\t\t0\tunknown\trule\n"
+        "10\t\t0\tunknown\tOFF\n"
+    )
+    (directory / "kind_qwen.tsv").write_text(
+        header + "1\tmeso.piletina\t0.79\tquarantined\tqwen\n"
+        "2\tmeso.piletina\t0.79\tquarantined\tqwen\n"
+        "3\tmeso.piletina\t0.99\tpublished\tqwen\n"
+        "4\tvoce.banane\t0.88\tpublished\tqwen\n"
+    )
+    (directory / "kind_qwen_v4.tsv").write_text(
+        header + "2\tmeso.piletina\t0.99\tpublished\tqwen\n"
+        "5\tmeso.piletina\t0.87\tpublished\tqwen\n"
+    )
+    (directory / "kind_qwen_verified.tsv").write_text(
+        header.rstrip() + "\tmatch\n"
+        "1\tmeso.piletina\t0.7\tpublished\tqwen\ttrue\n"
+        "2\tmeso.piletina\t0.8\tpublished\tqwen\ttrue\n"
+        "3\t\t\trejected\t\tfalse\n"
+        + "".join(
+            f"{pid}\tmeso.piletina\t1\tpublished\tqwen\t\n" for pid in range(6, 11)
+        )
+    )
+    (directory / "verify-pass2.jsonl").write_text('{"product_id":2,"match":false}\n')
+    (directory / "human.tsv").write_text(
+        "product_id\tleaf\tsource\tnote\n6\tvoce.banane\thuman\tok\n"
+    )
+    return [
+        "--no-pack",
+        "--leaf",
+        str(directory / "leaf.tsv"),
+        "--qwen",
+        str(directory / "kind_qwen.tsv"),
+        "--overrides",
+        str(directory / "human.tsv"),
+    ]
+
+
+def _check_seed(rows):
+    facts = {
+        r["product_id"]: (r["leaf_id"], r["source"], r["review_status"]) for r in rows
+    }
+    assert facts == {
+        1: ("meso.piletina", "qwen", "published"),  # lower-confidence confirmation
+        2: (None, "rule", "unknown"),  # JSONL veto beats retry and verified TSV
+        3: (None, "rule", "unknown"),  # negative TSV row has no leaf/confidence
+        4: ("voce.banane", "qwen", "published"),
+        5: ("meso.piletina", "qwen", "published"),  # v4 only
+        6: ("voce.banane", "review", "published"),
+        7: ("voce.banane", "OFF", "published"),
+        8: ("voce.banane", "rule", "published"),
+        9: (None, "rule", "unknown"),
+        10: (None, "OFF", "unknown"),
+    }
+
+
+def test_manual_overlay_union(tmp_path, monkeypatch):
+    async def capture(dsn, rows, taxonomy_sha, rules_sha, report, pack_rows, *, prod):
+        assert not prod
+        assert "/cjena_stage_grocery?" in dsn
+        _check_seed(rows)
+        assert rows[0]["confidence"] == 0.7
+        assert rows[6]["confidence"] == 0.9
+        assert report["qwen_applied"] == 3
+        return 1
+
+    monkeypatch.setattr(merge, "load_staging", capture)
+    assert merge.main(_seed_inputs(tmp_path)) == 0
+
+
+def test_positive_only_verifier_export_and_retry_precedence(tmp_path):
+    _seed_inputs(tmp_path)
+    # The real verifier writes the original pass-1 confidence and no match
+    # column. The base export may have stripped the quarantined leaf.
+    header = "product_id\tleaf\tconfidence\treview_status\tsource\n"
+    verified = tmp_path / "kind_qwen_verified.tsv"
+    verified.write_text(
+        header + "6\tvoce.banane\t0.4\tpublished\tqwen\n"
+        "1\tmeso.piletina\t1\tquarantined\tqwen\n"
+        "2\tmeso.piletina\t0.95\tpublished\tqwen\n"
+    )
+    retry = tmp_path / "kind_qwen_v3.tsv"
+    retry.write_text(
+        header + "4\tmeso.piletina\t0.6\tpublished\tqwen\n"
+        "5\tvoce.banane\t0.7\tpublished\tqwen\n"
+    )
+    overlay = merge._read_qwen_union(
+        tmp_path / "kind_qwen.tsv",
+        retry,
+        tmp_path / "kind_qwen_v4.tsv",
+        verified,
+        tmp_path / "verify-pass2.jsonl",
+    )
+    assert overlay[6]["review_status"] == "published"
+    assert overlay[1]["review_status"] == "quarantined"
+    assert 2 not in overlay
+    assert overlay[4]["leaf"] == "voce.banane"
+    assert overlay[5]["leaf"] == "meso.piletina"
+
+
+def test_custom_overlay_paths_and_missing_files(tmp_path, monkeypatch, capsys):
+    args = _seed_inputs(tmp_path)
+    retry = tmp_path / "custom-retry.tsv"
+    (tmp_path / "kind_qwen_v4.tsv").rename(retry)
+    verified = tmp_path / "custom-verdict.tsv"
+    (tmp_path / "kind_qwen_verified.tsv").rename(verified)
+    decisions = tmp_path / "custom-log.jsonl"
+    (tmp_path / "verify-pass2.jsonl").rename(decisions)
+    args += [
+        "--qwen-v4",
+        str(retry),
+        "--qwen-verified",
+        str(verified),
+        "--qwen-pass2",
+        str(decisions),
+    ]
+    batches = []
+
+    async def capture(dsn, rows, *args, prod):
+        assert not prod
+        batches.append(rows)
+        return 1
+
+    monkeypatch.setattr(merge, "load_staging", capture)
+    assert merge.main(args) == 0
+    _check_seed(batches[0])
+    verified.unlink()
+    assert merge.main(args) == 0
+    assert batches[1][0]["review_status"] == "quarantined"
+    assert batches[1][1]["leaf_id"] is None  # JSONL still applies
+    assert "custom-verdict.tsv" in capsys.readouterr().err
+    retry.unlink()
+    (tmp_path / "kind_qwen.tsv").unlink()
+    assert merge.main(args) == 0
+    stderr = capsys.readouterr().err
+    assert "custom-retry.tsv" in stderr and "kind_qwen.tsv" in stderr
+    assert not any(row["source"] == "qwen" for row in batches[2])
+
+
+@pytest.mark.parametrize(
+    "target", ["invalid", "cjena_stage_", "cjena_stage_test?dbname=other"]
+)
+def test_seed_refuses_unsafe_target_before_reading_files(target, monkeypatch):
+    monkeypatch.setattr(
+        merge, "_read_tsv", lambda _: pytest.fail("read before validation")
+    )
+    with pytest.raises(SystemExit) as exc:
+        merge.main(["--dsn", f"postgresql:///{target}"])
+    assert exc.value.code == 2
+
+
 def _has_local_postgres() -> bool:
     import socket
 
-    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
-        s.settimeout(1)
-        return s.connect_ex(("127.0.0.1", 55432)) == 0
+    try:
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+            s.settimeout(1)
+            return s.connect_ex(("127.0.0.1", 55432)) == 0
+    except PermissionError:
+        return False
 
 
 @unittest.skipUnless(
@@ -531,7 +697,9 @@ class TestMergeStaging(unittest.IsolatedAsyncioTestCase):
     async def test_load_batch_and_head_flip_restores_empty(self):
         from tests._db_provision import _pg, deprovision, provision_scratch
 
-        prov = provision_scratch(with_schema=True)
+        prov = provision_scratch(
+            database=f"cjena_stage_merge_{secrets.token_hex(6)}", with_schema=True
+        )
         try:
             _pg(
                 f"CREATE SCHEMA IF NOT EXISTS cjena; "
@@ -581,6 +749,26 @@ class TestMergeStaging(unittest.IsolatedAsyncioTestCase):
                     "SELECT count(*) FROM cjena.product_facts_active"
                 )
                 self.assertEqual(n0, 0)
+
+                await conn.execute(
+                    "INSERT INTO public.products (id, ean) "
+                    "SELECT i, 'test-' || i FROM generate_series(4, 10) i"
+                )
+                with tempfile.TemporaryDirectory() as td:
+                    args = _seed_inputs(Path(td)) + ["--dsn", prov.dsn]
+                    self.assertEqual(await asyncio.to_thread(merge.main, args), 0)
+                    _check_seed(
+                        await conn.fetch("SELECT * FROM cjena.product_facts_active")
+                    )
+                    (Path(td) / "kind_qwen_verified.tsv").unlink()
+                    self.assertEqual(await asyncio.to_thread(merge.main, args), 0)
+                    self.assertEqual(
+                        await conn.fetchval(
+                            "SELECT review_status FROM cjena.product_facts_active "
+                            "WHERE product_id = 1"
+                        ),
+                        "quarantined",
+                    )
             finally:
                 await conn.close()
         finally:
