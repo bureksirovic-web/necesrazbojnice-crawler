@@ -32,9 +32,13 @@ import asyncio
 import csv
 import hashlib
 import json
+import re
 import sys
+from dataclasses import dataclass, field
+from datetime import datetime
 from pathlib import Path
 from typing import Any
+from urllib.parse import parse_qsl, urlsplit
 
 
 REPO = Path(__file__).resolve().parents[2]
@@ -42,6 +46,32 @@ JOB = Path("/home/tomi/Research/jobs/2026-12-06-cjena-hr")
 MIGRATION = REPO / "service" / "db" / "migrations" / "2026-12-13_product_facts.sql"
 TAXONOMY = REPO / "data" / "taxonomy.yaml"
 OFF_MAP = REPO / "data" / "off_map.yaml"
+
+OVERRIDES = REPO / "data" / "facts_overrides.tsv"
+DEFAULT_QWEN_DIR = JOB / "facts-20261213"
+STAGING_DSN = "postgresql:///cjena_stage_grocery?host=/run/postgresql"
+
+
+def check_target(parser: argparse.ArgumentParser, dsn: str, prod: bool) -> None:
+    """Check the database name before any connection. Disallow DSN overrides."""
+    try:
+        uri = urlsplit(dsn)
+    except ValueError:
+        parser.error("invalid PostgreSQL URI")
+    if (
+        uri.scheme not in ("postgres", "postgresql")
+        or uri.fragment
+        or any(
+            k.lower() in {"database", "dbname", "service"}
+            for k, _ in parse_qsl(uri.query)
+        )
+    ):
+        parser.error("expected a PostgreSQL URI without database overrides")
+    if re.fullmatch(r"/cjena_stage_[a-zA-Z0-9_]+", uri.path):
+        return
+    if not (prod and uri.path == "/cjena"):
+        parser.error("expected cjena_stage_* database (production requires --prod)")
+
 
 # source values the product_facts.source CHECK accepts.
 _SOURCES = {"rule", "OFF", "retailer", "qwen", "review"}
@@ -359,44 +389,82 @@ def _read_tsv(path: Path) -> list[dict]:
         return list(csv.DictReader(fh, delimiter="\t"))
 
 
-def _read_qwen_overlay(path: Path) -> dict[int, dict]:
-    """product_id -> Qwen residue row (the #583 kind_qwen.tsv overlay).
+@dataclass
+class Overlays:
+    # A model abstention is terminal but cannot necessarily supply a leaf.
+    rows: dict[int, dict] = field(default_factory=dict)
+    terminal: set[int] = field(default_factory=set)
 
-    Published Qwen facts with a leaf participate, plus quarantined rows that
-    carry a leaf and an honest confidence ≥ 0.4 (the 0.8 runner floor held
-    back 176,760 valid-leaf facts; the AC2 criterion DECISION on cr#584
-    relaxes the merge floor to 0.4 — Qwen's honest estimates cluster 0.4-0.78).
-    A product with several rows keeps the highest-confidence one (leaf
-    tie-broken, so the choice is order-independent). Rows with no leaf or a
-    malformed confidence are ignored.
-    """
-    if not path.exists():
-        return {}
+
+def _read_qwen_overlay(path: Path, terminal: set[int] | None = None) -> dict[int, dict]:
+    """Highest confidence per product WITHIN one file, with #584's 0.4 floor."""
     best: dict[int, dict] = {}
-    for row in _read_tsv(path):
-        if not (row.get("leaf") or "").strip():
-            continue
-        if row.get("review_status") not in ("published", "quarantined"):
-            continue
+    if not path.exists():
+        return best
+    with path.open(newline="", encoding="utf-8") as fh:
+        for row in csv.DictReader(fh, delimiter="\t"):
+            if row.get("review_status") not in ("published", "quarantined"):
+                # #583 rejected means transport/response failure, never an answer.
+                continue
+            try:
+                pid = int(row["product_id"])
+                conf = float(row["confidence"])
+            except (KeyError, TypeError, ValueError):
+                continue
+            if not 0 <= conf <= 1:
+                continue
+            leaf = (row.get("leaf") or "").strip()
+            if not leaf and row["review_status"] == "published":
+                continue
+            if terminal is not None:
+                terminal.add(pid)
+            if not leaf or conf < 0.4:
+                continue
+            cur = best.get(pid)
+            if cur is None or (conf, leaf) > (float(cur["confidence"]), cur["leaf"]):
+                best[pid] = {
+                    "product_id": pid,
+                    "leaf": leaf,
+                    "confidence": conf,
+                    "source": "qwen",
+                    "review_status": row["review_status"],
+                }
+    return best
+
+
+def overlay_paths(
+    directory: Path, base: Path | None = None, retry: Path | None = None
+) -> list[Path]:
+    paths = [
+        base or directory / "kind_qwen.tsv",
+        retry or directory / "kind_qwen_v3.tsv",
+    ]
+    for path in sorted(directory.glob("kind_qwen_????????.tsv")):
         try:
-            pid = int(row["product_id"])
-        except (KeyError, ValueError):
-            continue
-        # Luna PR #605 round 19: a malformed confidence must not crash the
-        # staging load — skip the row (the human queue decides those).
-        try:
-            conf = float(str(row.get("confidence") or ""))
+            datetime.strptime(path.stem, "kind_qwen_%Y%m%d")
         except ValueError:
             continue
-        if conf != conf or conf < 0.4 or conf > 1.0:
-            continue
-        cur = best.get(pid)
-        if cur is None or (conf, row["leaf"]) > (
-            float(cur.get("confidence") or 0),
-            cur["leaf"],
-        ):
-            best[pid] = row
-    return best
+        paths.append(path)
+    return paths
+
+
+def read_overlays(
+    directory: Path, base: Path | None = None, retry: Path | None = None
+) -> Overlays:
+    """Legacy v2/v3 share a generation. Each dated answer supersedes older ones."""
+    state = Overlays()
+    for i, path in enumerate(overlay_paths(directory, base, retry)):
+        answered: set[int] = set()
+        rows = _read_qwen_overlay(path, answered)
+        state.terminal.update(answered)
+        if i >= 2:
+            for pid in answered:
+                state.rows.pop(pid, None)
+        for pid, row in rows.items():
+            prior = state.rows.get(pid)
+            if prior is None or float(row["confidence"]) > float(prior["confidence"]):
+                state.rows[pid] = row
+    return state
 
 
 def _apply_qwen_overlay(
@@ -423,7 +491,13 @@ def _apply_qwen_overlay(
     silent_total = 0
     for pid in sorted(groups):
         rows = groups[pid]
-        silent = all(not (r.get("leaf") or "").strip() for r in rows)
+        silent = all(
+            not (r.get("leaf") or "").strip()
+            and r.get("review_status", "unknown") == "unknown"
+            and not r.get("source")
+            and r.get("classifier_reason") in (None, "no_match")
+            for r in rows
+        )
         if silent:
             silent_total += 1
         if silent and pid in overlay:
@@ -494,46 +568,42 @@ def _apply_overrides(
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser = argparse.ArgumentParser(
+        description=__doc__.splitlines()[0], allow_abbrev=False
+    )
+    parser.add_argument("--dsn", default=STAGING_DSN)
+    parser.add_argument("--prod", action="store_true")
     parser.add_argument(
-        "--dsn", default="postgresql:///cjena_stage_grocery?host=/run/postgresql"
+        "--qwen-dir", type=Path, help="directory with kind_qwen_YYYYMMDD.tsv files"
     )
     parser.add_argument("--leaf", default=str(JOB / "facts-20261213" / "leaf.tsv"))
     parser.add_argument("--pack", default=str(JOB / "facts-20261213" / "pack.tsv"))
     parser.add_argument(
         "--qwen",
-        default=str(JOB / "facts-20261213" / "kind_qwen.tsv"),
+        type=Path,
         help="Qwen residue overlay (#583); merged over the rule classification",
     )
     parser.add_argument(
         "--qwen-retry",
-        default=str(JOB / "facts-20261213" / "kind_qwen_v3.tsv"),
+        type=Path,
         help="v3 transport-reject retry overlay (#583); merged after --qwen",
     )
     parser.add_argument(
         "--overrides",
-        default=str(REPO / "data" / "facts_overrides.tsv"),
+        default=str(OVERRIDES),
         help="human product overrides (#588); win over rule/OFF/Qwen",
     )
     parser.add_argument("--no-pack", action="store_true")
     args = parser.parse_args(argv)
 
+    check_target(parser, args.dsn, args.prod)
     classified = _read_tsv(Path(args.leaf))
-    overlay = _read_qwen_overlay(Path(args.qwen))
-    # The v3 retry overlay (transport-reject rerun) adds to the v2 overlay:
-    # a product present in both keeps the higher-confidence row (the retry is
-    # a re-answer, not a replacement of the whole set — Luna PR #605 round 20).
-    retry = _read_qwen_overlay(Path(args.qwen_retry))
-    for pid, row in retry.items():
-        cur = overlay.get(pid)
-        if cur is None or float(row.get("confidence") or 0) > float(
-            cur.get("confidence") or 0
-        ):
-            overlay[pid] = row
-    classified, qwen_applied, silent_total = _apply_qwen_overlay(classified, overlay)
+    directory = args.qwen_dir or (args.qwen.parent if args.qwen else DEFAULT_QWEN_DIR)
+    overlay = read_overlays(directory, args.qwen, args.qwen_retry).rows
     classified, overrides_applied = _apply_overrides(
         classified, _read_overrides(Path(args.overrides))
     )
+    classified, qwen_applied, silent_total = _apply_qwen_overlay(classified, overlay)
     rows = merge_facts(classified)
     pack_rows = [] if args.no_pack else merge_packs(_read_tsv(Path(args.pack)))
 
@@ -559,7 +629,7 @@ def main(argv: list[str] | None = None) -> int:
         f"loaded batch {batch_id}: {report['products']} product_facts "
         f"({report['published']} published), {report['packs']} offer_pack, "
         f"qwen overlay applied to {qwen_applied}/{silent_total} silent products "
-        f"({cov}) -> {args.dsn}"
+        f"({cov})"
     )
     return 0
 

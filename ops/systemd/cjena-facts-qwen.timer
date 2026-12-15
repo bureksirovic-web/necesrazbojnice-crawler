@@ -1,0 +1,11 @@
+[Unit]
+Description=Resume staging grocery facts whenever the local engine is idle
+
+[Timer]
+OnBootSec=2min
+OnUnitInactiveSec=2min
+AccuracySec=15s
+Unit=cjena-facts-qwen.service
+
+[Install]
+WantedBy=timers.target

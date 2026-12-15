@@ -1,0 +1,399 @@
+"""#625. Real facts runner and refresh, with a synthetic clock, model and DB."""
+
+import asyncio
+import json
+from datetime import date, datetime
+from pathlib import Path
+
+import pytest
+
+from scripts.ai0 import enrich_batch
+from scripts.facts import merge, qwen, refresh
+from tests.test_facts_refresh import FakeDB
+
+
+def overlay(directory, name, *rows):
+    (directory / f"kind_qwen{name}.tsv").write_text(
+        "product_id\tleaf\tconfidence\treview_status\tsource\n"
+        + "".join(
+            f"{pid}\t{leaf}\t{conf}\t{status}\tqwen\n"
+            for pid, leaf, conf, status in rows
+        )
+    )
+
+
+def listing(pid, **fields):
+    return (
+        dict(
+            product_id=pid,
+            chain="konzum",
+            chain_product_id=pid + 100,
+            name="Artikl",
+            ean=str(pid),
+            price_dependent=True,
+            price_basis_date=date(2026, 12, 14),
+            first_seen=date(2026, 12, 14),
+        )
+        | fields
+    )
+
+
+@pytest.fixture
+def model(monkeypatch):
+    monkeypatch.setattr(qwen, "local_now", lambda: datetime(2026, 12, 15, 13))
+    monkeypatch.setattr(qwen, "admit", lambda: True)
+    calls = []
+
+    async def reply(payload, mode, base_url, timeout):
+        assert mode == "facts" and base_url == "http://127.0.0.1:8001"
+        calls.append([r["product_id"] for r in payload["names"]])
+        return json.dumps(
+            [{"leaf_id": "voce.banane", "confidence": 0.95}] * len(calls[-1])
+        )
+
+    monkeypatch.setattr(enrich_batch, "_post_completion", reply)
+    return calls
+
+
+def test_latest_dated_overlay_and_legacy(tmp_path):
+    overlay(
+        tmp_path,
+        "",
+        (1, "voce.banane", 1, "published"),
+        (2, "voce.banane", 0.93, "published"),
+    )
+    overlay(tmp_path, "_v3", (2, "meso.piletina", 0.9, "published"))
+    overlay(tmp_path, "_20261216", (1, "meso.piletina", 0.81, "published"))
+    overlay(
+        tmp_path,
+        "_20261215",
+        (1, "voce.banane", 0.99, "published"),
+        (3, "", 0, "quarantined"),
+    )
+    overlay(tmp_path, "_combined", (4, "voce.banane", 1, "published"))
+    state = merge.read_overlays(tmp_path)
+    assert state.terminal == {1, 2, 3}
+    assert {pid: r["leaf"] for pid, r in state.rows.items()} == {
+        1: "meso.piletina",
+        2: "voce.banane",
+    }
+
+
+def test_qwen_new_and_rejected_then_unchanged_refresh(tmp_path, model):
+    overlay(tmp_path, "", (1, "", 0, "rejected"), (2, "", 0, "quarantined"))
+    rows = [
+        listing(1, first_seen=date(2026, 12, 13)),
+        listing(2),
+        listing(3),
+        listing(3, chain_product_id=888),
+        listing(4, name="Banane", category="voce"),
+    ]
+    db = FakeDB(listings=rows)
+    assert refresh.refresh(db, qwen_dir=tmp_path) == 0
+    assert db.head_batch() == 8
+    asyncio.run(qwen.fill(rows, tmp_path, {}))
+    assert model == [[1, 3]]
+    assert (tmp_path / "kind_qwen_20261215.tsv").is_file()
+    assert refresh.refresh(db, qwen_dir=tmp_path) == 0
+    assert db.head_batch() == 9
+    report = db.batch_report(9)
+    assert report["qwen_applied"] == 2
+    assert report["qwen_applied_after_20261213"] == 1
+    assert report["coverage_pct"] == 75
+    assert report["priced_products"] == 4
+    asyncio.run(qwen.fill(rows, tmp_path, {}))
+    assert model == [[1, 3]]
+    assert refresh.refresh(db, qwen_dir=tmp_path) == 0
+    assert db.head_batch() == 9
+
+
+def test_per_attempt_yield_and_same_day_resume(tmp_path, model, monkeypatch):
+    # The first five drain before a lane arrives. No queued HTTP backlog.
+    rows = [listing(pid) for pid in range(1, 13)]
+    decisions = iter((True, False))
+    monkeypatch.setattr(qwen, "admit", lambda: next(decisions))
+    asyncio.run(qwen.fill(rows, tmp_path, {}))
+    assert model == [[1, 2, 3, 4, 5]]
+    assert merge.read_overlays(tmp_path).terminal == set(range(1, 6))
+
+    monkeypatch.setattr(qwen, "admit", lambda: True)
+    asyncio.run(qwen.fill(rows, tmp_path, {}))
+    assert model[1:] == [[6, 7, 8, 9, 10], [11, 12]]
+    assert merge.read_overlays(tmp_path).terminal == set(range(1, 13))
+    asyncio.run(qwen.fill(rows, tmp_path, {}))
+    assert len(model) == 3
+
+
+def test_transport_retries_regated_and_not_terminal(tmp_path, model, monkeypatch):
+    rows = [listing(1)]
+    success = enrich_batch._post_completion
+    attempts = []
+
+    async def empty(*args):
+        attempts.append(1)
+        return "[]"
+
+    monkeypatch.setattr(enrich_batch, "_post_completion", empty)
+    decisions = iter((True, False))
+    monkeypatch.setattr(qwen, "admit", lambda: next(decisions))
+    asyncio.run(qwen.fill(rows, tmp_path, {}))
+    assert len(attempts) == 1
+    assert not list(tmp_path.glob("kind_qwen*"))
+    monkeypatch.setattr(qwen, "admit", lambda: True)
+    asyncio.run(qwen.fill(rows, tmp_path, {}))
+    assert len(attempts) == 4
+    assert not merge.read_overlays(tmp_path).terminal
+    monkeypatch.setattr(enrich_batch, "_post_completion", success)
+    asyncio.run(qwen.fill(rows, tmp_path, {}))
+    assert model == [[1]]
+    assert merge.read_overlays(tmp_path).terminal == {1}
+
+
+def test_gate_idle_only_and_hold(tmp_path, monkeypatch):
+    import subprocess
+
+    hold = tmp_path / "ENGINE-HOLD"
+    monkeypatch.setattr(qwen, "ENGINE_HOLD", hold)
+    gauges: dict = dict(
+        dispatch_ok=True,
+        running=0,
+        http_inflight=0,
+        queue=0,
+        retracted=0,
+        paused=0,
+        token_usage=0.1,
+        clauses=dict(
+            c1_queue=True, c2_token=True, c3_decode=True, c4_running_minus_http=True
+        ),
+    )
+
+    def engine(cmd, **kwargs):
+        assert cmd == ["engine-load", "--json", "--floor", "55"]
+        assert kwargs["check"] is True
+        return subprocess.CompletedProcess(cmd, 0, stdout=json.dumps(gauges))
+
+    monkeypatch.setattr(subprocess, "run", engine)
+    assert qwen.admit()
+    for key in (
+        "running",
+        "http_inflight",
+        "queue",
+        "paused",
+        "retracted",
+        "token_usage",
+    ):
+        with monkeypatch.context() as patch:
+            patch.setitem(gauges, key, 1)
+            assert not qwen.admit()
+    gauges["clauses"]["c3_decode"] = False
+    assert not qwen.admit()
+    gauges.clear()
+    assert not qwen.admit()
+
+    def refused(*args, **kwargs):
+        raise subprocess.CalledProcessError(1, "engine-load")
+
+    monkeypatch.setattr(subprocess, "run", refused)
+    assert not qwen.admit()
+    hold.touch()
+    monkeypatch.setattr(subprocess, "run", lambda *a, **k: pytest.fail("held"))
+    assert not qwen.admit()
+
+
+def test_preserve_override_and_sibling_rule(tmp_path, model):
+    rows = [
+        listing(9584),
+        listing(11),
+        listing(11, name="Banane", category="voce"),
+        listing(10, name="Banane"),
+    ]
+    overrides = merge._read_overrides(merge.OVERRIDES)
+    asyncio.run(qwen.fill(rows, tmp_path, overrides))
+    assert not model
+    overlay(
+        tmp_path,
+        "_20261214",
+        *((pid, "meso.piletina", 1, "published") for pid in (9584, 10, 11)),
+    )
+    db = FakeDB(listings=rows)
+    assert refresh.refresh(db, qwen_dir=tmp_path) == 0
+    facts = {r["product_id"]: r for r in db.active_facts()}
+    assert facts[9584]["source"] == "review"
+    assert facts[9584]["leaf_id"] == "voce.banane"
+    assert facts[10]["leaf_id"] is None
+    assert facts[11]["leaf_id"] is None
+    assert db.batch_report(8)["qwen_applied"] == 0
+
+
+def test_new_fold_and_overlay_only_rollback(tmp_path):
+    db = FakeDB(
+        listings=[listing(1)],
+        folds=[
+            dict(
+                chain="konzum",
+                price_date=date(2026, 12, 14),
+                folded_at=datetime(2026, 12, 14, 14),
+                verdict="folded",
+            )
+        ],
+    )
+    overlay(tmp_path, "_20261214", (1, "voce.banane", 0.99, "published"))
+    assert refresh.refresh(db, qwen_dir=tmp_path) == 0
+    first = db.batch_report(8)
+    assert first["qwen_applied_after_20261213"] == 1
+    assert first["coverage_pct"] == 100
+    overlay(tmp_path, "_20261215", (1, "meso.piletina", 0.81, "published"))
+    db._fail_on_packs = RuntimeError("interrupted publication")
+    assert refresh.refresh(db, qwen_dir=tmp_path) == 1
+    assert db.rolled_back and db.head_batch() == 8
+    assert db.active_facts()[0]["leaf_id"] == "voce.banane"
+    db._fail_on_packs = None
+    assert refresh.refresh(db, qwen_dir=tmp_path) == 0
+    assert db.active_facts()[0]["leaf_id"] == "meso.piletina"
+    assert db.batch_report(9)["fold_keys"] == first["fold_keys"]
+
+
+@pytest.mark.parametrize("entry", [refresh.main, merge.main])
+@pytest.mark.parametrize(
+    "dsn",
+    [
+        "postgresql:///other",
+        "postgresql:///cjena_stage_test?%64bname=other",
+        "dbname=other",
+    ],
+)
+def test_nonstage_rejected_before_io(entry, dsn, monkeypatch):
+    import asyncpg
+
+    monkeypatch.setattr(
+        asyncpg, "connect", lambda *a, **k: pytest.fail("unsafe connect")
+    )
+    with pytest.raises(SystemExit) as exc:
+        entry(["--dsn", dsn])
+    assert exc.value.code == 2
+
+
+def test_round_the_clock_timer():
+    from configparser import ConfigParser
+
+    units = Path("ops/systemd")
+    config = ConfigParser(strict=False)
+    config.read(
+        [units / f"cjena-facts-qwen.{suffix}" for suffix in ("timer", "service")]
+    )
+    assert "OnCalendar" not in config["Timer"]
+    assert config["Timer"]["OnUnitInactiveSec"]
+    cmd = config["Service"]["ExecStart"]
+    assert "scripts.facts.refresh --qwen" in cmd and merge.STAGING_DSN in cmd
+    assert "--prod" not in cmd and config["Service"]["Nice"] == "19"
+
+
+def test_staging_cli_with_simulated_database_and_model(tmp_path, model, monkeypatch):
+    """Drive the asyncpg adapter through a fold, then a same-date correction."""
+    from unittest.mock import AsyncMock
+
+    import asyncpg
+
+    monkeypatch.delenv("CJENA_DSN", raising=False)
+    monkeypatch.delenv("DB_DSN", raising=False)
+    conn = AsyncMock()
+    connect = AsyncMock(return_value=conn)
+    monkeypatch.setattr(asyncpg, "connect", connect)
+    rank = AsyncMock(return_value={2: 3})
+    monkeypatch.setattr(enrich_batch, "_facts_offer_counts", rank)
+    reports = [{}]
+
+    async def fetchval(sql, *args):
+        if "pg_try_advisory_lock" in sql:
+            return True
+        assert "report->>'overlay_sha'" in sql
+        return reports[-1].get("overlay_sha")
+
+    conn.fetchval.side_effect = fetchval
+    rows = [listing(1), listing(2), listing(3)]
+    overlay(tmp_path, "", (1, "", 0, "rejected"), (3, "", 0, "quarantined"))
+
+    async def fetch(sql, *args):
+        if "NOT EXISTS" in sql:
+            assert "f.review_status = 'published'" in sql
+            assert "konzum" in args[0]
+            return rows
+        if "fold_runs" in sql:
+            return [
+                dict(
+                    chain="konzum",
+                    price_date=date(2026, 12, 14),
+                    folded_at=datetime(2026, 12, 14, 14),
+                    verdict="folded",
+                )
+            ]
+        if "AS first_seen" in sql:
+            assert "Europe/Zagreb" in sql
+            assert all(isinstance(d, date) for d in args[2])
+            return rows
+        if "SELECT cp.id AS chain_product_id" in sql:
+            return rows
+        assert "_active" in sql
+        return []
+
+    async def fetchrow(sql, *args):
+        if "SELECT report" in sql:
+            return {"report": json.dumps(reports[-1])}
+        return {"batch_id": len(reports)}
+
+    async def execute(sql, *args):
+        if sql == "BEGIN":
+            assert model == [[2, 1]]
+            assert (tmp_path / "kind_qwen_20261215.tsv").exists()
+        if "INSERT INTO cjena.facts_batch" in sql:
+            reports.append(json.loads(args[1]))
+
+    facts = []
+
+    async def executemany(sql, records):
+        if "product_facts" in sql:
+            facts.extend(records)
+
+    conn.fetch.side_effect = fetch
+    conn.fetchrow.side_effect = fetchrow
+    conn.execute.side_effect = execute
+    conn.executemany.side_effect = executemany
+    args = ["--qwen-dir", str(tmp_path)]
+    assert refresh.main(["--qwen", *args]) == 0
+    connect.assert_awaited_once_with(merge.STAGING_DSN)
+    rank.assert_awaited_once_with([1, 2], merge.STAGING_DSN)
+    assert [r[1] for r in facts if r[8] == "qwen"] == [1, 2]
+    assert reports[-1]["coverage_pct"] == 66.6667
+    assert reports[-1]["qwen_applied_after_20261213"] == 2
+    assert conn.execute.await_args.args == ("COMMIT",)
+    # Simulate rollback between the atomic export and advancing the DB head.
+    reports.pop()
+    assert refresh.main(["--qwen", *args]) == 0
+    assert len(reports) == 2 and model == [[2, 1]]
+    assert refresh.main(["--qwen", *args]) == 0
+    assert len(reports) == 2
+    overlay(tmp_path, "_20261216", (3, "voce.banane", 0.95, "published"))
+    assert refresh.main(args) == 0
+    assert reports[-1]["coverage_pct"] == 100
+    assert model == [[2, 1]]
+    assert refresh.main(args) == 0
+    assert len(reports) == 3
+
+
+def test_facts_request_constrains_length_and_leaf():
+    request = enrich_batch._build_request(
+        {"names": [{"product_id": 1, "name": "Artikl"}]}, "facts"
+    )
+    schema = request["response_format"]["json_schema"]["schema"]
+    assert schema["minItems"] == schema["maxItems"] == 1
+    leaves = schema["items"]["properties"]["leaf_id"]["enum"]
+    assert "voce.banane" in leaves and "unknown" in leaves
+
+
+def test_resume_preserves_export_if_cache_missing(tmp_path, model):
+    overlay(tmp_path, "_20261215", (1, "meso.piletina", 1, "published"))
+    asyncio.run(qwen.fill([listing(1), listing(2)], tmp_path, {}))
+    assert model == [[2]]
+    state = merge.read_overlays(tmp_path)
+    assert state.rows[1]["leaf"] == "meso.piletina"
+    assert state.rows[2]["leaf"] == "voce.banane"

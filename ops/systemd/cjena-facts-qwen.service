@@ -1,0 +1,14 @@
+[Unit]
+Description=Local Qwen grocery facts and staging refresh
+
+[Service]
+Type=oneshot
+User=tomi
+WorkingDirectory=/home/tomi/Research/jobs/2026-12-06-cjena-hr/fork
+Environment=PATH=/home/tomi/bin:/usr/local/bin:/usr/bin
+Environment=TZ=Europe/Zagreb
+ExecStart=/usr/bin/uv run --frozen python -m scripts.facts.refresh --qwen --dsn postgresql:///cjena_stage_grocery?host=/run/postgresql
+TimeoutStartSec=infinity
+Nice=19
+IOSchedulingClass=idle
+UMask=0077
