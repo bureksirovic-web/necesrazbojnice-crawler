@@ -1,0 +1,1 @@
+- 2026-12-16T19:29:43+01:00 merge 0575682d (main 5093a9bc #650) into tier2/655-codex: CHANGELOG keep-both, v2.py scan_detail+basket parity (ean_by_cp collapse / source_by_cp parity / chain_min source key), fixture scan_alias param; frozen suite 491/491 green; pushed.
