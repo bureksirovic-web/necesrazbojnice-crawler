@@ -325,8 +325,8 @@ class TravelfreeCrawler(BaseCrawler):
         of the observed 01:38:00-01:48:59 band (660 HEADs) — verified
         2026-12-16 the four stores publish at 01:40:27/01:42:35/01:44:01/
         01:44:28, so the band covers every observed second; (3) a
-        minute-granular sweep of the full 01:00-02:00 hour (60 HEADs), only
-        when the band missed; (4) the fixed-time backscan over prior days up
+        second-granular sweep of the full 01:00-02:00 hour (3600 HEADs,
+        ~10 min on the pool), only when the band missed; (4) the fixed-time backscan over prior days up
         to the retention window. Returns (url, file_name) or None when no
         file resolves (stores without a published price list are skipped).
         """
@@ -374,9 +374,14 @@ class TravelfreeCrawler(BaseCrawler):
         found = _best(band_stamps)
         if found is not None:
             return found
-        # (3) Full-hour minute sweep, only when the band missed.
+        # (3) Full-hour SECOND sweep (3600 HEADs, ~10 min on the pool), only
+        # when the band missed: catches drift to any second of 01:00-02:00
+        # (Luna #664 r3: a :00-only minute sweep would miss 01:20:35).
         hour_stamps = [
-            f"{day0}{h:02d}{m:02d}00" for h in FALLBACK_HOURS for m in range(60)
+            f"{day0}{h:02d}{m:02d}{s:02d}"
+            for h in FALLBACK_HOURS
+            for m in range(60)
+            for s in range(60)
         ]
         found = _best(hour_stamps)
         if found is not None:
