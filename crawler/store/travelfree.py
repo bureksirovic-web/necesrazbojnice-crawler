@@ -61,6 +61,7 @@ Store metadata comes from the homepage shop-list: name = the store display
 name prefixed with "Travel FREE"; no coordinates are invented (#93).
 """
 
+import concurrent.futures
 import datetime
 import logging
 import re
@@ -319,56 +320,75 @@ class TravelfreeCrawler(BaseCrawler):
     ) -> tuple[str, str] | None:
         """Locate the store's newest CSV on or before the wanted date.
 
-        Probe the fixed publication time (01:40:27, verified) going back
-        day by day up to the retention window; if the fixed time misses on
-        the wanted date, a bounded fallback catches drift: a second-granular
-        sweep of the observed 01:38:00-01:48:59 band (660 HEADs) then a
-        minute-granular sweep of the full hour (60 HEADs). Returns
-        (url, file_name) or None when no file resolves (stores without a
-        published price list are skipped).
+        Ordered cheapest-first on the wanted date (Luna #664 r2): (1) the
+        fixed publication time 01:40:27 (1 HEAD); (2) a second-granular sweep
+        of the observed 01:38:00-01:48:59 band (660 HEADs) — verified
+        2026-12-16 the four stores publish at 01:40:27/01:42:35/01:44:01/
+        01:44:28, so the band covers every observed second; (3) a
+        minute-granular sweep of the full 01:00-02:00 hour (60 HEADs), only
+        when the band missed; (4) the fixed-time backscan over prior days up
+        to the retention window. Returns (url, file_name) or None when no
+        file resolves (stores without a published price list are skipped).
         """
-        # Fixed-time backscan: newest-on-or-before.
-        for back in range(RETENTION_DAYS):
-            day = date - datetime.timedelta(days=back)
-            stamp = day.strftime("%d%m%Y") + FIXED_TIME
+        day0 = date.strftime("%d%m%Y")
+
+        def _hit(stamp: str) -> tuple[datetime.datetime, str] | None:
             url = self._store_csv_url(store_name, stamp)
             try:
-                status = self._probe(url)
+                if self._probe(url) == 200:
+                    dt = datetime.datetime.strptime(day0 + stamp[8:], "%d%m%Y%H%M%S")
+                    return dt, url
             except httpx.HTTPError:
-                continue
-            if status == 200:
-                return url, url.rsplit("/", 1)[-1]
-        # Drift fallback (Luna #664 r1 finding 1): a BOUNDED second-granular
-        # sweep around the observed publication band first — verified
-        # 2026-12-16 the four stores publish at 01:40:27, 01:42:35, 01:44:01,
-        # 01:44:28, so the band 01:38:00-01:48:59 covers every observed second
-        # at second resolution. If the band misses, a minute-granular sweep of
-        # the full 01:00-02:00 hour catches drift outside the band. Bounded:
-        # 660 + 60 paced HEADs (~24 min worst case per store), not 3600 (~2 h).
-        best: tuple[datetime.datetime, str] | None = None
-        day0 = date.strftime("%d%m%Y")
+                return None
+            return None
+
+        def _best(stamps: list[str]) -> tuple[str, str] | None:
+            # The sweeps are the expensive part (660 band HEADs); run them on
+            # a small pool so wall-clock is ~1/12 of serial. _with_retry's
+            # per-call throttle still paces each request.
+            best: tuple[datetime.datetime, str] | None = None
+            with concurrent.futures.ThreadPoolExecutor(max_workers=12) as ex:
+                for res in ex.map(_hit, stamps):
+                    if res is None:
+                        continue
+                    dt, url = res
+                    if best is None or dt > best[0]:
+                        best = (dt, url)
+            if best is None:
+                return None
+            url = best[1]
+            return url, url.rsplit("/", 1)[-1]
+
+        # (1) Fixed time on the wanted date.
+        res = _hit(day0 + FIXED_TIME)
+        if res is not None:
+            url = res[1]
+            return url, url.rsplit("/", 1)[-1]
+        # (2) Observed-band second sweep on the wanted date.
         band_stamps = [
             f"{day0}{h:02d}{m:02d}{s:02d}"
             for h in FALLBACK_HOURS
             for m in range(38, 49)
             for s in range(60)
         ]
+        found = _best(band_stamps)
+        if found is not None:
+            return found
+        # (3) Full-hour minute sweep, only when the band missed.
         hour_stamps = [
             f"{day0}{h:02d}{m:02d}00" for h in FALLBACK_HOURS for m in range(60)
         ]
-        for stamp in band_stamps + hour_stamps:
-            url = self._store_csv_url(store_name, stamp)
-            try:
-                if self._probe(url) == 200:
-                    dt = datetime.datetime.strptime(day0 + stamp[8:], "%d%m%Y%H%M%S")
-                    if best is None or dt > best[0]:
-                        best = (dt, url)
-            except httpx.HTTPError:
-                continue
-        if best is None:
-            return None
-        url = best[1]
-        return url, url.rsplit("/", 1)[-1]
+        found = _best(hour_stamps)
+        if found is not None:
+            return found
+        # (4) Fixed-time backscan over prior days (newest-on-or-before).
+        for back in range(1, RETENTION_DAYS):
+            day = date - datetime.timedelta(days=back)
+            res = _hit(day.strftime("%d%m%Y") + FIXED_TIME)
+            if res is not None:
+                url = res[1]
+                return url, url.rsplit("/", 1)[-1]
+        return None
 
     def parse_store_from_name(self, store_name: str) -> Store:
         return Store(
