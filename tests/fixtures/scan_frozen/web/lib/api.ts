@@ -22,8 +22,8 @@ export interface V2CanonicalPackWire {
   unit_base: string | null;
   evidence: string | null;
 }
+
 interface V2ChainRow {
-  alias_ean?: string;
   chain: string;
   brand?: string | null;
   chain_name: string | null;
@@ -47,8 +47,8 @@ interface V2ChainRow {
   pack_quantity_conflict?: boolean | null;
   wholesale_case?: boolean | null;
 }
+
 interface V2BasketItem {
-  alias_ean?: string;
   ean: string;
   price: number | null;
   unit_price: number | null;
@@ -202,7 +202,6 @@ export async function getProductDetail(ean: string, town?: string, _options?: {s
               const facts = canonicalOfferFacts(r);
               return {
                 chainCode: r.chain,
-                ...(r.alias_ean ? { alias_ean: r.alias_ean } : {}),
                 // hr#1788 Luna FIX 3: the wire's chain display name.
                 chainName: r.chain_name ?? null,
                 min,
@@ -241,7 +240,6 @@ export async function getProductDetail(ean: string, town?: string, _options?: {s
               : null;
             return {
               chainCode: r.chain,
-              ...(r.alias_ean ? { alias_ean: r.alias_ean } : {}),
               // hr#1788 Luna FIX 3: the wire's chain display name.
               chainName: r.chain_name ?? null,
               min,
@@ -293,13 +291,10 @@ export async function getBasketPrices(townSlug: string, items: {ean: string; qty
         // hr#1784: match by normalised identity so a padded UPC-A and its
         // stripped wire form are the same item.
         const found = (s.items ?? []).find(
-          (x) => eanIdentity(x.ean) === eanIdentity(it.ean) ||
-            // Storage strips every leading zero, including both UPC-E zeros.
-            (/^[0-9]{8,13}$/.test(x.ean) && x.ean === it.ean.replace(/^0+/, "")),
+          (x) => eanIdentity(x.ean) === eanIdentity(it.ean),
         );
         return {
           ean: it.ean,
-          ...(found?.alias_ean ? { alias_ean: found.alias_ean } : {}),
           price: found?.price != null ? round2(found.price * it.qty) : null,
           // #1333 (RC3-T5b): the basket consumer takes the SAME bypass —
           // when the item answered `canonical_pack` (key present, even as

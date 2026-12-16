@@ -19,11 +19,10 @@ GRANT SELECT ON cjena.product_equiv TO cjena_ro;
 -- listing or reviewed data. Be conservative: require one identical product
 -- description and one explicit pack across both sets of listings. A missing
 -- or ambiguous listing must be resolved before publishing the pair.
-CREATE OR REPLACE FUNCTION cjena.validate_product_equiv()
-RETURNS trigger LANGUAGE plpgsql SET search_path = pg_catalog AS $$
-DECLARE
-    valid boolean;
-BEGIN
+-- Use this same predicate at read time: imports can change either side
+-- without ever writing the approval row.
+CREATE OR REPLACE FUNCTION cjena.product_equiv_valid(integer, integer)
+RETURNS boolean LANGUAGE sql STABLE SET search_path = pg_catalog AS $$
     SELECT count(DISTINCT p.id) = 2
        AND bool_and(p.ean ~ '^[1-9][0-9]{7,12}$'
            AND NOT (length(p.ean) = 8 AND left(p.ean, 1) = '2')
@@ -45,15 +44,20 @@ BEGIN
        AND bool_and(f.review_status IS NULL OR f.review_status = 'published')
        AND count(DISTINCT (pack.family, pack.size, pack.inner_qty,
                            pack.pack_count, pack.wholesale_case)) = 1
-    INTO valid
     FROM public.products p
     JOIN public.chain_products cp ON cp.product_id = p.id
     LEFT JOIN public.product_info info ON info.ean = p.ean
     LEFT JOIN cjena.product_facts_active f ON f.product_id = p.id
     LEFT JOIN cjena.offer_pack_active pack ON pack.chain_product_id = cp.id
-    WHERE p.id IN (NEW.product_id_a, NEW.product_id_b);
+    WHERE p.id IN ($1, $2);
+$$;
 
-    IF valid IS NOT TRUE THEN
+GRANT EXECUTE ON FUNCTION cjena.product_equiv_valid(integer, integer) TO cjena_ro;
+
+CREATE OR REPLACE FUNCTION cjena.validate_product_equiv()
+RETURNS trigger LANGUAGE plpgsql SET search_path = pg_catalog AS $$
+BEGIN
+    IF cjena.product_equiv_valid(NEW.product_id_a, NEW.product_id_b) IS NOT TRUE THEN
         RAISE EXCEPTION 'incompatible or unverified barcode pair (%, %)',
             NEW.product_id_a, NEW.product_id_b USING ERRCODE = '23514';
     END IF;

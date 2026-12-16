@@ -382,6 +382,9 @@ async def lifespan(app: FastAPI):
                   AND t.tgname = 'product_equiv_publication'
                   AND t.tgenabled IN ('O', 'A')
                   AND has_table_privilege(t.tgrelid, 'SELECT')
+                  AND has_function_privilege(
+                      to_regprocedure('cjena.product_equiv_valid(integer,integer)'), 'EXECUTE'
+                  )
             """)
             if ready is None:
                 raise RuntimeError(

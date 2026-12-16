@@ -26,3 +26,18 @@ FROM (VALUES (49, 12, '2026-12-14', 2.85, NULL, NULL),
              (51, 13, '2026-12-15', 4.50, 3.00, 3.30))
      AS v(pid, store_id, day, regular, special, low)
 JOIN chain_products cp ON cp.code = 'promo-' || v.pid AND cp.chain_id = 5;
+
+-- A third Boso prices the same alias without a published promotional low.
+INSERT INTO stores (chain_id, code, address, city)
+VALUES (5, 'scan-third', 'Test Boso', 'Đakovo');
+INSERT INTO cjena.store_town
+    (store_key, chain_code, store_code, address, town_slug, method, confidence)
+VALUES ('boso:scan-third', 'boso', 'scan-third', 'Test Boso', 'djakovo', 'city', 1);
+INSERT INTO prices (chain_product_id, store_id, price_date, regular_price)
+SELECT cp.id, s.id, DATE '2026-12-15', 4.00
+FROM chain_products cp JOIN stores s ON s.chain_id = cp.chain_id
+WHERE cp.code = 'promo-51' AND s.code = 'scan-third';
+
+-- Beyond Zagreb's 200 nearest candidates, available only via the reverse link.
+INSERT INTO prices (chain_product_id, store_id, price_date, regular_price)
+VALUES (89, 17, '2026-12-15', 5.19);

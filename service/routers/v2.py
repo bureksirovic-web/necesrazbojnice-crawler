@@ -5125,6 +5125,7 @@ async def _product_price_fallback(
     chain_codes: list[str] | None,
     radius_km: float,
     include_unavailable: bool,
+    aliases: dict[int, dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
     """Product-only fallback kept separate from local chain prices.
 
@@ -5142,7 +5143,8 @@ async def _product_price_fallback(
             for cid, code in (await _chain_id_to_code()).items()
             if code in chain_codes
         ]
-    listings = await _chain_products_ids([product_id], chain_ids)
+    aliases = aliases or {}
+    listings = await _chain_products_ids([product_id, *aliases], chain_ids)
     fallback: dict[str, Any] = {"nearby_offer": None, "national_price_range": None}
     if not listings:
         return fallback
@@ -5154,7 +5156,7 @@ async def _product_price_fallback(
         price = _EFF.format(a="p")
         nearby = await _v2db().fetchrow(
             f"""
-            SELECT c.code AS chain, s.city, s.address, {price} AS price,
+            SELECT cp.product_id, c.code AS chain, s.city, s.address, {price} AS price,
                    p.price_date, earth_distance(s.earth_point, center.point) AS distance_m
             FROM public.stores s
             JOIN public.chains c ON c.id = s.chain_id
@@ -5177,8 +5179,11 @@ async def _product_price_fallback(
             include_unavailable,
         )
         if nearby is not None:
+            offer = dict(nearby)
+            source = aliases.get(offer.pop("product_id"))
             fallback["nearby_offer"] = {
-                **dict(nearby),
+                **offer,
+                **({"alias_ean": source["ean"]} if source else {}),
                 "price": _f(nearby["price"]),
                 "price_date": nearby["price_date"].isoformat(),
             }
@@ -5187,9 +5192,17 @@ async def _product_price_fallback(
     latest = _LATEST_PRICES_SQL.format(eff=_EFF.format(a="p"))
     bounds = await _v2db().fetchrow(
         f"""
-        SELECT min(eff_price) AS min, max(eff_price) AS max
-        FROM ({latest}) national
-        WHERE eff_price > 0
+        WITH national AS (
+            SELECT cp.product_id, min(eff_price) AS low, max(eff_price) AS high
+            FROM ({latest}) prices
+            JOIN public.chain_products cp ON cp.id = prices.chain_product_id
+            WHERE eff_price > 0
+            GROUP BY cp.product_id
+        )
+        SELECT lo.low AS min, lo.product_id AS min_id,
+               hi.high AS max, hi.product_id AS max_id
+        FROM (SELECT * FROM national ORDER BY low, product_id LIMIT 1) lo
+        CROSS JOIN (SELECT * FROM national ORDER BY high DESC, product_id LIMIT 1) hi
         """,
         listings,
         date,
@@ -5201,6 +5214,9 @@ async def _product_price_fallback(
             "min": _f(bounds["min"]),
             "max": _f(bounds["max"]),
         }
+        for bound in ("min", "max"):
+            if source := aliases.get(bounds[f"{bound}_id"]):
+                fallback["national_price_range"][f"{bound}_alias_ean"] = source["ean"]
     return fallback
 
 
@@ -5312,7 +5328,8 @@ async def _scan_aliases(product_id: int, ean: str) -> dict[int, dict[str, Any]]:
         FROM cjena.product_equiv link
         JOIN public.products p ON p.id = CASE WHEN link.product_id_a = $1
             THEN link.product_id_b ELSE link.product_id_a END
-        WHERE link.product_id_a = $1 OR link.product_id_b = $1
+        WHERE (link.product_id_a = $1 OR link.product_id_b = $1)
+          AND cjena.product_equiv_valid(link.product_id_a, link.product_id_b)
         ORDER BY p.id
         """,
         product_id,
@@ -5350,6 +5367,8 @@ async def product_detail(
     earth_point are excluded — the fallback is explicitly limited to
     geocoded stores) within radius_km, and national_price_range
     gives the national bounds when available. Both are separate from chains.
+    A linked barcode is identified by alias_ean on nearby_offer and by
+    min_alias_ean or max_alias_ean on the corresponding national bound.
 
     Each chain row also carries `akcija` (cjena-hr #104): the fake-discount
     verdict for the chain's displayed special price, with every number that
@@ -5418,6 +5437,7 @@ async def product_detail(
                     chain_codes,
                     radius_km,
                     include_unavailable,
+                    aliases,
                 )
             )
     # issue #178: additive label-facts field. None when the product has no
@@ -6064,7 +6084,8 @@ async def basket(
 
     # Only expand a scan's one-item basket, never a multi-item list.
     aliases: dict[int, dict[str, Any]] = {}
-    if len(ean_list) == 1 and prod_rows:
+    scan = len(ean_list) == 1 and os.getenv("SCAN_ALIAS") == "1"
+    if scan and prod_rows:
         aliases = await _scan_aliases(prod_rows[0]["id"], ean_list[0])
         for pid, alias in aliases.items():
             ean_by_product[pid] = alias["ean"]
@@ -6227,6 +6248,11 @@ async def basket(
                     {
                         "ean": ean,
                         **({"alias_ean": source} if source != ean else {}),
+                        **(
+                            {"best_price_30": _f(row.get("best_price_30"))}
+                            if scan
+                            else {}
+                        ),
                         "price": _f(eff),
                         "unit_price": _f(row["unit_price"]),
                         "regular_price": _f(row["regular_price"]),

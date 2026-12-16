@@ -1,5 +1,4 @@
-// Only the JSON response factory is needed in the offline replay.
-const NextResponse = Response;
+import { NextResponse } from "next/server";
 import { eanIdentity, getBasketPrices, getFreshness, getProductDetail } from "@/lib/api";
 import { isKnownChainCode, isValidGtin } from "@/lib/product-id";
 import type { ScanOffer, ScanOffers } from "@/lib/scan-prices";
@@ -295,15 +294,15 @@ export async function GET(request: Request) {
   const basket = await getBasketPrices(town, [{ ean: matchedEan, qty: 1 }]);
   if (basket.mockMode || basket.error) return outageResponse();
 
-  // A chain can sell both codes. A missing published low stays missing.
-  const offerKey = (chain: string, alias?: string) =>
-    JSON.stringify([chain, alias ?? matchedEan]);
-  const publishedLows = new Map<string, number>();
+  // hr#1788 (SCAN S8): the chain-published 30-day low joins by chainCode
+  // (detail.perChain[].akcija?.best_price_30). Observed history NEVER
+  // substitutes for the chain-published low; a chain that published none
+  // stays absent.
+  const publishedLowByChain = new Map<string, number>();
   for (const chain of detail.perChain ?? []) {
     const low = chain.akcija?.best_price_30;
-    const key = offerKey(chain.chainCode, chain.alias_ean);
-    if (low != null && Number.isFinite(low) && !publishedLows.has(key)) {
-      publishedLows.set(key, low);
+    if (low != null && Number.isFinite(low) && !publishedLowByChain.has(chain.chainCode)) {
+      publishedLowByChain.set(chain.chainCode, low);
     }
   }
 
@@ -314,13 +313,12 @@ export async function GET(request: Request) {
     const cell = row.cells.find((c) => eanIdentity(c.ean) === eanIdentity(matchedEan));
     const price = cell?.price;
     if (price == null || !Number.isFinite(price) || row.latestDate == null) return [];
-    const low = publishedLows.get(offerKey(row.chainCode, cell?.alias_ean));
+    const low = publishedLowByChain.get(row.chainCode);
     return [{
       id: row.store.id,
       // hr#1789 (SCAN S10): the offering store's key, explicit so the scan
       // oracle pins this row to one archive row (price, date, store).
       storeId: row.store.id,
-      ...(cell?.alias_ean ? { alias_ean: cell.alias_ean } : {}),
       chainCode: row.chainCode,
       name: row.store.name,
       price,
@@ -345,10 +343,9 @@ export async function GET(request: Request) {
       // stays out; when nothing qualifies the panel shows the unavailable
       // state (empty rows), never an undated price.
       if (!Number.isFinite(chain.min) || chain.latestDate == null) continue;
-      const low = publishedLows.get(offerKey(chain.chainCode, chain.alias_ean));
+      const low = publishedLowByChain.get(chain.chainCode);
       rows.push({
-        id: chain.alias_ean ? `chain:${chain.chainCode}:${chain.alias_ean}` : `chain:${chain.chainCode}`,
-        ...(chain.alias_ean ? { alias_ean: chain.alias_ean } : {}),
+        id: `chain:${chain.chainCode}`,
         chainCode: chain.chainCode,
         // hr#1788 Luna FIX 3: the chain's DISPLAY name from the detail data;
         // absent when the API served none — never the raw chainCode.

@@ -3,6 +3,8 @@ import { expect, test, vi } from "vitest";
 import { GET } from "@/app/scan/resolve/route";
 import inputs from "./inputs.json";
 
+vi.mock("next/server", () => ({ NextResponse: Response }));
+
 const lines = readFileSync(new URL("./djakovo.jsonl", import.meta.url), "utf8");
 const records = new Map(lines.trim().split("\n").map(line => {
   const record = JSON.parse(line);
@@ -68,6 +70,13 @@ test.each([false, true])("alias_ean isolates same-chain promotions (fallback=%s)
   const { offers, ean } = await result.json();
   expect(ean).toBe("0038000001086");
   const rows = offers.rows.filter((row: { chainCode: string }) => row.chainCode === "boso");
+  if (!fallback) {
+    const third = rows.pop();
+    expect(third).toMatchObject({
+      storeId: "boso:scan-third", alias_ean: "3850000000015", price: 4, unitPrice: 13.33,
+    });
+    expect(third).not.toHaveProperty("publishedLow");
+  }
   expect(rows).toMatchObject([
     { price: 2.4, unitPrice: 8, publishedLow: 2.7 },
     { price: 3, unitPrice: 10, publishedLow: 3.3, alias_ean: "3850000000015" },

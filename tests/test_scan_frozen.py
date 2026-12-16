@@ -4,6 +4,7 @@ import asyncio
 from collections import defaultdict
 import hashlib
 import json
+import subprocess
 from urllib.parse import quote
 
 import pytest
@@ -158,10 +159,17 @@ def test_resolver_ci():
     ]
     assert checkout["with"] == {"persist-credentials": False}
     (install,) = [s for s in steps if s.get("run", "").startswith("npm ci ")]
-    web = "tests/fixtures/scan_frozen/web"
+    fixture = "tests/fixtures/scan_frozen"
+    web = f"{fixture}/web"
     assert install["working-directory"] == web
     assert (scan.ROOT / web / "package-lock.json").is_file()
     (replay,) = [step for step in steps if step.get("id") == "replay"]
+    apply = ["git", "apply", f"--directory={fixture}", f"{fixture}/web.patch"]
+    assert any(
+        step.get("run") == " ".join(apply) for step in steps[: steps.index(replay)]
+    )
+    # Reject missing, stale or already-applied patches even without Node.
+    subprocess.run([*apply[:2], "--check", *apply[2:]], cwd=scan.ROOT, check=True)
     assert replay["run"].strip() == (
         f"{web}/node_modules/.bin/vitest run "
         f"--config {web}/vitest.config.ts "
@@ -192,6 +200,30 @@ def test_nearby_offer(replay):
         "Test 1",
         5.19,
     )
+
+
+@pytest.mark.parametrize("replay", [True], indirect=True, scope="module")
+def test_alias_fallback(replay, monkeypatch):
+    monkeypatch.setenv("SCAN_ALIAS", "1")
+    url = "/v2/products/3850000000015/?town=zagreb"
+    detail = replay(url)["response"]
+    assert detail["chains"] == []
+    nearby = detail["nearby_offer"]
+    assert nearby and (nearby["price"], nearby["alias_ean"]) == (5.19, "38000001086")
+    assert detail["national_price_range"] == {
+        "min": 2.4,
+        "min_alias_ean": "38000001086",
+        "max": 5.19,
+        "max_alias_ean": "38000001086",
+    }
+    # The scanned barcode supplies the maximum when Lidl is excluded.
+    filtered = replay(url + "&chains=boso")["response"]
+    assert filtered["nearby_offer"] is None
+    assert filtered["national_price_range"] == {
+        "min": 2.4,
+        "min_alias_ean": "38000001086",
+        "max": 4,
+    }
 
 
 def test_reviewed_pack(replay):
@@ -345,6 +377,10 @@ def test_alias_ean_same_chain(replay, monkeypatch):
         for s in basket["response"]["stores"]
         if s["chain"] == "boso"
     }
+    other = items["scan-third"]
+    assert other["alias_ean"] == "3850000000015"
+    assert (other["price"], other["unit_price_min"]) == (4, 10)
+    assert other.get("best_price_30") is None
     for store, source, price, unit, low, previous in [
         ("ĐAKOVO-PAŠENICA", None, 2.40, 8, 2.70, 2.85),
         ("ĐAKOVO-ZVIJEZDA", "3850000000015", 3, 10, 3.30, 3.45),
@@ -355,7 +391,7 @@ def test_alias_ean_same_chain(replay, monkeypatch):
         assert item["price"] == chain["min_price"] == price
         assert item["unit_price_min"] == chain["unit_price_min"] == unit
         assert item["base_quantity"] == chain["base_quantity"] == 0.3
-        assert chain["akcija"]["best_price_30"] == low
+        assert item["best_price_30"] == chain["akcija"]["best_price_30"] == low
         assert chain["akcija"]["history_min"] == previous
 
 
@@ -375,11 +411,19 @@ def test_alias_ean_same_chain(replay, monkeypatch):
         "INSERT INTO cjena.product_facts (batch_id,product_id,variant,confidence,source,review_status,input_hash) VALUES (1,51,'zero',1,'review','published','test');",
     ],
 )
-def test_product_equiv_publication(conflict):
+def test_product_equiv_publication(conflict, monkeypatch):
+    from service.routers import v2
+
+    monkeypatch.setenv("SCAN_ALIAS", "1")
     with scan.scratch(scan.DB) as db:
         db.execute(rollout_scan_alias.rollout_sql())
-        db.execute("DELETE FROM cjena.product_equiv;")
+        # A previously approved row still exists after the evidence changes.
+        monkeypatch.setattr(v2, "_v2db", lambda: db)
+        assert 51 in asyncio.run(v2._scan_aliases(49, "38000001086"))
         db.execute(conflict)
+        db.execute("SET ROLE cjena_ro;")
+        assert asyncio.run(v2._scan_aliases(49, "38000001086")) == {}
+        db.execute("RESET ROLE; DELETE FROM cjena.product_equiv;")
         with pytest.raises(
             RuntimeError, match="incompatible or unverified barcode pair"
         ):
@@ -442,7 +486,14 @@ def test_scan_alias_fresh_rollout_and_reader_access(monkeypatch):
         monkeypatch.setenv("SCAN_ALIAS", "1")
         asyncio.run(boot())
         db.execute(
-            "RESET ROLE; REVOKE SELECT ON cjena.product_equiv FROM cjena_ro; SET ROLE cjena_ro;"
+            "RESET ROLE; DROP FUNCTION cjena.product_equiv_valid(integer, integer); SET ROLE cjena_ro;"
+        )
+        with pytest.raises(RuntimeError, match="Run the scan alias rollout"):
+            asyncio.run(boot())
+        db.execute("RESET ROLE;")
+        db.execute(rollout_scan_alias.rollout_sql())
+        db.execute(
+            "REVOKE SELECT ON cjena.product_equiv FROM cjena_ro; SET ROLE cjena_ro;"
         )
         with pytest.raises(RuntimeError, match="Run the scan alias rollout"):
             asyncio.run(boot())

@@ -24,9 +24,13 @@ export interface AkcijaFlag {
   reference: string | null;
   reason: string;
 }
+
 export interface ChainTownPrices {
-  alias_ean?: string;
   chainCode: string;
+  /** hr#1841: the chain feed's OWN label for this row, verbatim — the
+   *  retailer product name, the priced sales-pack quantity string and the
+   *  raw unit as the feed states them. Absent on older backends; the card
+   *  falls back to the canonical product values field by field. */
   retailerPack?: { name: string | null; quantity: string | null; unit: string | null };
   chainName?: string | null;
   min: number;
@@ -46,9 +50,10 @@ export interface ChainTownPrices {
   townName?: string;
   akcija?: AkcijaFlag | null;
 }
+
 export interface BasketCell {
-  alias_ean?: string;
   ean: string;
+  /** Effective price for `qty` units at this store, or null when unavailable. */
   price: number | null;
   unitPrice: number | null;
   special: boolean;
