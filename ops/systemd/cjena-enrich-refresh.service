@@ -1,0 +1,14 @@
+# Weekly refresh of EXISTING OFF records (crawler#636): re-runs the #632
+# importer over the catalogue so refreshed OFF rows replace stale facts.
+# Respects the 30-day crowd-edit quarantine and the allergen age rule;
+# terminal arrival outcomes are never overwritten (ON CONFLICT DO NOTHING).
+[Unit]
+Description=Cjena weekly enrichment refresh (existing records)
+After=cjena-crawl.service
+
+[Service]
+Type=oneshot
+WorkingDirectory=/home/tomi/cjena-crawler
+LoadCredentialEncrypted=importer-db-password.cred:/etc/cjena/importer-db-password.cred
+ExecStart=/home/tomi/.local/bin/uv run python scripts/off_import.py --dump-date $(date +\%F)
+User=tomi

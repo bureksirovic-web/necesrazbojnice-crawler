@@ -1,0 +1,14 @@
+# Nightly enrichment refresh (crawler#636, ENRICH-WEB 7): terminal arrival
+# outcomes for new products + the coverage scoreboard. Runs after the crawl
+# (fresh catalogue) and inside the 00:00-06:00 enrichment window; a failed
+# pass exits 1 and the timer retries on the next boot (Persistent).
+[Unit]
+Description=Cjena nightly enrichment outcomes + scoreboard
+After=cjena-crawl.service
+
+[Service]
+Type=oneshot
+WorkingDirectory=/home/tomi/cjena-crawler
+LoadCredentialEncrypted=importer-db-password.cred:/etc/cjena/importer-db-password.cred
+ExecStart=/home/tomi/.local/bin/uv run python -m scripts.enrich nightly
+User=tomi
