@@ -324,12 +324,15 @@ def test_photo_queue_cross_run_dedup(tmp_path):
 def test_upsert_coalesces_existing_facts():
     """Luna r2: the upsert SQL keeps existing non-OFF facts where the OFF
     row supplies NULL (COALESCE), never overwriting them."""
-    sql = off.upsert_sql()
+    sql = off._upsert_sql()
     assert "COALESCE(EXCLUDED.brand, product_info.brand)" in sql
     assert (
-        "sources = COALESCE(product_info.sources, '{}'::jsonb) || COALESCE(EXCLUDED.sources, '{}'::jsonb)"
-        in sql
+        ", sources = COALESCE(product_info.sources, '{}'::jsonb) "
+        "|| COALESCE(EXCLUDED.sources, '{}'::jsonb)" in sql
     )
+    # Luna r5: the comma separating the joined assignments from sources.
+    assert "product_info.categories_tags), sources" in sql
     assert "COALESCE(EXCLUDED.ingredients, product_info.ingredients)" in sql
     assert "ON CONFLICT (ean) DO UPDATE" in sql
-    assert "CREATE TEMP TABLE _off_stg" in sql
+    assert "INSERT INTO product_info" in sql
+    assert "FROM _off_import_stg" in sql

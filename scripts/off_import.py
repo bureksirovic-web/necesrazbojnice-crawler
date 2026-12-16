@@ -396,34 +396,45 @@ def copy_rows(dsn: str, tuples: list[tuple]) -> None:
         raise RuntimeError("COPY FROM STDIN failed")
 
 
-def upsert_sql() -> str:
-    """The idempotent upsert statement (cr#632 Luna r2): COPY into a
-    session temp table, then INSERT ... ON CONFLICT (ean) DO UPDATE.
+def _staging_setup_sql() -> str:
+    """Create/truncate the persistent OFF staging table (cr#632). A real
+    table (not TEMP) so the COPY and the upsert can run as separate psql
+    invocations on separate connections."""
+    return (
+        "CREATE TABLE IF NOT EXISTS _off_import_stg "
+        "(LIKE product_info INCLUDING DEFAULTS); "
+        "TRUNCATE _off_import_stg;"
+    )
+
+
+def _upsert_sql() -> str:
+    """INSERT ... ON CONFLICT (ean) DO UPDATE from the staging table.
+
     OFF wins where it supplies a value, but NULL in the OFF row never
     erases an existing fact — COALESCE keeps the current value, so
-    other-source facts survive every rerun."""
+    other-source facts survive every rerun. Provenance merges PER FIELD:
+    the JSONB concat keeps every existing key and lets the OFF blob
+    override only the keys it carries."""
     cols = ", ".join(COPY_COLUMNS)
+    assignments = ", ".join(
+        f"{c} = COALESCE(EXCLUDED.{c}, product_info.{c})"
+        for c in COPY_COLUMNS
+        if c not in ("ean", "sources")
+    )
     return (
-        f"CREATE TEMP TABLE _off_stg (LIKE product_info INCLUDING DEFAULTS) "
-        f"ON COMMIT DROP; "
-        f"COPY _off_stg ({cols}) FROM STDIN WITH (FORMAT text, NULL '\\N'); "
-        f"INSERT INTO product_info ({cols}) SELECT {cols} FROM _off_stg "
-        f"ON CONFLICT (ean) DO UPDATE SET "
-        + ", ".join(
-            f"{c} = COALESCE(EXCLUDED.{c}, product_info.{c})"
-            for c in COPY_COLUMNS
-            if c not in ("ean", "sources")
-        )
-        # cr#632 Luna r3: provenance merges PER FIELD — the JSONB concat
-        # keeps every existing key and lets the OFF blob override only the
-        # keys it carries, so retained non-OFF facts keep their provenance.
-        + "sources = COALESCE(product_info.sources, '{}'::jsonb) "
-        "|| COALESCE(EXCLUDED.sources, '{}'::jsonb)" + ", updated_at = now();"
+        f"INSERT INTO product_info ({cols}) SELECT {cols} FROM _off_import_stg "
+        f"ON CONFLICT (ean) DO UPDATE SET {assignments}, "
+        "sources = COALESCE(product_info.sources, '{}'::jsonb) "
+        "|| COALESCE(EXCLUDED.sources, '{}'::jsonb), "
+        "updated_at = now();"
     )
 
 
 def upsert_rows(dsn: str, tuples: list[tuple]) -> None:
-    """Idempotent batch write (cr#632): see :func:`upsert_sql`."""
+    """Idempotent batch write (cr#632): COPY the batch into a persistent
+    staging table, then upsert into product_info. Each step is a single
+    psql invocation (COPY FROM STDIN needs the proven single-statement
+    form; a multi-statement -f script does not feed stdin to COPY)."""
     out = bytearray()
     for t in tuples:
         fields = []
@@ -433,20 +444,23 @@ def upsert_rows(dsn: str, tuples: list[tuple]) -> None:
             else:
                 fields.append(_sanitize_field(str(v).encode("utf-8")))
         out += b"\t".join(fields) + b"\n"
-    sql = upsert_sql()
-    proc = subprocess.run(
-        ["psql", dsn, "-v", "ON_ERROR_STOP=1", "-q", "-c", sql],
-        input=bytes(out),
-        capture_output=True,
-    )
-    if proc.returncode != 0:
-        sys.stderr.write(proc.stderr.decode("utf-8", "replace"))
-        raise RuntimeError("upsert COPY failed")
-
-
-# --------------------------------------------------------------------------
-# Main streaming import
-# --------------------------------------------------------------------------
+    cols = ", ".join(COPY_COLUMNS)
+    for sql, stdin in (
+        (_staging_setup_sql(), None),
+        (
+            f"COPY _off_import_stg ({cols}) FROM STDIN WITH (FORMAT text, NULL '\\N')",
+            bytes(out),
+        ),
+        (_upsert_sql(), None),
+    ):
+        proc = subprocess.run(
+            ["psql", dsn, "-v", "ON_ERROR_STOP=1", "-q", "-c", sql],
+            input=stdin,
+            capture_output=True,
+        )
+        if proc.returncode != 0:
+            sys.stderr.write(proc.stderr.decode("utf-8", "replace"))
+            raise RuntimeError("upsert step failed")
 
 
 def main(argv: list[str] | None = None) -> int:
