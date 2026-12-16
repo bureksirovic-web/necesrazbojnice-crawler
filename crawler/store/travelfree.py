@@ -63,6 +63,7 @@ name prefixed with "Travel FREE"; no coordinates are invented (#93).
 
 import concurrent.futures
 import datetime
+import threading
 import logging
 import re
 from urllib.parse import urlsplit
@@ -131,6 +132,31 @@ class TravelfreeCrawler(BaseCrawler):
     PATH_PATTERN = re.compile(
         r"^/modules/vtanchorprice/output/(?P<store>[^/]+)/(?P=store)_\d{8}\d{6}\.csv$"
     )
+
+    # Thread-safe pacing (Luna #664 r8): the base _throttle reads and stamps
+    # _last_request without a lock, so the 12-worker sweep pool would burst
+    # past REQUEST_DELAY. This reserves each request's slot under the lock and
+    # sleeps outside it, so concurrent workers are spaced REQUEST_DELAY apart.
+    _pace_lock = threading.Lock()
+
+    def _throttle(self, url: str) -> None:
+        from time import monotonic, sleep
+
+        host = urlsplit(url).netloc
+        with self._pace_lock:
+            now = monotonic()
+            ready = now
+            last = self._last_request.get(host)
+            if last is not None and self.REQUEST_DELAY > 0:
+                ready = max(ready, last + self.REQUEST_DELAY)
+            cooldown = self._cooldown.get(host)
+            if cooldown is not None:
+                ready = max(ready, cooldown)
+            # Reserve this slot so the next concurrent worker waits longer.
+            self._last_request[host] = ready
+        wait = ready - monotonic()
+        if wait > 0:
+            sleep(wait)
 
     PRICE_MAP = {
         # "Maloprodajna cijena" is the retail price;
