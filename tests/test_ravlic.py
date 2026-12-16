@@ -77,6 +77,26 @@ def test_valid_ean_preserved_and_chain_id_synthesized():
         assert i.barcode == f"ravlic:{i.product_id}"
 
 
+def test_invalid_ean_barkod_yields_chain_id():
+    # Luna #660: a row whose ean_barkod is NOT a valid GTIN (here a 7-digit
+    # chain code, outside the GTIN lengths) must be synthesized to
+    # ravlic:<sifra> through USE_CHAIN_ID_FOR_INVALID_GTIN applied during row
+    # parsing — not kept verbatim as an invalid barcode, and not dropped.
+    crawler = RavlicCrawler()
+    header = (
+        "naziv;sifra;marka;neto_kolicina;jedinica_mjere;maloprodajna_cijena;"
+        "posebni_oblik_prodaje;cijena_za_jedinicu_mjere;barkod;ean_barkod;"
+        "bazna_cijena"
+    )
+    row = "Test artikl;12345;;;kom;2.99;NE;2.99;9999999;1234567;2.99"
+    items = crawler.parse_csv(header + "\n" + row, delimiter=";")
+    assert len(items) == 1
+    item = items[0]
+    assert item.product_id == "12345"
+    # The invalid 7-digit ean_barkod is cleared and the chain id synthesized.
+    assert item.barcode == "ravlic:12345"
+
+
 def test_parse_store_from_file_name():
     crawler = RavlicCrawler()
     store = crawler.parse_store_from_file_name(
