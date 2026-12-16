@@ -1,0 +1,21 @@
+# cr#634 (ENRICH-WEB 6b): captcha/challenge-page block signatures.
+# Fail closed if this file is absent or invalid. Matched case-insensitively
+# against response bodies even when served with HTTP 200.
+schema_version: 1
+signatures:
+  - id: cloudflare-challenge
+    match: "cf-challenge"
+  - id: cloudflare-captcha
+    match: "challenge-platform"
+  - id: datadome-captcha
+    match: "datadome"
+  - id: perimetera-captcha
+    match: "perimeterx"
+  - id: incapsula-block
+    match: "incapsula"
+  - id: akamai-challenge
+    match: "akamai_bms"
+  - id: generic-captcha-page
+    match: "are you a robot"
+  - id: generic-verify-page
+    match: "verify you are human"
