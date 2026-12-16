@@ -157,6 +157,11 @@ async def main():
             kp_store["id"],
             DATA_DATE,
         )
+        # Keep only listings that actually carry a price at the Đakovo store,
+        # so every seeded kaufland product has a priced chain (the search
+        # tests assert each matched product has >=1 priced chain).
+        kp_priced_cp = {r["chain_product_id"] for r in kp_prices}
+        kp_rows = [r for r in kp_rows if r["cp_id"] in kp_priced_cp]
         # Base cjena_seed.sql inserts 15 products on a bare serial (ids 1-15
         # in file order); pilot-world EANs already present there must map to
         # those serial ids, not to offset duplicates (products_ean_key).
