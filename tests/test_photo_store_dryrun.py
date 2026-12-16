@@ -216,6 +216,28 @@ def test_coverage_counts_multiple_sources_once_per_priced_ean():
     assert coverage_counts(photo_eans, priced_eans) == (2, 3)
 
 
+def test_stored_progress_eans_counts_earlier_runs(tmp_path):
+    """Luna FIX (PR #669): the coverage numerator must include photos stored
+    by EARLIER runs — the staged photo index is <root>/progress.jsonl, so an
+    EAN fetched in a previous run (not in this run's records) still counts."""
+    from scripts.photo_store_dryrun import stored_progress_eans
+
+    (tmp_path / "progress.jsonl").write_text(
+        '{"ean": "1111111111111", "source": "off", "cached": true}\n'
+        '{"ean": "2222222222222", "source": "off", "cached": false}\n'
+        "not-json\n",
+        encoding="utf-8",
+    )
+    assert stored_progress_eans(tmp_path) == {"1111111111111", "2222222222222"}
+
+
+def test_stored_progress_eans_missing_log_is_empty(tmp_path):
+    """A fresh root has no progress log — the empty set, never an error."""
+    from scripts.photo_store_dryrun import stored_progress_eans
+
+    assert stored_progress_eans(tmp_path) == set()
+
+
 def test_coverage_line_zero_priced_reports_no_division_error():
     """Edge case (guide): zero priced EANs reports 0/0 without a
     ZeroDivisionError."""

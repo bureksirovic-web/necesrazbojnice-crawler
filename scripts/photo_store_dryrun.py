@@ -44,6 +44,7 @@ from __future__ import annotations
 import argparse
 import asyncio
 import csv
+import json
 import os
 import sys
 from collections import Counter
@@ -109,6 +110,34 @@ def coverage_counts(photo_eans: set[str], priced_eans: set[str]) -> tuple[int, i
     for an EAN outside the priced window never inflates coverage.
     """
     return (len(photo_eans & priced_eans), len(priced_eans))
+
+
+def stored_progress_eans(root: Path) -> set[str]:
+    """EANs the photo store has already indexed in ``<root>/progress.jsonl``.
+
+    Luna FIX (PR #669): coverage must count photos stored by EARLIER runs
+    too — the store is resumable and appends one progress line per successful
+    fetch, so the staged photo index is the union of this run's records and
+    the log. A missing/unreadable log yields the empty set (fresh root).
+    """
+    log = Path(root) / "progress.jsonl"
+    eans: set[str] = set()
+    try:
+        with open(log, encoding="utf-8") as fh:
+            for line in fh:
+                line = line.strip()
+                if not line:
+                    continue
+                try:
+                    record = json.loads(line)
+                except json.JSONDecodeError:
+                    continue
+                ean = record.get("ean")
+                if isinstance(ean, str) and ean:
+                    eans.add(ean)
+    except OSError:
+        return set()
+    return eans
 
 
 def coverage_line(n_photo: int, n_priced: int) -> str:
@@ -353,7 +382,9 @@ def main() -> int:
     # and top-1000. Both denominators come from pure SELECTs against the
     # read-only live DB; the numerator counts DISTINCT priced EANs with a
     # photo (several sources count once per priced EAN).
-    photo_eans = {rec.ean for rec in records}
+    # Luna FIX (PR #669): the numerator counts photos stored by THIS run and
+    # by earlier runs alike — the staged photo index is the progress log.
+    photo_eans = {rec.ean for rec in records} | stored_progress_eans(root)
     # Luna FIX (PR #669): coverage is part of the run — a missing DSN or a
     # failed coverage query is a FAILED run, not a silent pass.
     if not args.ro_dsn:
