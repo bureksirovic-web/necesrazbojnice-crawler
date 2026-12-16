@@ -10,6 +10,7 @@ Scope: towns djakovo, zagreb (+ its Grad Zagreb settlement scope), and
 gornji-bogicevci; the 18 fixture EANs; latest price row per (store,
 chain_product) on/before 2026-12-11.
 """
+
 import asyncio
 import datetime as dt
 import json
@@ -24,7 +25,7 @@ OUT = Path("service/db/cjena_seed_stage2.sql")
 
 FIXTURE = json.load(open("tests/fixtures/stage2_exact_carts.json", encoding="utf-8"))
 CARTS = FIXTURE["carts"] if isinstance(FIXTURE, dict) else FIXTURE
-EANS = sorted({str(l["ean"]).strip() for c in CARTS for l in c["lines"]})
+EANS = sorted({str(line["ean"]).strip() for c in CARTS for line in c["lines"]})
 
 
 def q(s):
@@ -32,7 +33,7 @@ def q(s):
 
 
 async def main():
-    conn = await asyncpg.connect(PILOT)
+    conn = await asyncpg.connect(PILOT, timeout=600)
     try:
         # Town scope: the three towns plus any settlement that shares the seat's
         # municipality+county (mirrors v2._town_settlements_sql / oracle scope).
@@ -70,7 +71,7 @@ async def main():
         store_pairs = sorted({(r["chain_code"], r["store_code"]) for r in st_rows})
         store_rows = []
         seen_store_ids = set()
-        chain_ids = {}
+        chain_ids: dict[str, int] = {}
         for cc in sorted({r["chain_code"] for r in st_rows}):
             row = await conn.fetchrow("SELECT id FROM public.chains WHERE code=$1", cc)
             chain_ids[cc] = row["id"]
@@ -91,7 +92,6 @@ async def main():
             "WHERE ean = ANY($1::text[]) ORDER BY id",
             EANS,
         )
-        prod_id_by_ean = {r["ean"]: r["id"] for r in prod_rows}
         cp_rows = await conn.fetch(
             """
             SELECT cp.id AS cp_id, cp.chain_id, cp.product_id, cp.code, cp.brand,
@@ -120,6 +120,44 @@ async def main():
             """,
             EANS,
             DATA_DATE,
+          )
+
+        # Pilot query-world for kaufland Đakovo (store 1330): the owner's
+        # eight-line basket test (test_api_basket_lines_produce_realdb.py)
+        # runs text queries through /v2/basket/lines against this store, so
+        # the store's full priced listing set must exist in the test DB.
+        kp_rows = await conn.fetch(
+        """
+        SELECT cp.id AS cp_id, cp.chain_id, cp.product_id, cp.code, cp.brand,
+               cp.name, cp.category, cp.unit, cp.quantity, p.ean
+        FROM public.chain_products cp
+        JOIN public.products p ON p.id = cp.product_id
+        JOIN public.chains c ON c.id = cp.chain_id
+        JOIN public.stores st ON st.chain_id = c.id AND st.code = '1330'
+        WHERE c.code = 'kaufland'
+        ORDER BY cp.id
+        """
+        )
+        kp_store = dict(
+            "SELECT id FROM public.stores WHERE chain_id = (SELECT id FROM public.chains WHERE code = 'kaufland') AND code = '1330'"
+        )
+        kp_prices = await conn.fetch(
+          """
+          SELECT DISTINCT ON (pr.chain_product_id)
+                 pr.store_id, pr.chain_product_id, pr.price_date,
+                 pr.regular_price, pr.special_price, pr.special_sale_type,
+                 pr.available, pr.published_date
+          FROM public.prices pr
+          WHERE pr.store_id = $1 AND pr.price_date <= $2::date
+          ORDER BY pr.chain_product_id, pr.price_date DESC
+          """,
+          kp_store["id"],
+          DATA_DATE,
+        )
+        kp_eans = sorted({r["ean"] for r in kp_rows if r["ean"]})
+        kp_prods = await conn.fetch(
+          "SELECT id, ean, name, quantity, unit FROM public.products WHERE ean = ANY($1::text[]) ORDER BY id",
+          kp_eans,
         )
 
         # Any store referenced by a fixture-EAN price must exist even if it is
@@ -166,13 +204,25 @@ async def main():
         for r in price_rows:
             r["store_id"] += OFF
             r["chain_product_id"] += OFF
+        for r in kp_rows:
+            r["cp_id"] += OFF
+            r["chain_id"] += OFF
+            r["product_id"] += OFF
+        for r in kp_prices:
+            r["store_id"] += OFF
+            r["chain_product_id"] += OFF
+        for r in kp_prods:
+            r["id"] += OFF
+
 
         chain_codes = sorted(chain_ids, key=lambda c: chain_ids[c])
 
         lines = []
         lines.append("-- Stage-2 exact-EAN cart oracle seed slice (crawler#645).")
         lines.append("-- Generated from the frozen pilot DB; mirrors the town scope +")
-        lines.append("-- store membership + fixture-EAN prices behind stage2-oracle.json.")
+        lines.append(
+            "-- store membership + fixture-EAN prices behind stage2-oracle.json."
+        )
         lines.append("BEGIN;")
 
         # The base cjena_seed.sql (loaded first in CI) created the shared chain
@@ -180,21 +230,15 @@ async def main():
         # chains, re-point every referencing row (stores, chain_stats,
         # chain_products, price_spans) at the offset ids, then drop the
         # suffixed rows so each code maps to exactly one chain id.
-        repoint_vals = ", ".join(
-            f"({q(cc)}, {chain_ids[cc]})" for cc in chain_codes
-        )
+        repoint_vals = ", ".join(f"({q(cc)}, {chain_ids[cc]})" for cc in chain_codes)
         code_list = ", ".join(q(cc) for cc in chain_codes)
         lines.append(
             "UPDATE public.chains SET code = code || '-stage2-base' "
             "WHERE id < 100000 AND code IN (" + code_list + ");"
         )
+        lines.append("INSERT INTO public.chains (id, code, category) VALUES")
         lines.append(
-            "INSERT INTO public.chains (id, code, category) VALUES"
-        )
-        lines.append(
-            ",\n".join(
-                f"({chain_ids[cc]}, {q(cc)}, NULL)" for cc in chain_codes
-            )
+            ",\n".join(f"({chain_ids[cc]}, {q(cc)}, NULL)" for cc in chain_codes)
             + " ON CONFLICT (code) DO NOTHING;"
         )
         lines.append(
@@ -234,9 +278,7 @@ async def main():
                 "JOIN public.chains c ON c.code = m.code || '-stage2-base' "
                 f"WHERE {tbl}.chain_id = c.id;"
             )
-        lines.append(
-            "DELETE FROM public.chains WHERE code LIKE '%-stage2-base';"
-        )
+        lines.append("DELETE FROM public.chains WHERE code LIKE '%-stage2-base';")
         lines.append(
             "SELECT setval(pg_get_serial_sequence('public.chains', 'id'), "
             "coalesce(max(id), 1)) FROM public.chains;"
@@ -329,6 +371,58 @@ async def main():
             )
         lines.append(",\n".join(vals) + ";")
 
+        # Pilot query-world listings for kaufland Đakovo (store 1330): the
+        # eight-line basket test queries this store's full priced world.
+        kp_pid_map = {r["ean"]: r["id"] for r in kp_prods}
+
+        lines.append(
+            "INSERT INTO public.products (id, ean, name, quantity, unit) VALUES"
+        )
+        lines.append(
+            ",\n".join(
+                f"({r['id']}, {q(r['ean'])}, {q(r['name'] or '')}, "
+                f"{r['quantity'] if r['quantity'] is not None else 'NULL'}, "
+                f"{q(r['unit'] or 'kom')})"
+                for r in kp_prods
+            )
+            + " ON CONFLICT (id) DO NOTHING;"
+        )
+
+        lines.append(
+            "INSERT INTO public.chain_products (id, chain_id, product_id, code, brand, name, "
+            "category, unit, quantity) VALUES"
+        )
+        vals = []
+        for r in kp_rows:
+            if r["ean"] is None:
+                continue
+            pid = kp_pid_map.get(r["ean"])
+            if pid is None:
+                continue
+            vals.append(
+                f"({r['cp_id']}, {r['chain_id']}, {pid}, {q(r['code'])}, {q(r['brand'] or '')}, "
+                f"{q(r['name'])}, {q(r['category'] or '')}, {q(r['unit'] or '')}, "
+                f"{q(r['quantity'] or '')})"
+            )
+        lines.append(",\n".join(vals) + " ON CONFLICT (id) DO NOTHING;")
+
+        lines.append(
+            "INSERT INTO public.prices (chain_product_id, store_id, price_date, "
+            "regular_price, special_price, special_sale_type, available, published_date) VALUES"
+        )
+        vals = []
+        for r in kp_prices:
+            vals.append(
+                f"({r['chain_product_id']}, {r['store_id']}, {q(r['price_date'])}, "
+                f"{r['regular_price'] if r['regular_price'] is not None else 'NULL'}, "
+                f"{r['special_price'] if r['special_price'] is not None else 'NULL'}, "
+                f"{q(r['special_sale_type'] or '')}, "
+                f"{'NULL' if r['available'] is None else ('TRUE' if r['available'] else 'FALSE')}, "
+                f"{q(r['published_date'] or r['price_date'])})"
+            )
+        lines.append(",\n".join(vals) + ";")
+
+
         # Keep sequences ahead of the explicit ids so later inserts don't clash.
         for tbl in ("chains", "products", "stores", "chain_products"):
             lines.append(
@@ -383,7 +477,9 @@ ON CONFLICT (store_id, chain_product_id) DO NOTHING;"""
         vals = []
         for r in st_rows:
             key = f"{r['chain_code']}:{r['store_code']}"
-            tname = next((t["name"] for t in town_rows if t["slug"] == r["town_slug"]), "")
+            tname = next(
+                (t["name"] for t in town_rows if t["slug"] == r["town_slug"]), ""
+            )
             vals.append(
                 f"({q(key)}, {q(r['chain_code'])}, {q(r['store_code'])}, "
                 f"{q(r['city'] or '')}, {q(r['zipcode'] or '')}, {q(r['town_slug'])}, "

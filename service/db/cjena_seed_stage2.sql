@@ -46031,15 +46031,17 @@ SELECT setval(pg_get_serial_sequence('public.products', 'id'), coalesce(max(id),
 SELECT setval(pg_get_serial_sequence('public.stores', 'id'), coalesce(max(id), 1)) FROM public.stores;
 SELECT setval(pg_get_serial_sequence('public.chain_products', 'id'), coalesce(max(id), 1)) FROM public.chain_products;
 
-  INSERT INTO cjena.current_store_prices (
-      store_id, chain_product_id, product_id, chain_id, price_date,
-      regular_price, special_price, unit_price, best_price_30,
-      anchor_price, anchor_price_date, special_sale_type, available
-  )
-  SELECT latest.store_id, latest.chain_product_id, cp.product_id, cp.chain_id,
-         latest.price_date, COALESCE(latest.regular_price, latest.special_price),
-         latest.special_price,
-         latest.unit_price, latest.best_price_30, latest.anchor_price,
+INSERT INTO cjena.current_store_prices (
+    store_id, chain_product_id, product_id, chain_id, price_date,
+    regular_price, special_price, eff_price, unit_price, best_price_30,
+    anchor_price, anchor_price_date, special_sale_type, available
+)
+SELECT latest.store_id, latest.chain_product_id, cp.product_id, cp.chain_id,
+       latest.price_date, COALESCE(latest.regular_price, latest.special_price),
+       latest.special_price,
+       LEAST(COALESCE(latest.regular_price, latest.special_price),
+             COALESCE(latest.special_price, latest.regular_price)),
+       latest.unit_price, latest.best_price_30, latest.anchor_price,
        latest.anchor_price_date, latest.special_sale_type, latest.available
 FROM (
     SELECT DISTINCT ON (p.chain_product_id, p.store_id) p.*
