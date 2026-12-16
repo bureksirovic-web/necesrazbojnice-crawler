@@ -252,3 +252,153 @@ def test_identical_quotes_are_checked_per_store(monkeypatch):
         "/v2/basket/lines", json={"town": "zagreb", "lines": [{"query": "brasno"}]}
     ).json()
     assert body["ranking"] == [{"store_id": 3, "total": 1.4}]
+
+
+def _club_quote():
+    return _row(
+        101,
+        7,
+        Decimal("2"),
+        regular_price=Decimal("3"),
+        special_price=Decimal("2"),
+        unit_price=Decimal("4"),
+        special_sale_type="Club",
+    )
+
+
+def test_club_discount_keeps_regular_quote():
+    club = _club_quote()
+    retail = v2.RetailEligibility(
+        dt.date.today(), {101: {"id": 101, "name": "BRAŠNO 500 g"}, 202: {"id": 202}}
+    )
+    for other, expected in [("4", "3"), ("2.50", "2.50")]:
+        rows = [club, _row(202, 7, Decimal(other))]
+        winner = v2._cheapest_price_rows(rows, EAN_BY_CP, retail)[7, EAN]
+        assert winner["eff_price"] == Decimal(expected)
+        if expected == "3":
+            assert winner["unit_price"] == 6
+            assert winner["special_price"] is winner["special_sale_type"] is None
+    assert club["eff_price"] == 2
+
+
+def test_card_reader_is_not_a_promotion():
+    row = _row(101, 7, Decimal("21.99"))
+    for name, payable in [
+        ("Maxpower Čitač kartica", True),
+        ("Popust uz karticu", False),
+    ]:
+        retail = v2.RetailEligibility(dt.date.today(), {101: {"name": name}})
+        assert bool(v2._cheapest_price_rows([row], EAN_BY_CP, retail)) is payable
+
+
+@pytest.mark.parametrize("name", ["BRAŠNO 500 g 4/1", "BRAŠNO 500 g GASTRO 4/1"])
+def test_reviewed_retail_pack_overrides_case(monkeypatch, name):
+    client = _make_client(
+        monkeypatch,
+        {"id": 1, "slug": "zagreb", "name": "Zagreb"},
+        [{"store_id": 1, "chain_code": "metro"}],
+        [{"id": 10, "ean": EAN}],
+        [{"id": 101, "product_id": 10, "name": name}],
+        {101: {1: Decimal("3")}},
+        {"brasno": [(10, 0.9)]},
+    )
+    pack = OfferPack(101, "mass", 0.5, 1, 0.5, False, "rule", False, None, "test")
+    packs = AsyncMock(return_value=[])
+    monkeypatch.setattr(v2, "pack_for", packs)
+    assert _lines(client)["total"] is None
+    packs.return_value = [pack]
+    for line in ({"ean": EAN}, {"query": "brasno"}):
+        body = client.post(
+            "/v2/basket/lines", json={"town": "zagreb", "lines": [line]}
+        ).json()
+        cell = body["stores"][0]["lines"][0]
+        assert cell["payable"] and not cell["chosen"]["wholesale_case"]
+        assert cell["chosen"]["unit_price"] == "6,00 €/kg"
+
+
+def test_club_query_uses_regular_price_and_flags(monkeypatch):
+    client = _make_client(
+        monkeypatch,
+        {"id": 1, "slug": "zagreb", "name": "Zagreb"},
+        [{"store_id": 7, "chain_code": "lidl"}],
+        [{"id": 10, "ean": EAN}],
+        [{"id": 101, "product_id": 10, "name": "BRAŠNO 500 g"}],
+        {101: {7: _club_quote()}},
+        {"brasno": [(10, 0.9)]},
+    )
+    monkeypatch.setattr(v2, "pack_for", AsyncMock(return_value=[]))
+    body = client.post(
+        "/v2/basket/lines", json={"town": "zagreb", "lines": [{"query": "brasno"}]}
+    ).json()
+    chosen = body["stores"][0]["lines"][0]["chosen"]
+    assert chosen["price"] == 3 and chosen["unit_price"] == "6,00 €/kg"
+    assert not chosen["conditional"] and not chosen["is_special"]
+
+
+def test_search_checks_age_of_snapshot_before_limit():
+    sql, args = v2._search_match_sql(
+        "keks", 1, None, False, scoped=True, basket_patterns=None, ranked=True
+    )
+    cutoff = f"offer.price_date >= ${len(args) + 2}::date - 7"
+    assert (
+        sql.index(cutoff) < sql.index("GROUP BY cp.product_id") < sql.index("LIMIT $3")
+    )
+
+
+@pytest.mark.parametrize("fresh_store", [11, 14])
+@pytest.mark.parametrize("reason", ["stale", "reviewed"])
+def test_search_refills_rejected_page_before_nearby(monkeypatch, fresh_store, reason):
+    from tests.test_search_store_identity_425 import DATE, SECOND_EAN, SearchDB
+
+    class Catalog(SearchDB):
+        def dataset(self):
+            return [(1, EAN, "Keks", 101, 1), (2, SECOND_EAN, "Keks 1 kg", 102, 1)]
+
+        async def fetch(self, sql, *args, **kwargs):
+            if (
+                "FROM public.chain_products listing" in sql
+                and "JOIN public.stores store" in sql
+            ):
+                return (
+                    [_row(102, 14, Decimal("3"), price_date=DATE)]
+                    if 102 in args[0]
+                    else []
+                )
+            rows = await super().fetch(sql, *args, **kwargs)
+            if "AS score" in sql:
+                excluded = args[-1] if "cp.product_id <> ALL" in sql else []
+                return [r for r in rows if r["product_id"] not in excluded][: args[2]]
+            return rows
+
+    db = Catalog()
+    day = DATE - dt.timedelta(days=8) if reason == "stale" else DATE
+    db.rows = [(101, 11, day, "1", True), (102, fresh_store, DATE, "3", True)]
+    scope = v2._TownOfferScope(
+        {},
+        db.locations,
+        None,
+        {14: {"store_id": 14, "nearby": True, "distance_m": 500}},
+    )
+    monkeypatch.setattr(v2, "_v2db", lambda: db)
+    monkeypatch.setattr(v2, "_product_store_scope", AsyncMock(return_value=scope))
+    monkeypatch.setattr(v2._lemma_lookup, "ensure_loaded", AsyncMock(return_value={}))
+    monkeypatch.setattr(v2, "_canonical_names_for_products", AsyncMock(return_value={}))
+    case = OfferPack(101, "mass", 1, 4, 4, True, "rule", False, None, "test")
+    monkeypatch.setattr(
+        v2, "pack_for", AsyncMock(return_value=[case] if reason == "reviewed" else [])
+    )
+    app = FastAPI()
+    app.include_router(v2.router, prefix="/v2")
+    app.dependency_overrides[v2.enforce_rate_limit] = lambda: None
+    body = (
+        TestClient(app)
+        .get(
+            "/v2/search/",
+            params={"q": "keks", "town": "djakovo", "date": DATE, "limit": 1},
+        )
+        .json()
+    )
+    (product,) = body["products"]
+    assert product["ean"] == SECOND_EAN
+    assert product["chains"][0]["min_price"] == 3
+    assert product["has_town_offer"] == (fresh_store == 11)

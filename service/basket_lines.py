@@ -72,14 +72,13 @@ logger = logging.getLogger(__name__)
 # Payable-retail contract (issue #608, GOAL F3)
 # ---------------------------------------------------------------------------
 
-#: Loyalty-card / conditional-purchase markers in a listing's OWN evidence
-#: (the name). "Cheapest" means cheapest PAYABLE retail offer: a loyalty
-#: price (vjernost/kartica) or a conditional gastro/HoReCa price is not an
-#: ordinary payable retail offer. Wholesale-case packs are a separate flag
-#: on the canonical pack (CanonicalPack.wholesale_case), not a name marker.
+# Card readers and memory cards are merchandise. Require promotion language
+# in names, or a structured special_sale_type on the observation.
 _LOYALTY_COND_RE = re.compile(
-    r"\b(vjernost\w*|vjerno\w*|kartic\w*|gastro|horeca)\b", re.IGNORECASE
+    r"\b(?:vjerno\w*|(?:uz|klub|club|vjerna|(?:popust|cijena|akcija)\s+(?:s|sa))\s+kartic\w*)\b",
+    re.IGNORECASE,
 )
+_WHOLESALE_NAME_RE = re.compile(r"\b(?:gastro|horeca)\b", re.IGNORECASE)
 
 
 def has_loyalty_conditional_marker(name: str | None) -> bool:
@@ -87,11 +86,16 @@ def has_loyalty_conditional_marker(name: str | None) -> bool:
     return bool(name and _LOYALTY_COND_RE.search(_fold(name)))
 
 
-def is_payable_retail(name: str | None, wholesale_case: bool, available: bool) -> bool:
-    """The #608 payable predicate: an ordinary payable retail offer —
-    available (priced), NOT a wholesale-case pack, and no loyalty/conditional
-    marker in the row's evidence."""
-    return available and not wholesale_case and not has_loyalty_conditional_marker(name)
+def is_payable_retail(
+    name: str | None, wholesale_case: bool, available: bool, *, reviewed: bool = False
+) -> bool:
+    """A reviewed classification supersedes wholesale hints in the raw name."""
+    return (
+        available
+        and not wholesale_case
+        and (reviewed or not _WHOLESALE_NAME_RE.search(name or ""))
+        and not has_loyalty_conditional_marker(name)
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -855,7 +859,31 @@ class RetailEligibility:
     chain_by_id: dict[int, str] = field(default_factory=dict)
     chain_by_store: dict[int, str] = field(default_factory=dict)
 
+    def pack(
+        self, cp: dict[str, Any], row: dict[str, Any], chain: str | None
+    ) -> tuple[QuantityFamily, Decimal, bool] | None:
+        reviewed = self.packs.get(row["chain_product_id"])
+        if reviewed:
+            from service.routers.v2 import _reviewed_pack_inputs
+
+            inputs = _reviewed_pack_inputs(reviewed, cp)
+            if inputs:
+                size, unit = inputs
+                if normalized := _normalise_unit(unit):
+                    return normalized[0], Decimal(size), reviewed.wholesale_case
+        pack = _offer_pack(cp.get("name") or "", cp, row, chain)
+        if reviewed and pack:
+            return pack[0], pack[1], reviewed.wholesale_case
+        return pack
+
     def __call__(self, row: dict[str, Any]) -> bool:
+        return self.quote(row) is not None
+
+    def quotes(self, rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        return [quote for row in rows if (quote := self.quote(row)) is not None]
+
+    def quote(self, row: dict[str, Any]) -> dict[str, Any] | None:
+        """Return the payable quote without changing the source observation."""
         observed = row.get("price_date")
         if (
             observed is None
@@ -863,29 +891,52 @@ class RetailEligibility:
             or row.get("eff_price") is None
             or row["eff_price"] <= 0
             or row.get("wholesale_case")
-            or _is_conditional_sale(row.get("special_sale_type"))
         ):
-            return False
+            return None
         cp_id = row["chain_product_id"]
         reviewed = self.packs.get(cp_id)
         if reviewed and reviewed.wholesale_case:
-            return False
+            return None
         cp = self.listings.get(cp_id)
-        if cp is None:
-            return not self.listings
-        if cp.get("wholesale_case") or has_loyalty_conditional_marker(cp.get("name")):
-            return False
+        if cp is None and self.listings:
+            return None
+        cp = cp or {}
+        if not is_payable_retail(
+            cp.get("name"),
+            cp.get("wholesale_case", False),
+            True,
+            reviewed=reviewed is not None,
+        ):
+            return None
         chain = self.chain_by_store.get(row["store_id"]) or self.chain_by_id.get(
             cp.get("chain_id", -1)
         )
-        pack = _pack(
-            cp.get("name") or "",
-            cp.get("quantity"),
-            cp.get("unit"),
-            chain,
-            chain == "pivac" and is_missing_or_fallback_unit_price(row),
+        if (
+            not reviewed
+            and cp
+            and _pack(
+                cp.get("name") or "",
+                cp.get("quantity"),
+                cp.get("unit"),
+                chain,
+                chain == "pivac" and is_missing_or_fallback_unit_price(row),
+            ).wholesale_case
+        ):
+            return None
+        if not _is_conditional_sale(row.get("special_sale_type")):
+            return row
+        # A conditional-only quote has no independently payable price.
+        regular = row.get("regular_price")
+        if row.get("special_price") is None or regular is None or regular <= 0:
+            return None
+        pack = self.pack(cp, row, chain) if cp else None
+        return dict(
+            row,
+            eff_price=regular,
+            special_price=None,
+            special_sale_type=None,
+            unit_price=Decimal(str(regular)) / pack[1] if pack else None,
         )
-        return not pack.wholesale_case
 
 
 def _offer_pack(
@@ -910,7 +961,7 @@ def _offer_pack(
     # cross-unit evidence check before trusting an exactly implied pack size.
     if unit is not None and unit[0] is QuantityFamily.PIECE:
         basis = v2mod._unit_price_base_unit(
-            [row], {cp["id"]: cp}, cp.get("quantity"), "kom"
+            [row], {row["chain_product_id"]: cp}, cp.get("quantity"), "kom"
         )
         if basis is not None:
             family = v2mod._PUBLISHED_FAMILY[basis]
@@ -932,13 +983,13 @@ def _offer_pack(
 
 def _evaluate_candidate(
     row: dict[str, Any],
-    cp_by_id: dict[int, dict[str, Any]],
+    eligible: RetailEligibility,
     product_by_id: dict[int, dict[str, Any]],
     family_filter: QuantityFamily | None,
     chain_code: str | None,
 ) -> _Candidate | None:
     """Price a matched retailer listing in its canonical pack dimension."""
-    cp = cp_by_id.get(row["chain_product_id"])
+    cp = eligible.listings.get(row["chain_product_id"])
     if cp is None:
         return None
     product = product_by_id.get(cp["product_id"])
@@ -951,7 +1002,7 @@ def _evaluate_candidate(
     if price <= 0:
         return None
     name = cp["name"]
-    pack = _offer_pack(name, cp, row, chain_code)
+    pack = eligible.pack(cp, row, chain_code)
     if pack is None:
         return None
     family, pack_base, wholesale_case = pack
@@ -959,15 +1010,21 @@ def _evaluate_candidate(
         return None
     # GROCERY F2 (#581): carry the retail (per-pack) quantity and the N/1
     # case count from the canonical pass for the response "pack" display.
-    canonical = _pack(
-        name,
-        cp.get("quantity"),
-        cp.get("unit"),
-        chain_code,
-        chain_code == "pivac" and is_missing_or_fallback_unit_price(row),
-    )
-    retail_pack = canonical.inner_quantity if canonical.inner_quantity else None
-    case_count = canonical.pack_count if canonical.pack_count else 1
+    if reviewed := eligible.packs.get(cp["id"]):
+        retail_pack = (
+            Decimal(str(reviewed.inner_qty)) if reviewed.inner_qty else pack_base
+        )
+        case_count = reviewed.pack_count or 1
+    else:
+        canonical = _pack(
+            name,
+            cp.get("quantity"),
+            cp.get("unit"),
+            chain_code,
+            chain_code == "pivac" and is_missing_or_fallback_unit_price(row),
+        )
+        retail_pack = canonical.inner_quantity if canonical.inner_quantity else None
+        case_count = canonical.pack_count if canonical.pack_count else 1
     if family is QuantityFamily.PIECE and pack_base > 1:
         quantity = _parse_quantity(cp.get("quantity") or "")
         if quantity and Decimal(0) < quantity[0] < Decimal(1):
@@ -977,15 +1034,6 @@ def _evaluate_candidate(
     if family_filter is not None and family != family_filter:
         return None
     unit_price = price / pack_base
-    # #608: the winning row's payable-retail evidence. The canonical pack is
-    # the same lru_cached computation _offer_pack already made.
-    canonical = _pack(
-        name,
-        cp.get("quantity"),
-        cp.get("unit"),
-        chain_code,
-        chain_code == "pivac" and is_missing_or_fallback_unit_price(row),
-    )
     return _Candidate(
         store_id=row["store_id"],
         product_id=cp["product_id"],
@@ -1325,9 +1373,8 @@ def _evaluate_line_candidates(
         chain_by_store=chain_by_store,
     )
     groups: dict[tuple[Any, ...], tuple[_Candidate | None, list[tuple[int, int]]]] = {}
+    price_rows = eligible.quotes(price_rows)
     for ordinal, row in enumerate(price_rows):
-        if not eligible(row):
-            continue
         store_id = row["store_id"]
         chain = chain_by_store.get(store_id)
         if fuzzy_only:
@@ -1346,7 +1393,7 @@ def _evaluate_line_candidates(
                 *((type(value), str(value)) for value in quote),
             )
         if key not in groups:
-            candidate = _evaluate_candidate(row, cp_by_id, product_by_id, family, chain)
+            candidate = _evaluate_candidate(row, eligible, product_by_id, family, chain)
             if candidate is not None and facts_ctx is not None:
                 # Ruling 2: a packaged staple answers with the store's
                 # modal pack via pack_for; a listing whose weight is
@@ -1598,7 +1645,7 @@ async def _ean_line_prices(
         eff = chosen_row["eff_price"]
         cp = cp_by_row_id[chosen_row["chain_product_id"]]
         name = cp.get("name") or display or ean
-        pack = _offer_pack(name, cp, chosen_row, chain_by_store.get(store_id))
+        pack = eligible.pack(cp, chosen_row, chain_by_store.get(store_id))
         eff_price = Decimal(str(eff))
         price = (eff_price * quote.qty).quantize(_PRICE_QUANT, rounding=ROUND_HALF_UP)
         out[store_id] = {
@@ -1622,7 +1669,7 @@ async def _ean_line_prices(
                 "wholesale_case": bool(pack and pack[2]),
             },
             "price": float(price),
-            "payable": is_payable_retail(name, bool(pack and pack[2]), True),
+            "payable": True,  # Only payable quotes enter the index.
         }
 
     return out, True, eligible
@@ -1995,9 +2042,7 @@ async def basket_lines_response(
                 # wholesale-case AND no loyalty/conditional marker);
                 # `chain_data_date` = the chain's newest accepted price date
                 # (null when the probe failed). Ranking/totals unchanged.
-                payload_line["payable"] = best is not None and is_payable_retail(
-                    best.name, best.wholesale_case, True
-                )
+                payload_line["payable"] = best is not None
                 payload_line["chain_data_date"] = store_chain_data_date
             else:  # EanLine
                 payload_line["query"] = None

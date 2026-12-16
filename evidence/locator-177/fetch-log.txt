@@ -8,3 +8,11 @@
 2026-12-08T21:49:50+01:00 GET https://ntl.hr/prodajna-mjesta/ 200 342469
 2026-12-08T21:50:16+01:00 GET https://ntl.hr/robots.txt 200 360
 2026-12-08T21:50:22+01:00 GET https://ntl.hr/prodajna-mjesta/ 200 342469
+2026-12-17T00:00:17+01:00 GET https://konzum.hr/robots.txt 200 23
+2026-12-17T00:00:17+01:00 GET https://konzum.hr/a 500 4
+2026-12-17T00:00:19+01:00 GET https://konzum.hr/a 302 0
+2026-12-17T00:00:19+01:00 GET https://konzum.hr/b 200 17
+2026-12-17T00:00:19+01:00 GET https://konzum.hr/img.jpg 200 100
+2026-12-17T00:00:20+01:00 GET https://konzum.hr/robots.txt 200 23
+2026-12-17T00:00:25+01:00 GET https://konzum.hr/robots.txt 200 23
+2026-12-17T00:00:31+01:00 GET https://konzum.hr/robots.txt 200 23

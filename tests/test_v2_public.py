@@ -61,18 +61,21 @@ def seeded(dbq):
         JOIN public.prices p ON p.chain_product_id = cp.id
         JOIN public.chains c ON c.id = cp.chain_id
         WHERE c.code = 'lidl' AND p.anchor_price IS NOT NULL
+          AND p.price_date = $1
           AND NOT EXISTS (
               SELECT 1
               FROM public.chain_products cp2
               JOIN public.prices p2 ON p2.chain_product_id = cp2.id
               WHERE cp2.product_id = pr.id
+                AND p2.price_date = $1
                 AND p2.anchor_price IS NOT NULL
                 AND p2.anchor_price_date IS NULL
           )
         GROUP BY pr.ean
         ORDER BY count(*) DESC, pr.ean
         LIMIT 1
-        """
+        """,
+        DATA_DAY,
     )
     # A Lidl EAN sold in MANY Zagreb stores AND nationally — for town scoping.
     popular = dbq(
@@ -93,7 +96,7 @@ def seeded(dbq):
                 FROM public.prices p
                 JOIN public.chain_products cp ON cp.id = p.chain_product_id
                 WHERE cp.chain_id = (SELECT id FROM lidl)
-                  AND p.price_date <= CURRENT_DATE
+                  AND p.price_date <= $2
                 ORDER BY p.chain_product_id, p.store_id, p.price_date DESC
              )
         SELECT cp.product_id, pr.ean,
@@ -113,6 +116,7 @@ def seeded(dbq):
         LIMIT 5
         """.format(eff=EFF),
         TOWN,
+        DATA_DAY,
     )
     assert anchor, (
         "seed DB has no lidl anchor_price EAN whose anchor rows are all "
@@ -309,7 +313,10 @@ def test_parse_base_quantity():
 
 
 def test_product_response_carries_unit_fields(client, seeded):
-    body = client.get(f"/v2/products/{seeded['town_ean']}/").json()
+    body = client.get(
+        f"/v2/products/{seeded['town_ean']}/", params={"date": DATA_DAY}
+    ).json()
+    assert body["chains"]
     assert "unit" in body and "base_quantity" in body
     for ch in body["chains"]:
         assert "unit" in ch and "raw_unit" in ch and "quantity" in ch
@@ -324,7 +331,7 @@ def test_product_response_carries_unit_fields(client, seeded):
 
 def test_reference_price_exposed(client, dbq, seeded):
     ean = seeded["anchor_ean"]
-    body = client.get(f"/v2/products/{ean}/").json()
+    body = client.get(f"/v2/products/{ean}/", params={"date": DATA_DAY}).json()
     anchored = [ch for ch in body["chains"] if ch["reference_price"] is not None]
     assert anchored, f"no chain exposed reference_price for {ean}"
     for ch in anchored:
@@ -345,9 +352,11 @@ def test_reference_price_exposed(client, dbq, seeded):
             JOIN public.products pr ON pr.id = cp.product_id
             JOIN public.chains c ON c.id = cp.chain_id
             WHERE pr.ean = $1 AND c.code = $2 AND p.anchor_price IS NOT NULL
+              AND p.price_date = $3
             """,
             ean,
             ch["chain"],
+            DATA_DAY,
         )
         assert rows, "anchor rows vanished between discovery and assertion"
         newest = max(r["anchor_price_date"] for r in rows)
@@ -366,13 +375,15 @@ def test_reference_price_exposed(client, dbq, seeded):
 def test_product_detail_town_scoping(client, dbq, seeded):
     ean = seeded["town_ean"]
 
-    national = client.get(f"/v2/products/{ean}/").json()
-    town = client.get(f"/v2/products/{ean}/", params={"town": TOWN}).json()
+    national = client.get(f"/v2/products/{ean}/", params={"date": DATA_DAY}).json()
+    town = client.get(
+        f"/v2/products/{ean}/", params={"town": TOWN, "date": DATA_DAY}
+    ).json()
 
     nat_lidl = next(ch for ch in national["chains"] if ch["chain"] == "lidl")
     town_lidl = next(ch for ch in town["chains"] if ch["chain"] == "lidl")
 
-    # Independent SQL: latest price per store <= today, town vs national.
+    # Independent SQL: latest price per store as of DATA_DAY, town vs national.
     exp_nat = dbq(
         """
         WITH latest AS (
@@ -381,7 +392,7 @@ def test_product_detail_town_scoping(client, dbq, seeded):
             JOIN public.chain_products cp ON cp.id = p.chain_product_id
             JOIN public.products pr ON pr.id = cp.product_id
             JOIN public.chains c ON c.id = cp.chain_id
-            WHERE pr.ean = $1 AND c.code = 'lidl' AND p.price_date <= CURRENT_DATE
+            WHERE pr.ean = $1 AND c.code = 'lidl' AND p.price_date <= $2
               AND p.available IS DISTINCT FROM FALSE
             ORDER BY p.chain_product_id, p.store_id, p.price_date DESC)
         SELECT min(eff) AS min_price, max(eff) AS max_price,
@@ -389,6 +400,7 @@ def test_product_detail_town_scoping(client, dbq, seeded):
         FROM latest
         """.format(eff=EFF),
         ean,
+        DATA_DAY,
     )[0]
     exp_town = dbq(
         """
@@ -405,7 +417,7 @@ def test_product_detail_town_scoping(client, dbq, seeded):
             JOIN public.chain_products cp ON cp.id = p.chain_product_id
             JOIN public.products pr ON pr.id = cp.product_id
             JOIN public.chains c ON c.id = cp.chain_id
-            WHERE pr.ean = $1 AND c.code = 'lidl' AND p.price_date <= CURRENT_DATE
+            WHERE pr.ean = $1 AND c.code = 'lidl' AND p.price_date <= $3
               AND p.store_id IN (SELECT store_id FROM town_stores)
               AND p.available IS DISTINCT FROM FALSE
             ORDER BY p.chain_product_id, p.store_id, p.price_date DESC)
@@ -415,6 +427,7 @@ def test_product_detail_town_scoping(client, dbq, seeded):
         """.format(eff=EFF),
         ean,
         TOWN,
+        DATA_DAY,
     )[0]
 
     assert float(nat_lidl["min_price"]) == float(exp_nat["min_price"])
@@ -472,12 +485,13 @@ def test_search_town_scope(client, dbq, seeded):
     )[0]["name"]
     q = name.split()[0]
     town_results = client.get(
-        "/v2/search/", params={"q": q, "chains": "lidl", "town": TOWN, "limit": 20}
+        "/v2/search/",
+        params={"q": q, "chains": "lidl", "town": TOWN, "limit": 20, "date": DATA_DAY},
     ).json()["products"]
     assert town_results
     for p in town_results:
         national = client.get(
-            f"/v2/products/{p['ean']}", params={"chains": "lidl"}
+            f"/v2/products/{p['ean']}", params={"chains": "lidl", "date": DATA_DAY}
         ).json()
         assert p["chains"]
         national_stores = sum(ch["n_stores"] for ch in national["chains"])
