@@ -149,25 +149,26 @@ def test_resolver_ci():
     assert not job.get("continue-on-error")
     steps = job["steps"]
     assert all("if" not in step and not step.get("continue-on-error") for step in steps)
-    (web,) = [
-        step["with"]
-        for step in steps
-        if step.get("uses", "").startswith("actions/checkout@")
-        and step.get("with", {}).get("repository") == "bureksirovic-web/necesrazbojnice"
-    ]
-    assert re.fullmatch(r"[0-9a-f]{40}", web["ref"])
-    (stage,) = [
+    # Luna #652 r7: the job is self-contained — no private-repo checkout, no
+    # CJENA_WEB_READ_TOKEN; the resolver runs against the committed snapshot.
+    checkouts = [
         step
         for step in steps
-        if step.get("name") == "Stage the frozen resolver test into the web checkout"
+        if step.get("uses", "").startswith("actions/checkout@")
     ]
-    assert "tests/scan_frozen" in stage["run"]
+    assert all("repository" not in step.get("with", {}) for step in checkouts)
+    assert not any(
+        "CJENA_WEB_READ_TOKEN" in str(step.get("with", {})) for step in steps
+    )
+    assert (scan.FIXTURES / "web-snapshot/app/scan/resolve/route.ts").is_file()
+    (pnpm_setup,) = [
+        step for step in steps if step.get("uses", "").startswith("pnpm/action-setup@")
+    ]
+    assert pnpm_setup["with"]["package_json_file"] == "tests/fixtures/scan_frozen/package.json"
     (replay,) = [step for step in steps if step.get("id") == "replay"]
-    assert replay["working-directory"] == f"{web['path']}/web"
+    assert replay["working-directory"] == "tests/fixtures/scan_frozen"
     assert replay["run"].strip() == (
-        "node_modules/.bin/vitest run --config vitest.config.ts "
-        "--configLoader native --no-cache --no-fsModuleCache "
-        "tests/scan_frozen/resolve.test.ts"
+        "pnpm exec vitest run --config vitest.config.ts resolve.test.ts"
     )
     assert job["outputs"]["replay"] == "${{ steps.replay.outcome }}"
     gate = workflow["jobs"]["scan-resolver-required"]
