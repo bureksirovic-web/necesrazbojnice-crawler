@@ -214,13 +214,24 @@ jobs:
           Q -d cjena_api_test -c "GRANT CONNECT ON DATABASE cjena_api_test TO cjena_rw; GRANT USAGE ON SCHEMA public TO cjena_rw; GRANT SELECT, INSERT, UPDATE, DELETE, TRUNCATE ON ALL TABLES IN SCHEMA public TO cjena_rw; GRANT USAGE, SELECT, UPDATE ON ALL SEQUENCES IN SCHEMA public TO cjena_rw; GRANT USAGE ON SCHEMA cjena TO cjena_rw; GRANT SELECT, INSERT, UPDATE, DELETE ON cjena.fold_runs TO cjena_rw; GRANT SELECT, INSERT, UPDATE ON cjena.chain_latest_price TO cjena_rw; ALTER DEFAULT PRIVILEGES FOR ROLE postgres IN SCHEMA public GRANT SELECT, INSERT, UPDATE, DELETE, TRUNCATE ON TABLES TO cjena_rw; ALTER DEFAULT PRIVILEGES FOR ROLE postgres IN SCHEMA public GRANT USAGE, SELECT, UPDATE ON SEQUENCES TO cjena_rw"
           Q -d cjena_register_test -c "GRANT CONNECT ON DATABASE cjena_register_test TO cjena_reg; GRANT USAGE ON SCHEMA public TO cjena_reg; GRANT INSERT, SELECT ON TABLE public.users TO cjena_reg; GRANT USAGE ON SEQUENCE public.users_id_seq TO cjena_reg"
 
-          # Apply the production migration to the seeded databases once the
-          # restricted reader and importer roles exist.
-          for db in cjena_api_test cjena; do
-            Q -d "$db" -f service/db/migrations/2026-12-10_current_store_prices.sql
-          done
+            # Apply the production migration to the seeded databases once the
+            # restricted reader and importer roles exist.
+            for db in cjena_api_test cjena; do
+              Q -d "$db" -f service/db/migrations/2026-12-10_current_store_prices.sql
+            done
+            echo "current_store_prices projection migrated"
 
-          # 5) Credential files in the rig's systemd-creds format, so the
+            # 4b) crawler#645: the stage-2 exact-EAN cart oracle seed slice
+            #     (towns djakovo/zagreb/gornji-bogicevci + the 18 fixture EANs,
+            #     generated from the frozen pilot DB). Loaded after the base
+            #     seed and the projection migration; it renames the base
+            #     chains to '-stage2-base' and inserts its own at ids >= 100000.
+            for db in cjena_api_test cjena; do
+              Q -d "$db" -f service/db/cjena_seed_stage2.sql
+            done
+            echo "stage-2 cart oracle seed loaded"
+
+            # 5) Credential files in the rig's systemd-creds format, so the
           #    suite's existing resolution paths (sudo systemd-creds
           #    decrypt /etc/cjena/*.cred in tests/conftest.py,
           #    tests/test_add_ean_112.py, tests/test_fold_visibility.py,

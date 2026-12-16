@@ -97,6 +97,16 @@ def test_stage2_exact_carts(client, dbq, monkeypatch, tmp_path):
         bl, "dt", type("dt", (), {"date": _FrozenDate, "datetime": dt.datetime})
     )
 
+    # The session-scoped client fixture imports service.routers.v2 lazily;
+    # when an earlier test file already imported it, the module-level limiter
+    # was built from the default budget (120/min) instead of conftest's
+    # 100_000. This test issues ~63 requests; reset it like conftest does.
+    from service.ratelimit import SlidingWindowRateLimiter
+    from service.routers import v2 as v2mod
+
+    v2mod._limiter = SlidingWindowRateLimiter(100_000)
+    v2mod._ssr_limiter = SlidingWindowRateLimiter(100_000)
+
     # --- synthetic ZIP control: pins the pricing rule end to end ----------
     spec = importlib.util.spec_from_file_location(
         "stage2_cart_oracle",
