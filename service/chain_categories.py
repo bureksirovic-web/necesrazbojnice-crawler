@@ -41,6 +41,8 @@ CHAIN_CATEGORIES: dict[str, str] = {
     "bipa": "drugstore",
     # Bio& bio: organic grocery chain (hr#902 coverage sweep #884).
     "biobio": "grocery",
+    # Slavonija-Bošković: grocery chain, 150+ stores (hr#903).
+    "boskovic": "grocery",
     "boso": "grocery",
     "branka": "grocery",
     "brodokomerc": "grocery",

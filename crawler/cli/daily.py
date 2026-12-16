@@ -411,6 +411,12 @@ EXPECTED: dict[str, tuple[int, int, int]] = {
     # webshop store. Hand-update after the first full run (#23, #643
     # pattern); the entry is a documented lower bound.
     "biobio": (1, 3046, 3046),
+    # Slavonija-Bošković (bureksirovic-web/necesrazbojnice-crawler#651).
+    # 145 distinct PJ store tokens in the directory index at probe
+    # 2026-12-16 (1445 published files); per-store counts vary — the
+    # PJ03 Vinkovci capture (fixture) carries 4903 rows. Lower bound
+    # only; hand-update after the first full run (#23/#643 pattern).
+    "boskovic": (1, 4903, 4903),
     # Ljekarne Diabpharm (bureksirovic-web/necesrazbojnice-crawler#452).
     # Measured on the live site 2026-12-12
     # (evidence/diabpharm/live-measurement.txt): the one shared CSV
