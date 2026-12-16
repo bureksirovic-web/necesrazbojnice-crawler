@@ -71,7 +71,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 from fastapi.responses import FileResponse
 from pydantic import BaseModel, BeforeValidator, Field
 
-from common.barcodes import global_ean_key, is_degenerate_ean, normalize_barcode
+from common.barcodes import global_ean_key, is_degenerate_ean, normalize_barcode, upce_to_upca
 from common.pivac_pack import pivac_egg_tray_count
 from crawler.store.photo_store import (
     find_stored_photo,
@@ -5317,6 +5317,32 @@ async def product_photo(
     )
 
 
+def _scan_key_candidates(ean: str) -> list[str]:
+    """Candidate storage keys for a scanned code, RAW FIRST.
+
+    cr#652 (Luna r14 finding 1): the web resolver tries the raw EAN-8 form
+    first and expands a raw UPC-E to its UPC-A as a fallback candidate
+    (pinned snapshot app/scan/resolve/route.ts scanCandidates). The crawler
+    API has no detector-format hint, so it mirrors that order: the
+    zero-stripped raw key first (8-digit products are keyed as-is, #183),
+    then the UPC-E expansion when the 8-digit code is a well-formed UPC-E
+    whose expansion check digit validates. The two keys differ only when the
+    code is a UPC-E; a genuine EAN-8 resolves on its raw key exactly as
+    before."""
+    key = normalize_barcode(ean) or ean
+    candidates = [key]
+    # A scanned UPC-E loses its leading zero under normalization (03810806 ->
+    # 3810806), so probe the zero-restored 8-digit form for the expansion.
+    probe = key.zfill(8) if key.isdigit() and len(key) in (7, 8) else None
+    if probe and len(probe) == 8:
+        expanded = upce_to_upca(probe)
+        if expanded:
+            expanded_key = normalize_barcode(expanded) or expanded
+            if expanded_key != key:
+                candidates.append(expanded_key)
+    return candidates
+
+
 async def _scan_aliases(product_id: int, ean: str) -> dict[int, str]:
     """Direct approved pairs only. Flag-off readers need no alias table."""
     if os.getenv("SCAN_ALIAS") != "1" or not global_ean_key(ean):
@@ -5383,11 +5409,18 @@ async def product_detail(
     if is_degenerate_ean(ean):
         raise HTTPException(status_code=404, detail=f"Product with EAN {ean} not found")
     effective_date = date or dt.date.today()
-    key = normalize_barcode(ean) or ean
-    product = await _v2db().fetchrow(
-        "SELECT id, ean, brand, name, quantity, unit FROM public.products WHERE ean = $1",
-        key,
-    )
+    # cr#652 (Luna r14 finding 1): try the raw key first, then the UPC-E
+    # expansion (the web resolver's candidate order).
+    product = None
+    key = None
+    for candidate in _scan_key_candidates(ean):
+        product = await _v2db().fetchrow(
+            "SELECT id, ean, brand, name, quantity, unit FROM public.products WHERE ean = $1",
+            candidate,
+        )
+        if product is not None:
+            key = candidate
+            break
     if product is None:
         raise HTTPException(status_code=404, detail=f"Product with EAN {ean} not found")
     # cjena-hr#607: the fallback provenance keys ride on the payload when
@@ -5998,6 +6031,12 @@ async def basket(
     ean_list = _parse_eans(eans)
     if not ean_list:
         raise HTTPException(status_code=400, detail="At least one EAN is required")
+    # cr#652 (Luna r14 finding 1): resolve each scanned code against its raw
+    # key first and its UPC-E expansion as fallback (the web resolver's
+    # candidate order). Unmatched codes keep their raw key for the item list
+    # and the unknown_eans report, exactly as before the expansion existed.
+    cand_by_ean = {e: _scan_key_candidates(e) for e in ean_list}
+    all_candidates = list(dict.fromkeys(c for cs in cand_by_ean.values() for c in cs))
     if len(ean_list) > MAX_BASKET_ITEMS:
         raise HTTPException(
             status_code=400,
@@ -6070,11 +6109,20 @@ async def basket(
     # listing (parity rule, issue #285).
     prod_rows = await _v2db().fetch(
         "SELECT id, ean, name FROM public.products WHERE ean = ANY($1::text[])",
-        ean_list,
+        all_candidates,
     )
     ean_by_product = {r["id"]: r["ean"] for r in prod_rows}
     found_eans = {r["ean"] for r in prod_rows}
-    unknown_eans = [e for e in ean_list if e not in found_eans]
+    unknown_eans = []
+    resolved_list: list[str] = []
+    for e in ean_list:
+        hit = next((c for c in cand_by_ean[e] if c in found_eans), None)
+        if hit is None:
+            unknown_eans.append(e)
+            resolved_list.append(e)  # raw key keeps the item visible, price null
+        else:
+            resolved_list.append(hit)
+    ean_list = resolved_list
     product_name_by_ean = {r["ean"]: r.get("name") for r in prod_rows}
 
     # Only expand a scan's one-item basket, never a multi-item list.

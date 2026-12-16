@@ -449,6 +449,58 @@ jobs:
           test "${{ needs.scan-resolver.result }}" = success &&
           test "${{ needs.scan-resolver.outputs.replay }}" = success
 
+  # Luna #652 r14 finding 2: the required gate above only checked the WEB
+  # resolver replay. The changed Python scan routes (product_detail /
+  # basket UPC-E expansion, common.barcodes.upce_to_upca) are exercised by
+  # tests/test_scan_frozen.py — the frozen-corpus replay through FastAPI +
+  # scratch PostgreSQL. Run them here with a live database so a regression
+  # in the changed routes blocks merge, not just the web snapshot.
+  scan-frozen-python:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    outputs:
+      replay: ${{ steps.pyreplay.outcome }}
+    permissions:
+      contents: read
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_DB: cjena_api_test
+          POSTGRES_PASSWORD: postgres
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+    env:
+      CJENA_CI_DSN: postgresql://postgres:postgres@localhost:5432/postgres
+      CJENA_REQUIRE_V2_DB: "1"
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Set up uv
+        run: curl -LsSf https://astral.sh/uv/install.sh | sh
+      - name: Install dependencies
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq libhunspell-dev
+          uv sync --dev
+      - name: Replay the frozen scan corpus through the changed Python routes
+        id: pyreplay
+        run: uv run pytest tests/test_scan_frozen.py -q
+
+  scan-frozen-python-required:
+    needs: scan-frozen-python
+    if: always()
+    runs-on: ubuntu-24.04
+    permissions: {}
+    steps:
+      - run: test "${{ needs.scan-frozen-python.result }}" = success
+
   grocery-scope:
     name: grocery-scope (crawler YAML == web grocery_chains.json)
     runs-on: ubuntu-24.04

@@ -248,18 +248,24 @@ def test_snapshot_coverage():
     assert all(len(ean) == 8 for ean in INPUTS["upc_e"] + INPUTS["ean_8"])
     assert all(len(ean) == 14 for ean in INPUTS["case_code"])
     offers = defaultdict(set)
+    # cr#652 (Luna r14 finding 1): raw UPC-E inputs whose expansion is a
+    # seeded product resolve end-to-end (raw key first, expansion fallback —
+    # the web resolver's candidate order); 01234514 stays a miss because its
+    # expansion (12100003454) is not in the corpus.
+    _resolved_upc_e = {"03810806", "11234511"}
     misses = (
         INPUTS["unknown"]
         + INPUTS["all_zero"]
         + INPUTS["own_brand"]
         + INPUTS["weighed"]
-        + INPUTS["upc_e"]
+        + [e for e in INPUTS["upc_e"] if e not in _resolved_upc_e]
     )
     hits = (
         INPUTS["chain_scoped"]
         + INPUTS["multi_chain"]
         + INPUTS["single_chain"]
         + INPUTS["expanded_upc_e"]
+        + [e for e in INPUTS["upc_e"] if e in _resolved_upc_e]
     )
     for town in ("djakovo", "zagreb", "gornji-bogicevci"):
         lines = (scan.FIXTURES / f"{town}.jsonl").read_bytes().splitlines()
