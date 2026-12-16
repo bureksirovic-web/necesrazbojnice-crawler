@@ -535,7 +535,9 @@ def read_overlays(
         if i < 2:
             for pid, row in rows.items():
                 prior = state.rows.get(pid)
-                if prior is None or float(row["confidence"]) > float(prior["confidence"]):
+                if prior is None or float(row["confidence"]) > float(
+                    prior["confidence"]
+                ):
                     state.rows[pid] = row
         else:
             # Newest-first: a product a NEWER dated file already answered
