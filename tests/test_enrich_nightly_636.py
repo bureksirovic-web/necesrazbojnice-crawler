@@ -178,35 +178,33 @@ INSERT INTO chain_prices (chain_product_id, price_date) VALUES
 
 def _fixture_dump(tmp_path) -> str:
     """OFF dump fixture: one fresh label-facts+photo row, one fresh
-    photo-only row, one quarantined recent-edit row, one missing-timestamp
-    row."""
+    photo-only row via the image_url fallback, one nutrition-only row
+    (NOT label_facts), one quarantined recent-edit row, one
+    missing-timestamp row."""
     dump = tmp_path / "off.csv.gz"
     rows = [
-        # code, last_modified_t, ingredients_text, nutrition, image_front_url
+        # code, last_modified_t, ingredients_text, nutrition, image_front_url, image_url
         (
             "07613287379306",
             "1794787200",
             "Milk, salt",
             '{"energy_kcal":64}',
             "https://images.openfoodfacts.org/a.jpg",
+            "",
         ),
         (
             "04006381333931",
             "1794787200",
             "",
             "",
+            "",
             "https://images.openfoodfacts.org/b.jpg",
         ),
-        (
-            "0000000000001",
-            "1799999999",
-            "Stale edit",
-            "",
-            "",
-        ),  # edited <30d before snapshot
-        ("0000000000002", "", "No timestamp", "", ""),
+        ("0000000000003", "1794787200", "", '{"energy_kcal":10}', "", ""),
+        ("0000000000001", "1799999999", "Stale edit", "", "", ""),
+        ("0000000000002", "", "No timestamp", "", "", ""),
     ]
-    body = "code\tlast_modified_t\tingredients_text\tnutrition\timage_front_url\n"
+    body = "code\tlast_modified_t\tingredients_text\tnutrition\timage_front_url\timage_url\n"
     body += "".join("\t".join(r) + "\n" for r in rows)
     with gzip.open(dump, "wt", encoding="utf-8") as fh:
         fh.write(body)
@@ -219,7 +217,10 @@ def test_scan_off_matched_quarantine_and_fields(tmp_path):
     dump = _fixture_dump(tmp_path)
     fields = scan_off_matched(__import__("pathlib").Path(dump), RUN_DATE)
     # 1794787200 = 2026-11-16 ~30d before 2026-12-16 -> qualifies.
+    # label_facts == ingredients_text (ceiling definition); the
+    # nutrition-only row does NOT count.
     assert fields["label_facts"] == {"7613287379306"}
+    # photo counts the image_url fallback too.
     assert fields["photo"] == {"7613287379306", "4006381333931"}
 
 
@@ -255,6 +256,18 @@ def test_scoreboard_written_per_field_and_chain(tmp_path):
     assert report["targets"] == {"label_facts": 10_000, "photo": 20_900}
     assert report["met"]["label_facts"] is False  # 1 < 10,000
     assert report["met"]["photo"] is False  # decode count not supplied
+
+    # Luna r1: a leading-zero catalogue EAN matches the normalized OFF set
+    # per chain as well.
+    lz_rows = [("boso", "07613287379306", 4)]
+    lz_report = build_scoreboard(
+        lz_rows, {"label_facts": {"7613287379306"}, "photo": set()}, RUN_DATE
+    )
+    assert lz_report["per_chain"]["boso"]["label_facts"] == {
+        "products": 1,
+        "listings": 4,
+    }
+    assert lz_report["label_facts"] == {"products": 1, "listings": 4}
 
     md_path, json_path = write_scoreboard(tmp_path, report)
     assert md_path.exists() and json_path.exists()

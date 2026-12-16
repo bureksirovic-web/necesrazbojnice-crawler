@@ -174,11 +174,15 @@ def scan_off_matched(off_dump: Path, snapshot: date) -> dict[str, set[str]]:
             if ts is None or ts > dump_midnight or ts > dump_midnight - 30 * 86400:
                 continue  # quarantined: missing/malformed/future/recent
             seen.add(code)
-            if (row.get("ingredients_text") or "").strip() or (
-                row.get("nutrition") or ""
-            ).strip() not in ("", "{}"):
+            # Same field definition as ceiling.scan_off (Luna r1):
+            # label_facts == ingredients_text present.
+            if (row.get("ingredients_text") or "").strip():
                 fields["label_facts"].add(code)
-            if (row.get("image_front_url") or "").strip():
+            # Importer parity (Luna r1): image_front_url first, then
+            # image_url — the same fallback off_import uses.
+            if (row.get("image_front_url") or "").strip() or (
+                row.get("image_url") or ""
+            ).strip():
                 fields["photo"].add(code)
     return fields
 
@@ -204,23 +208,28 @@ def build_scoreboard(
     """Per-field and per-chain coverage, by count and listing-weighted."""
     # Catalogue EANs are raw DB values; OFF match sets are normalized —
     # key the listings by the normalized barcode so leading-zero EANs match.
+    # Catalogue EANs are raw DB values; OFF match sets are normalized —
+    # key the listings by the normalized barcode so leading-zero EANs match
+    # (Luna r1: globally AND per chain).
     listings_by_ean: dict[str, int] = {}
-    for _chain, ean, listings in catalogue_rows:
+    norm_ean_by_chain: dict[str, set[str]] = {}
+    for chain, ean, listings in catalogue_rows:
         norm = normalize_barcode(ean) or ean
         listings_by_ean[norm] = listings_by_ean.get(norm, 0) + listings
+        norm_ean_by_chain.setdefault(chain, set()).add(norm)
     catalogue_eans = set(listings_by_ean)
 
     def _block(matched: set[str], chain: str | None = None) -> dict:
-        hit = matched & (
-            {e for c, e, _l in catalogue_rows if c == chain}
-            if chain is not None
-            else catalogue_eans
-        )
-        listings = (
-            sum(lst for c, e, lst in catalogue_rows if c == chain and e in hit)
-            if chain is not None
-            else sum(listings_by_ean[e] for e in hit)
-        )
+        if chain is not None:
+            hit = matched & norm_ean_by_chain.get(chain, set())
+            listings = sum(
+                lst
+                for c, e, lst in catalogue_rows
+                if c == chain and (normalize_barcode(e) or e) in hit
+            )
+        else:
+            hit = matched & catalogue_eans
+            listings = sum(listings_by_ean[e] for e in hit)
         return {"products": len(hit), "listings": listings}
 
     per_chain: dict[str, dict] = {}

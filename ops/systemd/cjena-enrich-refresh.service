@@ -2,6 +2,11 @@
 # importer over the catalogue so refreshed OFF rows replace stale facts.
 # Respects the 30-day crowd-edit quarantine and the allergen age rule;
 # terminal arrival outcomes are never overwritten (ON CONFLICT DO NOTHING).
+# Luna r1: systemd does not run ExecStart through a shell — the date comes
+# from the %F specifier, and the importer's required --csv/--dsn are passed
+# explicitly (the DSN from the operator-managed env file, same pattern as
+# cjena-facts: LoadCredential + $CREDENTIALS_DIRECTORY is the crawl unit's;
+# off_import takes the DSN as an argument, so the operator provides it here).
 [Unit]
 Description=Cjena weekly enrichment refresh (existing records)
 After=cjena-crawl.service
@@ -9,6 +14,7 @@ After=cjena-crawl.service
 [Service]
 Type=oneshot
 WorkingDirectory=/home/tomi/cjena-crawler
+EnvironmentFile=/etc/cjena/enrich-refresh.env
 LoadCredentialEncrypted=importer-db-password.cred:/etc/cjena/importer-db-password.cred
-ExecStart=/home/tomi/.local/bin/uv run python scripts/off_import.py --dump-date $(date +\%F)
+ExecStart=/home/tomi/.local/bin/uv run python scripts/off_import.py --dump-date %F --csv /mnt/e/cjena/opendata/off/raw/off-products.csv.gz --dsn ${ENRICH_REFRESH_DSN}
 User=tomi
