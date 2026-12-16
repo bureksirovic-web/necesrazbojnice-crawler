@@ -522,6 +522,37 @@ def test_roto_salt_reviewed_case_without_family():
     assert parity["unit_price_min"] == pytest.approx(4.89)
 
 
+def test_roto_salt_decorated_unit_token_resolves_family():
+    # Luna #649 r2: a decorated unit token ("KG." with a trailing dot, as
+    # pack_size.py's normalization accepts) must resolve the family like the
+    # bare token. The old exact alias lookup missed it, discarded the
+    # reviewed total (10 kg) and let the listing-parse fallback publish the
+    # raw listing quantity instead (0.01 kg). Red first: pre-fix the row
+    # carried base_quantity 0.01.
+    cp = _listing("Kava aromaticna", "0.01 KG.", "KG.")
+    cp["code"] = "90649336"
+    price = _price("48.90", "4.89")
+    pack = OfferPack(
+        chain_product_id=1,
+        family=None,
+        inner_qty=Decimal("0.01"),
+        pack_count=1000,
+        size=Decimal("10"),
+        wholesale_case=False,
+        evidence="quantity",
+        price_dependent=False,
+        price_basis_date=None,
+        input_hash="h",
+    )
+
+    row = _aggregate_chains([cp], [price], {1: "roto"}, packs_by_cp={1: pack})["roto"][
+        0
+    ]
+    assert row["base_quantity"] == pytest.approx(10.0)
+    assert row["unit"] == "kg"
+    assert row["unit_price_min"] == pytest.approx(4.89)
+
+
 # #648 edge cases (guide checklist): the no-reviewed-row path keeps the
 # existing 1,000 x 0.002 kg listing-parse calculation, an explicit family
 # keeps its own base unit, a missing size derives the total from

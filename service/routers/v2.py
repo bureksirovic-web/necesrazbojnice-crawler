@@ -149,6 +149,7 @@ from service.pack_size import (
     _NAME_OUTER_PACK_RE,
     _PLAUSIBLE_QUANTITY_RANGE,
     _UNIT_ALIASES as _PACK_SIZE_UNITS,
+    _normalise_unit,
     canonicalise_pack,
     is_notebook,
     is_piece_goods,
@@ -1515,10 +1516,15 @@ def _reviewed_pack_inputs(
         # reinterpret the total in the listing's raw unit ("g" would read the
         # 2 kg case total as 2 g = 0.002 kg and publish 4,890 EUR/kg). An
         # unresolvable unit token keeps None (today's parse fallback).
-        token = ((head or {}).get("unit") or "").strip().lower()
-        measure = _PACK_SIZE_UNITS.get(token)
-        if measure is not None:
-            unit = _REVIEWED_FAMILY_UNIT.get(measure[0].value)
+        # Luna #649 r2: resolve the family with pack_size.py's OWN unit
+        # normalization (_normalise_unit: whole-string alias, annotation,
+        # punctuation split — "KOM." resolves like "kom"), not a bare exact
+        # alias lookup that misses decorated tokens; the reviewed total is
+        # otherwise discarded and the listing-parse fallback can publish the
+        # wrong size.
+        resolved = _normalise_unit((head or {}).get("unit"))
+        if resolved is not None:
+            unit = _REVIEWED_FAMILY_UNIT.get(resolved[0].value)
     if not unit:
         return None
     return str(size), unit
