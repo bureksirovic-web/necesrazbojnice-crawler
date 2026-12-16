@@ -363,6 +363,7 @@ async def main():
         )
         vals = []
         seen_price_keys = set()
+        fixture_price_keys = set()
         for r in price_rows:
             cpid = cp_map.get((r["chain_product_id"], None))
             # resolve chain_product -> chain_id via cp_rows
@@ -374,6 +375,7 @@ async def main():
             if pkey in seen_price_keys:
                 continue
             seen_price_keys.add(pkey)
+            fixture_price_keys.add(pkey)
             vals.append(
                 f"({cpid}, {r['store_id']}, {q(r['price_date'])}, "
                 f"{r['regular_price'] if r['regular_price'] is not None else 'NULL'}, "
@@ -426,6 +428,8 @@ async def main():
         )
         vals = []
         for r in kp_prices:
+            if (r["chain_product_id"], r["store_id"], r["price_date"]) in fixture_price_keys:
+                continue
             vals.append(
                 f"({r['chain_product_id']}, {r['store_id']}, {q(r['price_date'])}, "
                 f"{r['regular_price'] if r['regular_price'] is not None else 'NULL'}, "
@@ -450,15 +454,13 @@ async def main():
             """
 INSERT INTO cjena.current_store_prices (
     store_id, chain_product_id, product_id, chain_id, price_date,
-    regular_price, special_price, eff_price, unit_price, best_price_30,
+    regular_price, special_price, unit_price, best_price_30,
     anchor_price, anchor_price_date, special_sale_type, available
 )
 SELECT latest.store_id, latest.chain_product_id, cp.product_id, cp.chain_id,
        latest.price_date, COALESCE(latest.regular_price, latest.special_price),
        latest.special_price,
-       LEAST(COALESCE(latest.regular_price, latest.special_price),
-             COALESCE(latest.special_price, latest.regular_price)),
-       latest.unit_price, latest.best_price_30, latest.anchor_price,
+                latest.unit_price, latest.best_price_30, latest.anchor_price,
        latest.anchor_price_date, latest.special_sale_type, latest.available
 FROM (
     SELECT DISTINCT ON (p.chain_product_id, p.store_id) p.*
