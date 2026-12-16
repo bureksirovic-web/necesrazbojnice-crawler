@@ -161,3 +161,31 @@ def test_load_publish_evidence_parses(tmp_path):
     rows = load_publish_evidence(ev)
     assert rows[0].chain == "x"
     assert not rows[0].qualifies()
+
+
+def test_morning_check_picks_latest_by_file_order(tmp_path):
+    # Luna #666 r2: max-by-id would store "pub-9" over "pub-10"; the
+    # exposure must be the LAST qualifying publish in file order.
+    led, clock = make_ledger(tmp_path)
+    ev = write_ev(
+        tmp_path,
+        [
+            {
+                "chain": "konzum",
+                "publish_id": "pub-9",
+                "complete": True,
+                "fresh": True,
+                "coverage_ok": True,
+            },
+            {
+                "chain": "konzum",
+                "publish_id": "pub-10",
+                "complete": True,
+                "fresh": True,
+                "coverage_ok": True,
+            },
+        ],
+    )
+    res = morning_check(led, "konzum.hr", "konzum", ev)
+    assert res["exposure"] == "pub-10"
+    led.close()

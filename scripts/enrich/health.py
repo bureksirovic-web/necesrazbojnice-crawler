@@ -62,7 +62,9 @@ def morning_check(
         reason = f"no qualifying price publish for {chain} the night of {host}"
         ledger.halt_host(host, reason)
         return {"host": host, "halted": True, "reason": reason}
-    latest = max(good, key=lambda e: e.publish_id)
+    # Luna #666 r2: latest = last in file order (the publish sequence),
+    # not max-by-id — string ordering puts "pub-9" after "pub-10".
+    latest = good[-1]
     ledger.set_exposure(host, latest.publish_id)
     return {"host": host, "halted": False, "exposure": latest.publish_id}
 
