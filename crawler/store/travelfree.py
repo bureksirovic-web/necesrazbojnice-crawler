@@ -398,7 +398,10 @@ class TravelfreeCrawler(BaseCrawler):
             day = date - datetime.timedelta(days=back)
             day_stamp = day.strftime("%d%m%Y")
             res = _hit(day_stamp + FIXED_TIME)
-            if res is None:
+            if res is None and back == 1:
+                # Only yesterday gets the band sweep (Luna #664 r8): a prior
+                # day's file published at a drifted time is caught there; older
+                # days stay fixed-time-only so the backscan is bounded.
                 day_band = [
                     f"{day_stamp}{h:02d}{m:02d}{s:02d}"
                     for h in FALLBACK_HOURS
