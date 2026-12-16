@@ -6,6 +6,7 @@ Proving command: uv run pytest --noconftest tests/test_enrich_schema.py
 from __future__ import annotations
 
 from pathlib import Path
+from typing import Any
 
 import pytest
 import yaml
@@ -14,7 +15,7 @@ from scripts.enrich.schema import RegisterError, load_register, validate_source
 
 FIXTURE = Path(__file__).parent / "fixtures" / "enrich" / "enrich_sources.yaml"
 
-VALID = {
+VALID: dict[str, Any] = {
     "id": "off",
     "terms_url": "https://world.openfoodfacts.org/terms-of-use",
     "saved_copy_path": "terms/off-2026-12-15.md",
