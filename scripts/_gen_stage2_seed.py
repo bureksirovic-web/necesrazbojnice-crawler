@@ -428,7 +428,11 @@ async def main():
         )
         vals = []
         for r in kp_prices:
-            if (r["chain_product_id"], r["store_id"], r["price_date"]) in fixture_price_keys:
+            if (
+                r["chain_product_id"],
+                r["store_id"],
+                r["price_date"],
+            ) in fixture_price_keys:
                 continue
             vals.append(
                 f"({r['chain_product_id']}, {r['store_id']}, {q(r['price_date'])}, "
