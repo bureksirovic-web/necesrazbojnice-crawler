@@ -303,16 +303,18 @@ def test_metro_10l_case_publishes_per_litre_price(client_factory):
         "/v2/products/3850171710119/", params={"date": CLAIM_DATE.isoformat()}
     )
     assert r.status_code == 200, r.text
-    row = r.json()["chains"][0]
+    # #679 omits the wholesale price from scans. The full catalog still
+    # lists it with its wholesale label and the correct unit price.
+    assert r.json()["chains"] == []
+    from service.routers import v2
+
+    (row,) = v2._aggregate_chains(db.cp_rows, db.latest_rows, {31: "metro"})["metro"]
+    assert row["wholesale_case"] and not row["payable"]
     assert row["unit"] == "L"
     assert row["min_price"] == pytest.approx(15.75)
     assert row["base_quantity"] == pytest.approx(10)
     assert row["unit_price_min"] == pytest.approx(1.575)
     assert row["unit_price_min"] != row["min_price"]
-    # The product-level pack travels with the canonical one.
-    body = r.json()
-    assert body["base_quantity"] == pytest.approx(10)
-    assert body["unit"] == "L"
 
 
 def test_metro_15l_case_publishes_per_litre_price(client_factory):
@@ -325,7 +327,13 @@ def test_metro_15l_case_publishes_per_litre_price(client_factory):
         "/v2/products/3858882210034/", params={"date": CLAIM_DATE.isoformat()}
     )
     assert r.status_code == 200, r.text
-    row = r.json()["chains"][0]
+    # #679 omits the wholesale price from scans. The full catalog still
+    # lists it with its wholesale label and the correct unit price.
+    assert r.json()["chains"] == []
+    from service.routers import v2
+
+    (row,) = v2._aggregate_chains(db.cp_rows, db.latest_rows, {31: "metro"})["metro"]
+    assert row["wholesale_case"] and not row["payable"]
     assert row["unit"] == "L"
     assert row["min_price"] == pytest.approx(25.04)
     assert row["base_quantity"] == pytest.approx(15)

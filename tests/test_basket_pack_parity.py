@@ -122,7 +122,11 @@ class BasketDB(FakeDB):
             # fields.
             if "ANY($3::int[])" in sql:
                 wanted = set(args[2] or ())
-                return [r for r in self.latest_rows if r["store_id"] in wanted]
+                return [
+                    dict(r, price_date=args[1])
+                    for r in self.latest_rows
+                    if r["store_id"] in wanted
+                ]
             return self.latest_rows
         if "FROM public.chain_products" in sql:
             return self.cp_rows

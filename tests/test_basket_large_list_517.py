@@ -27,6 +27,7 @@ def quote(cp_id, store, price, *, regular=None, special=None, unit_price=None):
     return {
         "chain_product_id": cp_id,
         "store_id": store,
+        "price_date": DAY,
         "eff_price": price,
         "regular_price": price if regular is None else regular,
         "special_price": special,
@@ -193,7 +194,8 @@ def test_pivac_quote_basis_and_interleaved_ties_keep_distinct_store_order(monkey
             "wholesale_case": False,
         }
     ]
-    assert sorted(row["store_id"] for row, _, _ in calls) == [1, 3, 4, 5, 6, 7, 8, 9]
+    # Invalid prices (stores 6 and 8) never reach pack evaluation.
+    assert sorted(row["store_id"] for row, _, _ in calls) == [1, 3, 4, 5, 7, 9]
 
 
 def test_family_uses_distinct_stores_and_keeps_winner_and_suggestion_ties(monkeypatch):

@@ -277,7 +277,7 @@ def test_basket_and_search_agree_on_the_egg_ean(client_factory, monkeypatch):
             if "FROM public.chain_products" in sql:
                 return [{"id": 105777, "chain_id": 28, "product_id": 105777}]
             if "FROM public.prices" in sql:
-                return self.latest_rows
+                return [dict(row, price_date=args[1]) for row in self.latest_rows]
             return await super().fetch(sql, *args)
 
         async def fetchrow(self, sql, *args):

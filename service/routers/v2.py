@@ -90,6 +90,7 @@ from service.content_display import DisplayPolicy, is_family_authenticated
 from service.basket_lines import (
     BasketLinesRequest,
     BasketLinesResponse,
+    RetailEligibility,
     basket_lines_response,
     is_payable_retail,
 )
@@ -2024,7 +2025,9 @@ async def _latest_prices(
 
 
 def _cheapest_price_rows(
-    price_rows: list[dict[str, Any]], ean_by_cp: dict[int, str | None]
+    price_rows: list[dict[str, Any]],
+    ean_by_cp: Mapping[int, str | None],
+    eligible: RetailEligibility | None = None,
 ) -> dict[tuple[int, str], dict[str, Any]]:
     """(store_id, ean) → the CHEAPEST price row for that key. cjena-crawler#36.
 
@@ -2035,17 +2038,18 @@ def _cheapest_price_rows(
     internal code ordering of the price rows, and search could advertise one
     price while the basket charged another.
 
-    Rows with a NULL effective price are missing. Among priced rows, the
+    Ineligible observations are missing. Among eligible rows, the
     lowest effective price wins, with ties broken by lowest chain_product_id.
     """
 
     def _rank(row: dict[str, Any]) -> tuple[Any, int]:
         return row["eff_price"], row["chain_product_id"]
 
+    eligible = eligible or RetailEligibility(dt.date.today())
     index: dict[tuple[int, str], dict[str, Any]] = {}
     for row in price_rows:
         ean = ean_by_cp.get(row["chain_product_id"])
-        if not ean or row["eff_price"] is None:
+        if not ean or not eligible(row):
             continue
         key = (row["store_id"], ean)
         current = index.get(key)
@@ -3400,6 +3404,7 @@ async def _scan_missing_price_batches(
     date: dt.date,
     include_unavailable: bool,
     stores: dict[int, dict[str, Any]],
+    eligible: RetailEligibility | None = None,
 ) -> list[dict[str, Any]]:
     """The nearest-first batching price scan (cjena-crawler#272).
 
@@ -3448,6 +3453,8 @@ async def _scan_missing_price_batches(
             include_unavailable,
         )
         for row in rows:
+            if eligible is not None and not eligible(row):
+                continue
             key = key_by_listing[row["chain_product_id"]]
             current = nearest.get(key)
             if current is None or rank(row) < rank(current):
@@ -3463,6 +3470,7 @@ async def _nearby_prices_for_missing(
     latest: list[dict[str, Any]],
     date: dt.date,
     include_unavailable: bool,
+    eligible: RetailEligibility | None = None,
 ) -> list[dict[str, Any]]:
     priced = {
         key_by_listing.get(row["chain_product_id"])
@@ -3484,7 +3492,13 @@ async def _nearby_prices_for_missing(
         key=lambda row: (row["distance_m"], row["store_id"]),
     )[:NEARBY_STORE_CEILING]
     nearest = await _scan_missing_price_batches(
-        candidates, list(missing), key_by_listing, date, include_unavailable, stores
+        candidates,
+        list(missing),
+        key_by_listing,
+        date,
+        include_unavailable,
+        stores,
+        eligible,
     )
     # cjena-crawler#313 part 2 (Luna FIX, PR #371): ALSO consider stores in
     # polygon-adjacent municipalities. Additive and fail-open. The widened
@@ -3534,6 +3548,7 @@ async def _nearby_prices_for_missing(
             date,
             include_unavailable,
             stores,
+            eligible,
         )
         if widened_hits:
             # Merge under the endpoint's price-selection rule
@@ -3701,6 +3716,16 @@ async def _build_products_response(
         include_unavailable,
         validate_store_chain=True,
     )
+    chain_id_to_code = await _chain_id_to_code()
+    eligible = None
+    if with_akcija:
+        # Scan detail only. Filter before aggregation and before a local
+        # price can suppress the search for an eligible nearby offer.
+        listings = {cp["id"]: cp for cp in cp_rows}
+        eligible = RetailEligibility(
+            date, listings, await _reviewed_packs(sorted(listings)), chain_id_to_code
+        )
+        latest = [row for row in latest if eligible(row)]
     locations = scope.stores if scope is not None else None
     if scope is not None and search_store_id is None:
         ean_by_id = {p["id"]: global_ean_key(p["ean"]) or p["id"] for p in products}
@@ -3710,6 +3735,7 @@ async def _build_products_response(
             latest,
             date,
             include_unavailable,
+            eligible,
         )
         if nearby_prices:
             # Drop unpriced local rows for products now carrying a nearby offer.
@@ -3757,13 +3783,11 @@ async def _build_products_response(
                     HistoryRow(price_date=r["price_date"], price=r["eff_price"]),
                 )
             )
-    chain_id_to_code = await _chain_id_to_code()
-    # cr#597: ONE request-scoped reviewed-pack read keyed by the listings
-    # that can actually be QUOTED — the chain_product_ids of the price rows
-    # (Luna FIX: not every cp_row candidate; unpriced listings never reach
-    # the assembled response). The cr#579 basket-lines pattern; listings
-    # without a published pack row keep today's listing-name parse.
-    packs_by_cp = await _reviewed_packs(sorted({r["chain_product_id"] for r in latest}))
+    packs_by_cp = (
+        eligible.packs
+        if eligible
+        else await _reviewed_packs(sorted({r["chain_product_id"] for r in latest}))
+    )
 
     return _assemble_products(
         product_ids,
@@ -5187,74 +5211,70 @@ async def _product_price_fallback(
     if not listings:
         return fallback
     town = await _resolve_town(town_slug)
-    if town is not None and town["lat"] is not None and town["lon"] is not None:
-        latest_row = _LATEST_LISTING_STORE_SQL.format(
-            listing_id="cp.id", store_id="s.id", date="$2"
-        )
-        price = _EFF.format(a="p")
-        nearby = await _v2db().fetchrow(
-            f"""
-            SELECT cp.product_id, c.code AS chain, s.city, s.address, {price} AS price,
-                   p.price_date, earth_distance(s.earth_point, center.point) AS distance_m
-            FROM public.stores s
-            JOIN public.chains c ON c.id = s.chain_id
-            JOIN public.chain_products cp ON cp.chain_id = s.chain_id AND cp.id = ANY($1::int[])
-            CROSS JOIN LATERAL (SELECT ll_to_earth($3, $4) AS point) center
-            CROSS JOIN LATERAL ({latest_row}) p
-            WHERE s.earth_point IS NOT NULL
-              AND s.earth_point && earth_box(center.point, $5)
-              AND earth_distance(s.earth_point, center.point) <= $5
-              AND ($6::bool OR p.available IS DISTINCT FROM FALSE)
-              AND {price} > 0
-            ORDER BY distance_m, price, s.id, cp.id
-            LIMIT 1
-            """,
-            listings,
-            date,
-            town["lat"],
-            town["lon"],
-            radius_km * 1000,
-            include_unavailable,
-        )
-        if nearby is not None:
-            offer = dict(nearby)
-            source = aliases.get(offer.pop("product_id"))
-            fallback["nearby_offer"] = {
-                **offer,
-                **({"alias_ean": source["ean"]} if source else {}),
-                "price": _f(nearby["price"]),
-                "price_date": nearby["price_date"].isoformat(),
-            }
-    # Reuse the national product pricing rule (latest observation per
-    # listing/branch) while returning only the two bounds from PostgreSQL.
+    # Fetch each listing/store's latest observation once. A SQL LIMIT or
+    # min/max here could discard the eligible runner-up before the pack
+    # and promotion are checked. Non-geocoded stores count nationally.
     latest = _LATEST_PRICES_SQL.format(eff=_EFF.format(a="p"))
-    bounds = await _v2db().fetchrow(
+    rows = await _v2db().fetch(
         f"""
-        WITH national AS (
-            SELECT cp.product_id, min(eff_price) AS low, max(eff_price) AS high
-            FROM ({latest}) prices
-            JOIN public.chain_products cp ON cp.id = prices.chain_product_id
-            WHERE eff_price > 0
-            GROUP BY cp.product_id
-        )
-        SELECT lo.low AS min, lo.product_id AS min_id,
-               hi.high AS max, hi.product_id AS max_id
-        FROM (SELECT * FROM national ORDER BY low, product_id LIMIT 1) lo
-        CROSS JOIN (SELECT * FROM national ORDER BY high DESC, product_id LIMIT 1) hi
+        SELECT p.*, cp.product_id, cp.name, cp.quantity, cp.unit,
+               c.code AS chain, s.city, s.address,
+               CASE WHEN s.earth_point IS NOT NULL
+                      AND s.earth_point && earth_box(center.point, $7)
+                    THEN earth_distance(s.earth_point, center.point) END AS distance_m
+        FROM ({latest}) p
+        JOIN public.chain_products cp ON cp.id = p.chain_product_id
+        JOIN public.stores s ON s.id = p.store_id AND s.chain_id = cp.chain_id
+        JOIN public.chains c ON c.id = s.chain_id
+        CROSS JOIN LATERAL (SELECT ll_to_earth($5, $6) AS point) center
+        WHERE p.eff_price > 0
         """,
         listings,
         date,
         None,
         include_unavailable,
+        town["lat"] if town else None,
+        town["lon"] if town else None,
+        radius_km * 1000,
     )
-    if bounds is not None and bounds["min"] is not None:
-        fallback["national_price_range"] = {
-            "min": _f(bounds["min"]),
-            "max": _f(bounds["max"]),
+    eligible = RetailEligibility(
+        date,
+        {r["chain_product_id"]: dict(r) for r in rows},
+        await _reviewed_packs(listings),
+        chain_by_store={r["store_id"]: r["chain"] for r in rows},
+    )
+    prices = [r for r in rows if eligible(r)]
+    if not prices:
+        return fallback
+    bounds = {}
+    for bound, sign in (("min", 1), ("max", -1)):
+        winner = min(prices, key=lambda r: (sign * r["eff_price"], r["product_id"]))
+        bounds[bound] = _f(winner["eff_price"])
+        if source := aliases.get(winner["product_id"]):
+            bounds[f"{bound}_alias_ean"] = source["ean"]
+    fallback["national_price_range"] = bounds
+    nearby = min(
+        (
+            r
+            for r in prices
+            if r["distance_m"] is not None and r["distance_m"] <= radius_km * 1000
+        ),
+        key=lambda r: (
+            r["distance_m"],
+            r["eff_price"],
+            r["store_id"],
+            r["chain_product_id"],
+        ),
+        default=None,
+    )
+    if nearby is not None:
+        source = aliases.get(nearby["product_id"])
+        fallback["nearby_offer"] = {
+            **{key: nearby[key] for key in ("chain", "city", "address", "distance_m")},
+            **({"alias_ean": source["ean"]} if source else {}),
+            "price": _f(nearby["eff_price"]),
+            "price_date": nearby["price_date"].isoformat(),
         }
-        for bound in ("min", "max"):
-            if source := aliases.get(bounds[f"{bound}_id"]):
-                fallback["national_price_range"][f"{bound}_alias_ean"] = source["ean"]
     return fallback
 
 
@@ -5488,6 +5508,8 @@ async def product_detail(
 ) -> dict[str, Any]:
     """Product by EAN (leading zeros stripped, `chain:code` pseudo-EANs as-is).
 
+    Compare retail offers at most seven days old as of the requested date.
+    Wholesale cases and conditional discounts are omitted.
     Per chain: min/max/avg effective price across the town's stores (or all
     stores when no town), newest price date, `unit`/`base_quantity` for €/kg
     and €/l rendering, and `reference_price`/`reference_price_date` — the
@@ -6310,7 +6332,7 @@ async def _basket_prices(
     ean_by_cp: dict[int, str | None] = (
         {cp_id: ean_list[0] for cp_id in source_by_cp} if aliases else source_by_cp
     )
-    cp_by_id = {r["id"]: r for r in cp_rows}
+    cp_by_id = {r["id"]: dict(r) for r in cp_rows}
 
     today = dt.date.today()
     store_ids = [r["store_id"] for r in store_rows]
@@ -6320,8 +6342,12 @@ async def _basket_prices(
             list(ean_by_cp.keys()), today, store_ids, include_unavailable
         )
 
+    code_by_chain_id = await _chain_id_to_code() if ean_by_cp else {}
+    packs_by_cp = await _reviewed_packs(sorted(ean_by_cp))
+    eligible = RetailEligibility(today, cp_by_id, packs_by_cp, code_by_chain_id)
+    price_rows = [row for row in price_rows if eligible(row)]
     nearby_prices = await _nearby_prices_for_missing(
-        scope, ean_by_cp, price_rows, today, include_unavailable
+        scope, ean_by_cp, price_rows, today, include_unavailable, eligible
     )
     # cjena-crawler#285 (RC3-T3a) + Luna FIX #7 (PR #383): the parity pool
     # is the SAME row set a town-scoped /v2/search aggregates for this town
@@ -6370,19 +6396,7 @@ async def _basket_prices(
     # once; the CHEAPEST row wins deterministically (see _cheapest_price_rows)
     # instead of the old last-row-wins overwrite.
     price_index: dict[tuple[int, str], dict[str, Any]] = _cheapest_price_rows(
-        price_rows, ean_by_cp
-    )
-    # cr#597: ONE request-scoped reviewed-pack read keyed by the listings
-    # that can actually be QUOTED for an item — the chain_product_ids of
-    # the parity pool and of the item price rows (Luna FIX: not every cp
-    # candidate). The cr#579 basket-lines pattern; the quoted row's pack is
-    # looked up here, listings without a published pack row keep today's
-    # listing-name parse.
-    packs_by_cp = await _reviewed_packs(
-        sorted(
-            {r["chain_product_id"] for r in parity_pool}
-            | {r["chain_product_id"] for r in price_rows}
-        )
+        price_rows, ean_by_cp, eligible
     )
 
     # cjena-crawler#285 (RC3-T3a) + Luna FIX #7 (PR #383): the basket's
@@ -6393,7 +6407,6 @@ async def _basket_prices(
     # eff_price wins, ties by chain_product_id then store_id.
     chain_min_by_key: dict[tuple[str, str], dict[str, Any]] = {}
     if ean_by_cp:
-        code_by_chain_id = await _chain_id_to_code()
         for grow in parity_pool:
             eff = grow["eff_price"]
             if eff is None or eff <= 0:
@@ -7211,7 +7224,7 @@ async def basket_plan(payload: BasketPlanRequest) -> dict[str, Any]:
 
     cp_rows = await _v2db().fetch(
         """
-        SELECT id, chain_id, product_id FROM public.chain_products
+        SELECT id, chain_id, product_id, name, quantity, unit FROM public.chain_products
         WHERE product_id = ANY($1::int[])
         """,
         list(ean_by_product.keys()),
@@ -7228,9 +7241,15 @@ async def basket_plan(payload: BasketPlanRequest) -> dict[str, Any]:
     # "not carried". cjena-crawler#36: duplicate keys (several retailer codes
     # mapping to one global product) are resolved deterministically by
     # _cheapest_price_rows instead of the old last-row-wins overwrite.
+    eligible = RetailEligibility(
+        today,
+        {r["id"]: dict(r) for r in cp_rows},
+        await _reviewed_packs(sorted(ean_by_cp)),
+        chain_by_store={s["store_id"]: s["chain_code"] for s in store_rows},
+    )
     price_index: dict[tuple[int, str], Any] = {
         key: _f(row["eff_price"])
-        for key, row in _cheapest_price_rows(price_rows, ean_by_cp).items()
+        for key, row in _cheapest_price_rows(price_rows, ean_by_cp, eligible).items()
     }
 
     if over_cap:
@@ -8031,7 +8050,7 @@ async def basket_compare_trip(
 
     cp_rows = await _v2db().fetch(
         """
-        SELECT id, chain_id, product_id FROM public.chain_products
+        SELECT id, chain_id, product_id, name, quantity, unit FROM public.chain_products
         WHERE product_id = ANY($1::int[])
         """,
         list(ean_by_product.keys()),
@@ -8042,9 +8061,19 @@ async def basket_compare_trip(
     price_rows: list[dict[str, Any]] = []
     if ean_by_cp and all_store_ids:
         price_rows = await _latest_prices(list(ean_by_cp.keys()), today, all_store_ids)
+    eligible = RetailEligibility(
+        today,
+        {r["id"]: dict(r) for r in cp_rows},
+        await _reviewed_packs(sorted(ean_by_cp)),
+        chain_by_store={
+            s["store_id"]: s["chain_code"]
+            for rows in town_store_rows.values()
+            for s in rows
+        },
+    )
     price_index: dict[tuple[int, str], float | None] = {
         key: _f(row["eff_price"])
-        for key, row in _cheapest_price_rows(price_rows, ean_by_cp).items()
+        for key, row in _cheapest_price_rows(price_rows, ean_by_cp, eligible).items()
     }
 
     def _missing_items(slug: str) -> list[dict[str, Any]]:

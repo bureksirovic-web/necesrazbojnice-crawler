@@ -110,7 +110,22 @@ def test_agragold_case_exposes_inner_and_outer_packs(client):
         "/v2/products/9007829025109/", params={"date": CLAIM_DATE.isoformat()}
     )
     assert response.status_code == 200, response.text
-    product = response.json()
+    scan = response.json()
+    assert [(r["chain"], r["min_price"]) for r in scan["chains"]] == [("lidl", 8.49)]
+    assert scan["base_quantity"] == 10
+
+    # Catalog presentation still distinguishes retail and wholesale packs.
+    db = _AgragoldDB()
+    (product,) = v2._assemble_products(
+        [222],
+        [db.product],
+        db.chain_products,
+        [_price(1015538, "8.49"), _price(263598, "9.63")],
+        {1: "lidl", 2: "metro"},
+        scoped_search=False,
+        listing_filter=None,
+        relevance=None,
+    )
 
     # The title is annotated rather than silently rewriting the raw retailer
     # string.  The card's existing 10 kg size line now agrees with it.

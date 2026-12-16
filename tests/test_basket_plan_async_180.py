@@ -136,7 +136,7 @@ def _make_pool(
                 {
                     "chain_product_id": cp["id"],
                     "store_id": sid,
-                    "price_date": dt.date(2026, 12, 5),
+                    "price_date": dt.date.today(),
                     "eff_price": eff,
                     "regular_price": eff,
                     "special_price": None,

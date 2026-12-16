@@ -13,7 +13,7 @@ import logging
 import math
 import os
 import re
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from decimal import Decimal, ROUND_HALF_UP
 from functools import lru_cache
 from typing import Any
@@ -149,8 +149,8 @@ def _is_conditional_sale(sale_type: str | None) -> bool:
 
 class BasketChosenOffer(BaseModel):
     """The winning offer of one store line: listing identity, effective
-    price and the #596 offer flags. ``price_date``/``is_special`` are the
-    crawler#311 query-line metadata and stay absent from EAN payloads."""
+    price and the #596 offer flags. Both line types carry the winning
+    observation date. Only query lines currently include is_special."""
 
     ean: str | None = None
     name: str
@@ -298,6 +298,7 @@ class EanLine:
     index: int
     ean: str
     qty: int
+    price_date: dt.date | None = None  # resolved independently for each store
 
 
 class LineValidationError(Exception):
@@ -845,6 +846,49 @@ def _pack(
     )
 
 
+@dataclass(frozen=True)
+class RetailEligibility:
+    """#679. Check the latest observation, before ranking or closing a nearby gap."""
+
+    as_of: dt.date
+    listings: dict[int, dict[str, Any]] = field(default_factory=dict)
+    packs: dict[int, OfferPack] = field(default_factory=dict)
+    chain_by_id: dict[int, str] = field(default_factory=dict)
+    chain_by_store: dict[int, str] = field(default_factory=dict)
+
+    def __call__(self, row: dict[str, Any]) -> bool:
+        observed = row.get("price_date")
+        if (
+            observed is None
+            or not 0 <= (self.as_of - observed).days <= 7
+            or row.get("eff_price") is None
+            or row["eff_price"] <= 0
+            or row.get("wholesale_case")
+            or _is_conditional_sale(row.get("special_sale_type"))
+        ):
+            return False
+        cp_id = row["chain_product_id"]
+        reviewed = self.packs.get(cp_id)
+        if reviewed and reviewed.wholesale_case:
+            return False
+        cp = self.listings.get(cp_id)
+        if cp is None:
+            return not self.listings
+        if cp.get("wholesale_case"):
+            return False
+        chain = self.chain_by_store.get(row["store_id"]) or self.chain_by_id.get(
+            cp.get("chain_id", -1)
+        )
+        pack = _pack(
+            cp.get("name") or "",
+            cp.get("quantity"),
+            cp.get("unit"),
+            chain,
+            chain == "pivac" and is_missing_or_fallback_unit_price(row),
+        )
+        return not pack.wholesale_case
+
+
 def _offer_pack(
     name: str, cp: dict[str, Any], row: dict[str, Any], chain_code: str | None
 ) -> tuple[QuantityFamily, Decimal, bool] | None:
@@ -1108,6 +1152,7 @@ async def _line_listing_data(
         "product_by_id": product_by_id,
         "cp_by_id": cp_by_id,
         "price_rows": price_rows,
+        "as_of": today,
         "matched_scores": dict(matched),
         "lemmas_by_cp": lemmas_by_cp,
     }
@@ -1274,8 +1319,18 @@ def _evaluate_line_candidates(
         else _STAPLE_FAMILIES.get(_fold(line.query))
     )
     family = requested_family or staple_family
+    # Eligibility belongs to the individual observation. Equal-price
+    # quotes grouped below can have different dates and sale conditions.
+    eligible = RetailEligibility(
+        data["as_of"],
+        cp_by_id,
+        facts_ctx.packs_by_cp if facts_ctx else {},
+        chain_by_store=chain_by_store,
+    )
     groups: dict[tuple[Any, ...], tuple[_Candidate | None, list[tuple[int, int]]]] = {}
     for ordinal, row in enumerate(price_rows):
+        if not eligible(row):
+            continue
         store_id = row["store_id"]
         chain = chain_by_store.get(store_id)
         if fuzzy_only:
@@ -1411,12 +1466,7 @@ def _evaluate_line_candidates(
                 # sizes. The old code read a stale store_id left over from the
                 # price-row grouping loop, so a quote group's modal preference
                 # depended on whichever store owned the last price row.
-                # crawler#596 edge: conditional (loyalty/coupon) and wholesale
-                # offers cannot win a retail comparison — an ordinary offer of
-                # the same store wins regardless of price; when only a flagged
-                # offer exists it wins and carries its flags.
                 rank: tuple[Any, ...] = (
-                    (int(cand.conditional), int(cand.wholesale_case)),
                     (0 if cand.pack_base in modal_sizes.get(store_id, ()) else 1)
                     if brand_only
                     else 0,
@@ -1485,12 +1535,12 @@ async def _ean_line_prices(
     store_ids: list[int],
     today: dt.date,
     chain_by_store: dict[int, str],
-) -> tuple[dict[int, dict[str, Any]], bool, dict[str, list[int]]]:
+) -> tuple[dict[int, dict[str, Any]], bool, RetailEligibility]:
     """Per-store price for one exact EAN line (bypasses the relevance guard).
 
     Returns ({store_id: {"chosen": payload|None, "price": float|None}},
-    product_found, listings). ``listings`` maps the line's EAN to its
-    chain_product ids so the caller can run the nearby fallback
+    product_found, eligibility). Reuse the listing and pack metadata
+    so the caller can run the nearby fallback
     (``_nearby_prices_for_missing``, cjena-crawler#275) without re-querying
     the catalog. The chosen price row is the deterministic cheapest per
     (store, ean) (``_cheapest_price_rows``, cjena-crawler#36), priced at
@@ -1502,7 +1552,7 @@ async def _ean_line_prices(
         sid: {"chosen": None, "price": None} for sid in store_ids
     }
     if not store_ids:
-        return out, False, {}
+        return out, False, RetailEligibility(today)
     db = v2mod._v2db()
     prod_rows = await db.fetch(
         "SELECT id, ean, brand, name, quantity, unit FROM public.products "
@@ -1510,7 +1560,7 @@ async def _ean_line_prices(
         [line.ean],
     )
     if not prod_rows:
-        return out, False, {}
+        return out, False, RetailEligibility(today)
     product = dict(prod_rows[0])
     cp_rows = await db.fetch(
         """
@@ -1531,54 +1581,35 @@ async def _ean_line_prices(
         # list flows into the fallback input and yields no nearby. Pinned by
         # tests/test_basket_lines.py::test_ean_with_a_catalog_product_but_no_
         # listings_stays_missing_without_nearby.
-        return out, True, {}
-    listings = {line.ean: [r["id"] for r in cp_rows]}
+        return out, True, RetailEligibility(today)
     price_rows = await v2mod._latest_prices(
         [r["id"] for r in cp_rows], today, store_ids
     )
     ean_by_cp = {r["id"]: product["ean"] for r in cp_rows}
     cp_by_row_id = {r["id"]: r for r in cp_rows}
 
-    def _is_wholesale_row(row: dict[str, Any]) -> bool:
-        cp = cp_by_row_id.get(row["chain_product_id"])
-        if cp is None:
-            return False
-        pack = _offer_pack(
-            cp.get("name") or "", cp, row, chain_by_store.get(row["store_id"])
-        )
-        return bool(pack and pack[2])
-
-    # crawler#596 edge: conditional (loyalty/coupon) and wholesale-case
-    # quotes cannot win a retail comparison — the cheapest ORDINARY quote of
-    # the (store, ean) wins; only when a store carries no ordinary quote at
-    # all does a flagged quote win (carrying its flags). The ordinary-first
-    # selection keeps _cheapest_price_rows' cheapest-then-lowest-id semantics
-    # within each class.
-    ordinary = [
-        row
-        for row in price_rows
-        if row.get("eff_price") is not None
-        and not _is_conditional_sale(row.get("special_sale_type"))
-        and not _is_wholesale_row(row)
-    ]
-    ordinary_index = v2mod._cheapest_price_rows(ordinary, ean_by_cp)
-    index = v2mod._cheapest_price_rows(price_rows, ean_by_cp)
+    eligible = RetailEligibility(
+        today,
+        cp_by_row_id,
+        await v2mod._reviewed_packs(sorted(ean_by_cp)),
+        chain_by_store=chain_by_store,
+    )
+    index = v2mod._cheapest_price_rows(price_rows, ean_by_cp, eligible)
     display = _display_name(product["id"], cp_rows) or product.get("name")
-    for (store_id, ean), row in index.items():
-        if ean != line.ean:
-            continue
-        chosen_row = ordinary_index.get((store_id, ean), row)
-        eff = chosen_row.get("eff_price")
-        if eff is None:
-            continue
-        cp = next(r for r in cp_rows if r["id"] == chosen_row["chain_product_id"])
+    for (store_id, ean), chosen_row in index.items():
+        quote = replace(line, price_date=chosen_row["price_date"])
+        eff = chosen_row["eff_price"]
+        cp = cp_by_row_id[chosen_row["chain_product_id"]]
         name = cp.get("name") or display or ean
         pack = _offer_pack(name, cp, chosen_row, chain_by_store.get(store_id))
         eff_price = Decimal(str(eff))
-        price = (eff_price * line.qty).quantize(_PRICE_QUANT, rounding=ROUND_HALF_UP)
+        price = (eff_price * quote.qty).quantize(_PRICE_QUANT, rounding=ROUND_HALF_UP)
         out[store_id] = {
             "chosen": {
-                "ean": product["ean"],
+                "ean": quote.ean,
+                "price_date": quote.price_date.isoformat()
+                if quote.price_date
+                else None,
                 "name": name,
                 "pack": _fmt_pack(pack[1], pack[0]) if pack else None,
                 "price": float(eff_price),
@@ -1594,19 +1625,16 @@ async def _ean_line_prices(
                 "wholesale_case": bool(pack and pack[2]),
             },
             "price": float(price),
-            # #608: exact EAN rows bypass the relevance guard and carry no
-            # canonical pack here, so the wholesale-case flag is unknown;
-            # the loyalty/conditional name marker still applies.
-            "payable": not has_loyalty_conditional_marker(name),
+            "payable": is_payable_retail(name, bool(pack and pack[2]), True),
         }
 
-    return out, True, listings
+    return out, True, eligible
 
 
 async def _nearby_line_prices(
     town_slug: str,
     stores: list[dict[str, Any]],
-    listings_by_ean: dict[str, list[int]],
+    unresolved: dict[str, RetailEligibility],
     today: dt.date,
 ) -> dict[str, dict[str, Any]]:
     """Nearest ≤20 km offer for EAN lines no in-scope store priced (#275).
@@ -1631,18 +1659,23 @@ async def _nearby_line_prices(
         town, {s["store_id"]: s for s in stores if "store_id" in s}, None
     )
     key_by_listing = {
-        cp_id: ean for ean, cp_ids in listings_by_ean.items() for cp_id in cp_ids
+        cp_id: ean for ean, context in unresolved.items() for cp_id in context.listings
     }
     if not key_by_listing:
         return {}
-    # `latest` is empty on purpose: every EAN in listings_by_ean was
+    eligible = RetailEligibility(
+        today,
+        {k: v for ctx in unresolved.values() for k, v in ctx.listings.items()},
+        {k: v for ctx in unresolved.values() for k, v in ctx.packs.items()},
+        await v2mod._chain_id_to_code(),
+    )
+    # `latest` is empty on purpose: every EAN in unresolved was
     # resolved as having no in-scope price, so nothing is priced yet.
     nearby_rows = await v2mod._nearby_prices_for_missing(
-        scope, key_by_listing, [], today, False
+        scope, key_by_listing, [], today, False, eligible
     )
     nearby_stores = await scope.nearby_stores()
     out: dict[str, dict[str, Any]] = {}
-    chosen_rows: dict[str, dict[str, Any]] = {}
     for row in nearby_rows:
         ean = key_by_listing[row["chain_product_id"]]
         if ean in out or row.get("eff_price") is None:
@@ -1659,31 +1692,12 @@ async def _nearby_line_prices(
             "distance_km": round(float(meters) / 1000, 2)
             if meters is not None
             else None,
+            "store_id": row["store_id"],
+            "chain_product_id": row["chain_product_id"],
+            # Only eligible rows can resolve a nearby gap.
+            "conditional": False,
+            "wholesale_case": False,
         }
-        chosen_rows[ean] = dict(row)
-    if out:
-        # crawler#596: the nearby offer carries the same listing identity and
-        # offer flags as an in-scope chosen offer (both representations —
-        # the canonical nearby_suggestions list and the line's cell mirror).
-        cp_rows = await v2mod._v2db().fetch(
-            """
-            SELECT id, product_id, code, name, category, unit, quantity
-            FROM public.chain_products
-            WHERE id = ANY($1::int[])
-            """,
-            sorted({row["chain_product_id"] for row in chosen_rows.values()}),
-        )
-        cp_by_id = {r["id"]: dict(r) for r in cp_rows}
-        for ean, offer in out.items():
-            row = chosen_rows[ean]
-            offer["store_id"] = row["store_id"]
-            offer["chain_product_id"] = row["chain_product_id"]
-            offer["conditional"] = _is_conditional_sale(row.get("special_sale_type"))
-            cp = cp_by_id.get(row["chain_product_id"])
-            offer["wholesale_case"] = False
-            if cp is not None:
-                pack = _offer_pack(cp.get("name") or "", cp, row, offer["chain"])
-                offer["wholesale_case"] = bool(pack and pack[2])
     return out
 
 
@@ -1839,7 +1853,7 @@ async def basket_lines_response(
     # cjena-crawler#275: EAN lines with no in-scope price get a per-line
     # `nearby` suggestion (Astra B5: the nearby store is NOT added to the
     # list's store set; store set, totals and ranking stay unchanged).
-    unresolved_listings: dict[str, list[int]] = {}
+    unresolved_listings: dict[str, RetailEligibility] = {}
     # Per-LINE membership of the fallback input (PR #362 round-2 finding 1):
     # the lookup is keyed by EAN and shared by duplicate lines, but EVERY
     # unresolved line index is recorded so each one serializes the offer
@@ -1847,7 +1861,7 @@ async def basket_lines_response(
     # lines into a single suggestion.
     unresolved_line_indexes: set[int] = set()
     for line, key in zip(ean_lines, ean_keys):
-        result, found, listings = ean_tasks[key].result()
+        result, found, eligibility = ean_tasks[key].result()
         ean_by_line[line.index] = result
         if not found:
             unknown_eans.append(line.ean)
@@ -1857,7 +1871,7 @@ async def basket_lines_response(
             # the honest "nothing to scan" answer (PR #362 finding 1; the
             # requirement is documented at the ``not cp_rows`` branch above).
             unresolved_line_indexes.add(line.index)
-            unresolved_listings.setdefault(line.ean, listings.get(line.ean, []))
+            unresolved_listings.setdefault(line.ean, eligibility)
 
     nearby_offers: dict[str, dict[str, Any]] = {}
     if unresolved_listings:
