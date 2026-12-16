@@ -339,3 +339,43 @@ def test_find_store_csv_drift_fallback_finds_non_fixed_time(monkeypatch):
     url, file_name = found
     assert file_name == hit
     assert url.endswith("/" + hit)
+
+
+def test_find_store_csv_order_backscan_before_hour_sweep(monkeypatch):
+    # Luna #664 r4: the prior-day backscan must run BEFORE the expensive
+    # 3600-HEAD hour sweep. A store that published yesterday resolves in
+    # <=30 HEADs without the hour sweep.
+    import datetime as _dt
+
+    crawler = TravelfreeCrawler()
+    probed: list[str] = []
+
+    def fake_probe(url: str) -> int:
+        probed.append(url)
+        # Yesterday's fixed-time file exists; nothing on the wanted date.
+        return 200 if "15122026014027" in url else 404
+
+    monkeypatch.setattr(crawler, "_probe", fake_probe)
+    found = crawler.find_store_csv("Gruda", _dt.date(2026, 12, 16))
+    assert found is not None
+    assert found[1] == "Gruda_15122026014027.csv"
+    # The hour sweep (3600 stamps) never ran: only the fixed-time probe, the
+    # band sweep, and the backscan hits are present, far fewer than 3600+.
+    assert len(probed) < 700
+
+
+def test_find_store_csv_hour_sweep_catches_out_of_band_second(monkeypatch):
+    # Luna #664 r3/r4: with no band hit and no prior-day file, the full-hour
+    # second sweep catches drift outside the observed band (e.g. 01:20:35).
+    import datetime as _dt
+
+    crawler = TravelfreeCrawler()
+    hit = "Gruda_16122026012035.csv"
+
+    def fake_probe(url: str) -> int:
+        return 200 if hit in url else 404
+
+    monkeypatch.setattr(crawler, "_probe", fake_probe)
+    found = crawler.find_store_csv("Gruda", _dt.date(2026, 12, 16))
+    assert found is not None
+    assert found[1] == hit
