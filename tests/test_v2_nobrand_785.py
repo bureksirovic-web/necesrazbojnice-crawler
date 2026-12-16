@@ -85,10 +85,15 @@ async def _seed_fixture(dsn: str) -> None:
         assert chain_id is not None, "seed DB has no lidl chain"
         await conn.execute(
             """
-            INSERT INTO public.products (ean, brand, name, quantity, unit)
-            VALUES ($1, 'NO BRAND', 'MRKVA', 1.0, 'kg'),
-                   ($2, 'No Brand', 'RADIČ', 1.0, 'kg'),
-                   ($3, 'TEST MLIN', 'BRAŠNO 5kg', 5.0, 'kg')
+            INSERT INTO public.products (id, ean, brand, name, quantity, unit)
+            SELECT 15 + row_number() OVER (ORDER BY v.ean),
+                   v.ean, v.brand, v.name, v.quantity, v.unit
+            FROM (VALUES
+                ($1, 'NO BRAND', 'MRKVA', 1.0::numeric, 'kg'),
+                ($2, 'No Brand', 'RADIČ', 1.0::numeric, 'kg'),
+                ($3, 'TEST MLIN', 'BRAŠNO 5kg', 5.0::numeric, 'kg')
+            ) AS v(ean, brand, name, quantity, unit)
+            WHERE NOT EXISTS (SELECT 1 FROM public.products p WHERE p.ean = v.ean)
             """,
             MRKVA_EAN,
             RADIC_EAN,
@@ -97,8 +102,9 @@ async def _seed_fixture(dsn: str) -> None:
         await conn.execute(
             """
             INSERT INTO public.chain_products
-                (chain_id, product_id, code, brand, name)
-            SELECT c.id, p.id, v.code, v.brand, v.name
+                (id, chain_id, product_id, code, brand, name)
+            SELECT 11 + row_number() OVER (ORDER BY v.ean),
+                   c.id, p.id, v.code, v.brand, v.name
             FROM public.chains c
             CROSS JOIN (VALUES
                 ($1::text, $4::text, $5::text, $6::text),

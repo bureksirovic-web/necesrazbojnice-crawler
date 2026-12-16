@@ -30,9 +30,9 @@ name: Build
 # added, mirroring cjena-hr's ci.yml patterns.
 #
 # WHAT RUNS: ruff, ruff format --check, ty, pytest (with a live database),
-# gitleaks, pip-audit. No secrets required anywhere: the service-container
-# password and the role passwords are per-run throwaways for an ephemeral
-# container; nothing credential-bearing is written to this file.
+# gitleaks, pip-audit, grocery scope and UPC-E resolver. The private web
+# checkout uses CJENA_WEB_READ_TOKEN. Database passwords are per-run
+# throwaways for an ephemeral container.
 
 on:
   push:
@@ -219,8 +219,19 @@ jobs:
           for db in cjena_api_test cjena; do
             Q -d "$db" -f service/db/migrations/2026-12-10_current_store_prices.sql
           done
+          echo "current_store_prices projection migrated"
 
-          # 5) Credential files in the rig's systemd-creds format, so the
+          # 4b) crawler#645: the stage-2 exact-EAN cart oracle seed slice
+          #     (towns djakovo/zagreb/gornji-bogicevci + the 18 fixture EANs,
+          #     generated from the frozen pilot DB). Loaded after the base
+          #     seed and the projection migration; it renames the base
+          #     chains to '-stage2-base' and inserts its own at ids >= 100000.
+          for db in cjena_api_test cjena; do
+            Q -d "$db" -f service/db/cjena_seed_stage2.sql
+          done
+          echo "stage-2 cart oracle seed loaded"
+
+            # 5) Credential files in the rig's systemd-creds format, so the
           #    suite's existing resolution paths (sudo systemd-creds
           #    decrypt /etc/cjena/*.cred in tests/conftest.py,
           #    tests/test_add_ean_112.py, tests/test_fold_visibility.py,
@@ -396,6 +407,96 @@ jobs:
           # locally (2.10.1); pyproject.toml declares the same floor as a dev
           # dependency (issue #42).
           uvx pip-audit==2.10.1 -r requirements-audit.txt --strict
+
+  scan-resolver:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    outputs:
+      replay: ${{ steps.replay.outcome }}
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      # Unmodified resolver and mapper excerpts from web 1e32f663990f4743c891f84315beab09df99c20e.
+      # No private checkout or secret is available on fork pull requests.
+      - run: git apply --directory=tests/fixtures/scan_frozen tests/fixtures/scan_frozen/web.patch
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: npm ci --ignore-scripts --no-audit --no-fund
+        working-directory: tests/fixtures/scan_frozen/web
+      - name: Replay UPC-E and same-chain aliases through the web resolver
+        id: replay
+        run: >-
+          tests/fixtures/scan_frozen/web/node_modules/.bin/vitest run
+          --config tests/fixtures/scan_frozen/web/vitest.config.ts
+          --configLoader native --no-cache --no-fsModuleCache
+          tests/fixtures/scan_frozen/resolve.test.ts
+
+  # A skipped check can otherwise count as green at merge.
+  scan-resolver-required:
+    needs: scan-resolver
+    if: always()
+    runs-on: ubuntu-24.04
+    permissions: {}
+    steps:
+      - run: >-
+          test "${{ needs.scan-resolver.result }}" = success &&
+          test "${{ needs.scan-resolver.outputs.replay }}" = success
+
+  # Luna #652 r14 finding 2: the required gate above only checked the WEB
+  # resolver replay. The changed Python scan routes (product_detail /
+  # basket UPC-E expansion, common.barcodes.upce_to_upca) are exercised by
+  # tests/test_scan_frozen.py — the frozen-corpus replay through FastAPI +
+  # scratch PostgreSQL. Run them here with a live database so a regression
+  # in the changed routes blocks merge, not just the web snapshot.
+  scan-frozen-python:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    outputs:
+      replay: ${{ steps.pyreplay.outcome }}
+    permissions:
+      contents: read
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_DB: cjena_api_test
+          POSTGRES_PASSWORD: postgres
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+    env:
+      CJENA_CI_DSN: postgresql://postgres:postgres@localhost:5432/postgres
+      CJENA_REQUIRE_V2_DB: "1"
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Set up uv
+        run: curl -LsSf https://astral.sh/uv/install.sh | sh
+      - name: Install dependencies
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq libhunspell-dev
+          uv sync --dev
+      - name: Replay the frozen scan corpus through the changed Python routes
+        id: pyreplay
+        run: uv run pytest tests/test_scan_frozen.py -q
+
+  scan-frozen-python-required:
+    needs: scan-frozen-python
+    if: always()
+    runs-on: ubuntu-24.04
+    permissions: {}
+    steps:
+      - run: test "${{ needs.scan-frozen-python.result }}" = success
 
   grocery-scope:
     name: grocery-scope (crawler YAML == web grocery_chains.json)

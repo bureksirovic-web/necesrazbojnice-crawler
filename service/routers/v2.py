@@ -48,6 +48,7 @@ from __future__ import annotations
 import asyncio
 import dataclasses
 import datetime as dt
+import hashlib
 import hmac
 import logging
 import math
@@ -58,6 +59,7 @@ from collections import OrderedDict
 from collections.abc import Mapping, Sequence
 from ipaddress import IPv4Address, IPv6Address, ip_address
 import unicodedata
+from contextlib import nullcontext
 from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 from pathlib import Path
 from typing import Annotated, Any, Literal
@@ -68,18 +70,23 @@ from asyncpg import (
     UndefinedTableError,
 )
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
-from fastapi.responses import FileResponse
 from pydantic import BaseModel, BeforeValidator, Field
 
-from common.barcodes import global_ean_key, is_degenerate_ean, normalize_barcode
+from common.barcodes import (
+    global_ean_key,
+    is_degenerate_ean,
+    normalize_barcode,
+    upce_to_upca,
+)
 from common.pivac_pack import pivac_egg_tray_count
 from crawler.store.photo_store import (
-    find_stored_photo,
-    find_stored_thumb,
     is_valid_ean,
     license_for,
+    resolve_original,
+    resolve_thumb,
 )
 from service import osm_municipality
+from service.content_display import DisplayPolicy, is_family_authenticated
 from service.basket_lines import (
     BasketLinesRequest,
     BasketLinesResponse,
@@ -149,6 +156,7 @@ from service.pack_size import (
     _NAME_OUTER_PACK_RE,
     _PLAUSIBLE_QUANTITY_RANGE,
     _UNIT_ALIASES as _PACK_SIZE_UNITS,
+    _normalise_unit,
     canonicalise_pack,
     is_notebook,
     is_piece_goods,
@@ -1509,7 +1517,21 @@ def _reviewed_pack_inputs(
         return None
     unit = _REVIEWED_FAMILY_UNIT.get((pack.family or "").strip().lower())
     if unit is None:
-        unit = (head or {}).get("unit")
+        # #648 (hr#1227): the reviewed size is the TOTAL in the family's base
+        # unit. With no row ``family``, resolve the family from the listing's
+        # own unit token and publish that family's BASE unit — never
+        # reinterpret the total in the listing's raw unit ("g" would read the
+        # 2 kg case total as 2 g = 0.002 kg and publish 4,890 EUR/kg). An
+        # unresolvable unit token keeps None (today's parse fallback).
+        # Luna #649 r2: resolve the family with pack_size.py's OWN unit
+        # normalization (_normalise_unit: whole-string alias, annotation,
+        # punctuation split — "KOM." resolves like "kom"), not a bare exact
+        # alias lookup that misses decorated tokens; the reviewed total is
+        # otherwise discarded and the listing-parse fallback can publish the
+        # wrong size.
+        resolved = _normalise_unit((head or {}).get("unit"))
+        if resolved is not None:
+            unit = _REVIEWED_FAMILY_UNIT.get(resolved[0].value)
     if not unit:
         return None
     return str(size), unit
@@ -1573,6 +1595,7 @@ def _aggregate_chains(
             continue
         by_chain.setdefault(cp["chain_id"], []).append(dict(row))
 
+    scan_detail = history_by_cp is not None and os.getenv("SCAN_ALIAS") == "1"
     out: dict[str, list[dict[str, Any]]] = {}
     for chain_id, rows in by_chain.items():
         code = chain_id_to_code.get(chain_id, "unknown")
@@ -1597,7 +1620,15 @@ def _aggregate_chains(
         )
         effs = [row["eff_price"] for row in priced]
         min_price = cheapest["eff_price"] if cheapest is not None else None
-        dates = [r["price_date"] for r in rows if r["price_date"] is not None]
+        # Scan fallback quotes one store, even when a nearer store reported later.
+        price_date = (
+            cheapest["price_date"]
+            if scan_detail and cheapest is not None
+            else max(
+                (r["price_date"] for r in rows if r["price_date"] is not None),
+                default=None,
+            )
+        )
         stores = {r["store_id"] for r in rows}
         # reference_price (demand 4): the sidrena/bazna cijena — the anchor of
         # the most recent anchor_price_date seen among the stores.
@@ -1746,7 +1777,7 @@ def _aggregate_chains(
             "max_price": _f(max(effs)) if effs else None,
             "avg_price": (_f(sum(effs) / len(effs)) if effs else None),
             "unit_price_min": _f(unit_price_value),
-            "price_date": max(dates).isoformat() if dates else None,
+            "price_date": price_date.isoformat() if price_date else None,
             "n_stores": len(stores),
             "reference_price": _f(ref_price),
             "reference_price_date": ref_date.isoformat() if ref_date else None,
@@ -1773,7 +1804,9 @@ def _aggregate_chains(
             nearby_priced = [
                 r for r in priced if locations.get(r["store_id"], {}).get("nearby")
             ]
-            if nearby_priced:
+            if scan_detail and cheapest is not None:
+                representative = cheapest
+            elif nearby_priced:
                 representative = min(
                     nearby_priced,
                     key=lambda r: (
@@ -1796,6 +1829,11 @@ def _aggregate_chains(
             row.update(_offer_location(locations.get(representative["store_id"], {})))
         if history_by_cp is not None:
             row["akcija"] = _chain_akcija(rows, history_by_cp)
+            if scan_detail:
+                # The promotion verdict may refer to a different store.
+                row["best_price_30"] = (
+                    _f(cheapest.get("best_price_30")) if cheapest else None
+                )
         out.setdefault(code, []).append(row)
     return out
 
@@ -5125,6 +5163,7 @@ async def _product_price_fallback(
     chain_codes: list[str] | None,
     radius_km: float,
     include_unavailable: bool,
+    aliases: dict[int, dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
     """Product-only fallback kept separate from local chain prices.
 
@@ -5142,7 +5181,8 @@ async def _product_price_fallback(
             for cid, code in (await _chain_id_to_code()).items()
             if code in chain_codes
         ]
-    listings = await _chain_products_ids([product_id], chain_ids)
+    aliases = aliases or {}
+    listings = await _chain_products_ids([product_id, *aliases], chain_ids)
     fallback: dict[str, Any] = {"nearby_offer": None, "national_price_range": None}
     if not listings:
         return fallback
@@ -5154,7 +5194,7 @@ async def _product_price_fallback(
         price = _EFF.format(a="p")
         nearby = await _v2db().fetchrow(
             f"""
-            SELECT c.code AS chain, s.city, s.address, {price} AS price,
+            SELECT cp.product_id, c.code AS chain, s.city, s.address, {price} AS price,
                    p.price_date, earth_distance(s.earth_point, center.point) AS distance_m
             FROM public.stores s
             JOIN public.chains c ON c.id = s.chain_id
@@ -5177,8 +5217,11 @@ async def _product_price_fallback(
             include_unavailable,
         )
         if nearby is not None:
+            offer = dict(nearby)
+            source = aliases.get(offer.pop("product_id"))
             fallback["nearby_offer"] = {
-                **dict(nearby),
+                **offer,
+                **({"alias_ean": source["ean"]} if source else {}),
                 "price": _f(nearby["price"]),
                 "price_date": nearby["price_date"].isoformat(),
             }
@@ -5187,9 +5230,17 @@ async def _product_price_fallback(
     latest = _LATEST_PRICES_SQL.format(eff=_EFF.format(a="p"))
     bounds = await _v2db().fetchrow(
         f"""
-        SELECT min(eff_price) AS min, max(eff_price) AS max
-        FROM ({latest}) national
-        WHERE eff_price > 0
+        WITH national AS (
+            SELECT cp.product_id, min(eff_price) AS low, max(eff_price) AS high
+            FROM ({latest}) prices
+            JOIN public.chain_products cp ON cp.id = prices.chain_product_id
+            WHERE eff_price > 0
+            GROUP BY cp.product_id
+        )
+        SELECT lo.low AS min, lo.product_id AS min_id,
+               hi.high AS max, hi.product_id AS max_id
+        FROM (SELECT * FROM national ORDER BY low, product_id LIMIT 1) lo
+        CROSS JOIN (SELECT * FROM national ORDER BY high DESC, product_id LIMIT 1) hi
         """,
         listings,
         date,
@@ -5201,11 +5252,23 @@ async def _product_price_fallback(
             "min": _f(bounds["min"]),
             "max": _f(bounds["max"]),
         }
+        for bound in ("min", "max"):
+            if source := aliases.get(bounds[f"{bound}_id"]):
+                fallback["national_price_range"][f"{bound}_alias_ean"] = source["ean"]
     return fallback
 
 
 #: Media types for the photo route (issue #388). Keys are lowercased file
 #: suffixes; anything else streams as application/octet-stream.
+def _within(path: Path, root: Path) -> bool:
+    """True when ``path`` stays under ``root`` (rel-path containment)."""
+    try:
+        path.relative_to(root.resolve())
+    except ValueError:
+        return False
+    return True
+
+
 _PHOTO_MEDIA_TYPES = {
     ".webp": "image/webp",
     ".jpg": "image/jpeg",
@@ -5215,91 +5278,189 @@ _PHOTO_MEDIA_TYPES = {
 }
 
 
-async def _photo_licence(ean: str, source: str) -> str | None:
-    """Attribution string for a stored photo, or None when it is not indexed.
-
-    The photo route streams the file from PHOTO_ROOT, but a file on disk is
-    not provenance: product_photo must have a row for (ean, source) — the
-    row is written at fetch time from the image's ACTUAL source metadata
-    (Luna FIX round 8, PR #395 finding 1). No row, or the DB unreachable so
-    provenance cannot be confirmed, returns None and the route 404s. When
-    the row EXISTS but carries no licence, fall back to :func:`license_for`
-    — the unconfirmed base for OFF, never a fabricated CC-BY-SA claim (Luna
-    FIX rounds 5 and 9, PR #395 findings 1).
-    """
-    try:
-        row = await _v2db().fetchrow(
-            "SELECT licence FROM public.product_photo WHERE ean = $1 AND source = $2",
-            ean,
-            source,
-        )
-    except Exception:  # noqa: BLE001 - no confirmed row, no serve
-        return None
-    if row is None:
-        return None
-    return row["licence"] or license_for(source)
-
-
 @router.get(
     "/products/{ean}/photo",
     summary="Product photo for an EAN (public)",
 )
 async def product_photo(
     ean: str,
+    request: Request,
     size: Literal["thumb", "full"] = Query(
         "thumb",
         description="'thumb' = 320 px WebP thumbnail; 'full' = stored original",
     ),
 ) -> Response:
-    """Stream the stored product photo for an EAN (issue #388, epic #306).
+    """Stream ONE indexed row's photo for an EAN (issue #388, epic #306;
+    cr#631 ENRICH-WEB 4 display rights).
 
-    The files under PHOTO_ROOT are the source of truth for the IMAGE. Both
-    sizes prefer the OFF source and never show different product photos by
-    size (Luna FIX round 3, PR #395 finding 1): size=thumb uses
-    crawler.store.photo_store.find_stored_thumb (per-source thumbs, OFF
-    preferred) and size=full uses find_stored_photo (OFF preferred). 404
-    when no photo is stored for the EAN. A file on disk alone is not enough
-    to serve (Luna FIX round 8, PR #395 finding 1): product_photo must have
-    a row for the selected source — the indexed provenance written at fetch
-    time — or the route 404s. The attribution (X-Photo-Licence) is read
-    from that row, so the licence version stored from the image's actual
-    metadata travels with the photo (Luna FIX round 5, PR #395 finding 1).
-    Photos are fetched and indexed by the shared helper
-    (crawler/store/photo_store.py); the web display on cards/search rows is
-    hr#1392.
+    Row-first authorisation (cr#631): the product_photo row for the selected
+    source is the unit of authority — the route authorises exactly one
+    (ean, source) row and serves THAT row's file only, verified against the
+    row's indexed sha256 (full) or thumb_sha256 (thumb). A file on disk is
+    never provenance: no row, no serve; missing/corrupt assets 404 instead
+    of switching sources. The source's display right
+    (data/enrich_sources.yaml: OFF public, shop sources family while the
+    public-display legal check is open) plus the show_image clearance decide
+    who may see it: anonymous callers get family-right content as 404; gated
+    responses (and their denials) send Cache-Control: private, no-store.
+    Selection is deterministic and independent of size (OFF first, then
+    canonical source order). The attribution (X-Photo-Licence) travels with
+    the photo from the row (Luna FIX round 5, PR #395 finding 1).
     """
     key = normalize_barcode(ean) or ean
     # Validate the EAN before touching the filesystem (Luna FIX, PR #395
     # finding 1): a wildcard/invalid EAN must never glob- or path-match
     # another product's photo. Both branches reject it identically (404).
     if not is_valid_ean(key):
-        raise HTTPException(status_code=404, detail=f"No photo stored for EAN {ean}")
+        raise HTTPException(
+            status_code=404,
+            detail=f"No photo stored for EAN {ean}",
+            headers={"Cache-Control": "private, no-store"},
+        )
+    policy = DisplayPolicy()
+    family = is_family_authenticated(request.headers)
+    # Every denial on this route is private, no-store (Luna r1 finding 3).
+    DENIED = {"Cache-Control": "private, no-store"}
+    try:
+        rows = await _v2db().fetch(
+            "SELECT source, sha256, thumb_sha256, licence, "
+            "original_rel, thumb_rel "
+            "FROM public.product_photo WHERE ean = $1",
+            key,
+        )
+    except Exception:  # noqa: BLE001 - no confirmed rows, no serve
+        rows = []
+    # Deterministic SELECTION first: OFF first, then canonical source order,
+    # independent of size (cr#631). Exactly ONE row is selected; a denied
+    # selection 404s and never authorises another row's bytes (Luna r1
+    # finding 1).
+    ordered = sorted(
+        rows, key=lambda r: (0 if r["source"] == "off" else 1, r["source"])
+    )
+    if not ordered:
+        raise HTTPException(
+            status_code=404, detail=f"No photo stored for EAN {ean}", headers=DENIED
+        )
+    row = ordered[0]
+    source = row["source"]
+    decision = policy.decide(source, "show_image", family)
+    if not decision.allowed:
+        raise HTTPException(
+            status_code=404, detail=f"No photo stored for EAN {ean}", headers=DENIED
+        )
     root = Path(settings.photo_root)
+    # Luna r2 finding 1: the row's OWN indexed relative path is the exact
+    # asset — when present it is resolved directly (contained under root);
+    # only legacy rows without rel fall back to the canonical glob. A rel
+    # that points at a missing file is that row's missing asset (404), never
+    # a reason to glob another same-source file.
     if size == "thumb":
-        path: Path | None = find_stored_thumb(root, key)
+        rel = row.get("thumb_rel")
+        if rel:
+            p = (root / rel).resolve()
+            path = p if p.is_file() and _within(p, root) else None
+        else:
+            path = resolve_thumb(root, source, key)
+        want = row["thumb_sha256"]
+        if not want:
+            # cr#631: missing thumbnail metadata fails closed until the
+            # controlled staging backfill populates thumb_sha256.
+            raise HTTPException(
+                status_code=404,
+                detail=f"No indexed photo for EAN {ean}",
+                headers=DENIED,
+            )
     else:
-        path = find_stored_photo(root, key)
+        rel = row.get("original_rel")
+        if rel:
+            p = (root / rel).resolve()
+            path = p if p.is_file() and _within(p, root) else None
+        else:
+            path = resolve_original(root, source, key)
+        want = row["sha256"]
     if path is None:
-        raise HTTPException(status_code=404, detail=f"No photo stored for EAN {ean}")
-    # Per-source layout: <root>/<source>/<ean>.* and <root>/thumb/<source>/
-    # <ean>.webp — so the immediate parent directory name is the source for
-    # BOTH sizes.
-    source = path.parent.name
-    licence = await _photo_licence(key, source)
-    if licence is None:
-        # Luna FIX round 8: file on disk but no product_photo row (or the DB
-        # is unreachable, so the row cannot be confirmed) — not indexed
-        # provenance, do not serve it publicly.
-        raise HTTPException(status_code=404, detail=f"No indexed photo for EAN {ean}")
+        # Missing asset for the SELECTED row: 404, never switch sources.
+        raise HTTPException(
+            status_code=404, detail=f"No photo stored for EAN {ean}", headers=DENIED
+        )
+    try:
+        data = path.read_bytes()
+    except OSError:
+        # Luna r2 finding 2: the file vanished/became unreadable after
+        # resolution — the contract's denial, not a 500.
+        raise HTTPException(
+            status_code=404, detail=f"No photo stored for EAN {ean}", headers=DENIED
+        )
+    if hashlib.sha256(data).hexdigest() != want:
+        # Corruption or replacement during serving: the bytes are not the
+        # indexed provenance.
+        raise HTTPException(
+            status_code=404,
+            detail=f"No indexed photo for EAN {ean}",
+            headers=DENIED,
+        )
     media_type = _PHOTO_MEDIA_TYPES.get(path.suffix.lower(), "application/octet-stream")
-    return FileResponse(
-        path,
+    licence = row["licence"] or license_for(source)
+    return Response(
+        content=data,
         media_type=media_type,
         headers={
-            "Cache-Control": "public, max-age=86400",
+            "Cache-Control": policy.cache_control(source),
             "X-Photo-Licence": licence,
         },
     )
+
+
+def _scan_key_candidates(ean: str, format: str | None = None) -> list[str]:
+    """Candidate storage keys for a scanned code, mirroring the pinned web
+    resolver (app/scan/resolve/route.ts scanCandidates).
+
+    cr#652 (Luna r14 finding 1 + r5 P2): with an explicit ``format=upc_e``
+    detector hint the UPC-A expansion is tried FIRST (web order); with no
+    hint the crawler stays raw-first (#183) with the expansion as fallback —
+    the frozen-corpus behaviour this PR freezes (#650 acceptance). The
+    collision between a raw EAN-8 key and its UPC-A product is handled at
+    the basket level by the selected-ean filter (r1), not by suppressing the
+    expansion."""
+    key = normalize_barcode(ean) or ean
+    candidates = [key]
+    # A scanned UPC-E loses its leading zero under normalization (03810806 ->
+    # 3810806), so probe the zero-restored 8-digit form for the expansion.
+    probe = key.zfill(8) if key.isdigit() and len(key) in (7, 8) else None
+    if probe and len(probe) == 8:
+        expanded = upce_to_upca(probe)
+        if expanded:
+            expanded_key = normalize_barcode(expanded) or expanded
+            if expanded_key != key:
+                if format == "upc_e":
+                    # Explicit detector hint: web order, expansion FIRST.
+                    candidates = [expanded_key, key]
+                else:
+                    # No hint (crawler API default): raw first, expansion as
+                    # fallback — byte-for-byte the frozen-corpus behaviour
+                    # (#650 acceptance), and a genuine EAN-8 resolves on its
+                    # raw key exactly as before (#183).
+                    candidates.append(expanded_key)
+    return candidates
+
+
+async def _scan_aliases(product_id: int, ean: str) -> dict[int, dict[str, Any]]:
+    """Direct approved pairs only. Flag-off readers need no alias table."""
+    if os.getenv("SCAN_ALIAS") != "1" or not global_ean_key(ean):
+        return {}
+    rows = await _v2db().fetch(
+        """
+        SELECT p.id, p.ean, p.name
+        FROM cjena.product_equiv link
+        JOIN public.products p ON p.id = CASE WHEN link.product_id_a = $1
+            THEN link.product_id_b ELSE link.product_id_a END
+        WHERE (link.product_id_a = $1 OR link.product_id_b = $1)
+          AND cjena.product_equiv_valid(link.product_id_a, link.product_id_b)
+        ORDER BY p.id
+        """,
+        product_id,
+    )
+    return {r["id"]: dict(r) for r in rows if global_ean_key(r["ean"])}
 
 
 @router.get(
@@ -5309,10 +5470,15 @@ async def product_photo(
 )
 async def product_detail(
     ean: str,
+    request: Request,
     town: str | None = Query(None, description="Town slug; prices scoped to that town"),
     chains: str | None = Query(None, description="Comma-separated chain codes"),
     date: dt.date | None = Query(None, description="Price date, defaults to today"),
     include_unavailable: bool = Query(False),
+    format: str | None = Query(
+        None,
+        description="Detector format hint; 'upc_e' enables the UPC-A expansion (web resolver parity)",
+    ),
     radius_km: Annotated[
         float,
         Query(
@@ -5349,20 +5515,45 @@ async def product_detail(
     # or database access, with the existing detail format.
     if is_degenerate_ean(ean):
         raise HTTPException(status_code=404, detail=f"Product with EAN {ean} not found")
+    scan = os.getenv("SCAN_ALIAS") == "1"
+    async with _v2db().snapshot() if scan else nullcontext():
+        return await _product_detail(
+            ean, town, chains, date, include_unavailable, format, radius_km, request
+        )
+
+
+async def _product_detail(
+    ean: str,
+    town: str | None,
+    chains: str | None,
+    date: dt.date | None,
+    include_unavailable: bool,
+    format: str | None,
+    radius_km: float,
+    request: Request,
+) -> dict[str, Any]:
     effective_date = date or dt.date.today()
-    key = normalize_barcode(ean) or ean
-    product = await _v2db().fetchrow(
-        "SELECT id, ean, brand, name, quantity, unit FROM public.products WHERE ean = $1",
-        key,
-    )
+    # cr#652 (Luna r14 finding 1): try the raw key first, then the UPC-E
+    # expansion (the web resolver's candidate order).
+    product = None
+    key = ean
+    for candidate in _scan_key_candidates(ean, format):
+        product = await _v2db().fetchrow(
+            "SELECT id, ean, brand, name, quantity, unit FROM public.products WHERE ean = $1",
+            candidate,
+        )
+        if product is not None:
+            key = candidate
+            break
     if product is None:
         raise HTTPException(status_code=404, detail=f"Product with EAN {ean} not found")
     # cjena-hr#607: the fallback provenance keys ride on the payload when
     # a town is given (same additive keys as GET /v2/basket/).
     store_meta: dict[str, Any] = {}
     chain_codes = _parse_chain_param(chains)
+    aliases = await _scan_aliases(product["id"], key)
     products = await _build_products_response(
-        [product["id"]],
+        [product["id"], *aliases],
         effective_date,
         town,
         chain_codes,
@@ -5376,6 +5567,18 @@ async def product_detail(
             detail=f"No priced product information found for EAN {ean}",
         )
     payload = products[0]
+    if aliases:
+        # A chain filter can leave only the linked listing. Keep the scanned
+        # identity and label every offer sourced from another barcode.
+        if payload["ean"] != key:
+            payload = _product_payload(dict(product), [])
+        for linked in products:
+            if linked["ean"] != key:
+                payload["chains"].extend(
+                    dict(row, alias_ean=linked["ean"]) for row in linked["chains"]
+                )
+        if town is not None:
+            payload["has_town_offer"] = any(p["has_town_offer"] for p in products)
     if town is not None:
         payload.update(store_meta)
         if not any((row["min_price"] or 0) > 0 for row in payload["chains"]):
@@ -5387,12 +5590,23 @@ async def product_detail(
                     chain_codes,
                     radius_km,
                     include_unavailable,
+                    aliases,
                 )
             )
     # issue #178: additive label-facts field. None when the product has no
     # facts or the migration is not applied yet (fetch_product_info degrades
     # gracefully); keyed by the exact valid EAN, never by name.
     payload["product_info"] = await fetch_product_info(_v2db(), canonical_ean(ean))
+    # cr#631 (ENRICH-WEB 4): label text is gated server-side by field
+    # provenance — shop-sourced fields need a valid family session; missing
+    # provenance is withheld. product_detail is the only /v2 endpoint that
+    # returns enrichment label fields (inventory recorded in the PR).
+    from service.content_display import DisplayPolicy as _DP
+    from service.product_info import filter_for_display as _ffd
+
+    payload["product_info"] = _ffd(
+        payload["product_info"], _DP(), is_family_authenticated(request.headers)
+    )
     return payload
 
 
@@ -5933,6 +6147,10 @@ async def basket(
     eans: str = Query(..., description="Comma-separated EAN barcodes"),
     chains: str | None = Query(None, description="Comma-separated chain codes"),
     include_unavailable: bool = Query(False),
+    format: str | None = Query(
+        None,
+        description="Detector format hint applied to every item; 'upc_e' enables the UPC-A expansion (web resolver parity)",
+    ),
 ) -> dict[str, Any]:
     """Basket prices per store in one town.
 
@@ -5952,6 +6170,27 @@ async def basket(
     ean_list = _parse_eans(eans)
     if not ean_list:
         raise HTTPException(status_code=400, detail="At least one EAN is required")
+    scan = len(ean_list) == 1 and os.getenv("SCAN_ALIAS") == "1"
+    async with _v2db().snapshot() if scan else nullcontext():
+        return await _basket_prices(
+            town, ean_list, chains, include_unavailable, scan, format
+        )
+
+
+async def _basket_prices(
+    town: str,
+    ean_list: list[str],
+    chains: str | None,
+    include_unavailable: bool,
+    scan: bool,
+    format: str | None,
+) -> dict[str, Any]:
+    # cr#652 (Luna r14 finding 1): resolve each scanned code against its raw
+    # key first and its UPC-E expansion as fallback (the web resolver's
+    # candidate order). Unmatched codes keep their raw key for the item list
+    # and the unknown_eans report, exactly as before the expansion existed.
+    cand_by_ean = {e: _scan_key_candidates(e, format) for e in ean_list}
+    all_candidates = list(dict.fromkeys(c for cs in cand_by_ean.values() for c in cs))
     if len(ean_list) > MAX_BASKET_ITEMS:
         raise HTTPException(
             status_code=400,
@@ -6024,12 +6263,38 @@ async def basket(
     # listing (parity rule, issue #285).
     prod_rows = await _v2db().fetch(
         "SELECT id, ean, name FROM public.products WHERE ean = ANY($1::text[])",
-        ean_list,
+        all_candidates,
     )
     ean_by_product = {r["id"]: r["ean"] for r in prod_rows}
     found_eans = {r["ean"] for r in prod_rows}
-    unknown_eans = [e for e in ean_list if e not in found_eans]
+    unknown_eans = []
+    resolved_list: list[str] = []
+    for e in ean_list:
+        hit = next((c for c in cand_by_ean[e] if c in found_eans), None)
+        if hit is None:
+            unknown_eans.append(e)
+            resolved_list.append(e)  # raw key keeps the item visible, price null
+        else:
+            resolved_list.append(hit)
+    # Luna #652 r4 P2: equivalent scans ("03810806" and "0038000001086")
+    # resolve to the same barcode — deduplicate while preserving order so
+    # one product is never priced/counted twice in one basket.
+    ean_list = list(dict.fromkeys(resolved_list))
+    # Luna #652 r1 P1: keep only the SELECTED product row per scan — a
+    # raw/expanded UPC-E collision (both the EAN-8 and its UPC-A product
+    # existing) must not put offers for both candidates in one basket.
+    selected_eans = {e for e in ean_list if e in found_eans}
+    prod_rows = [r for r in prod_rows if r["ean"] in selected_eans]
+    ean_by_product = {r["id"]: r["ean"] for r in prod_rows}
     product_name_by_ean = {r["ean"]: r.get("name") for r in prod_rows}
+
+    # Only expand a scan's one-item basket, never a multi-item list.
+    aliases: dict[int, dict[str, Any]] = {}
+    if scan and prod_rows:
+        aliases = await _scan_aliases(prod_rows[0]["id"], ean_list[0])
+        for pid, alias in aliases.items():
+            ean_by_product[pid] = alias["ean"]
+            product_name_by_ean[alias["ean"]] = alias["name"]
 
     cp_rows = await _v2db().fetch(
         """
@@ -6039,7 +6304,12 @@ async def basket(
         """,
         list(ean_by_product.keys()),
     )
-    ean_by_cp = {r["id"]: ean_by_product.get(r["product_id"]) for r in cp_rows}
+    source_by_cp = {r["id"]: ean_by_product.get(r["product_id"]) for r in cp_rows}
+    # Collapse aliases for coverage and the basket item lookup (the scanned
+    # key). Pack parity and product metadata use the physical source.
+    ean_by_cp: dict[int, str | None] = (
+        {cp_id: ean_list[0] for cp_id in source_by_cp} if aliases else source_by_cp
+    )
     cp_by_id = {r["id"]: r for r in cp_rows}
 
     today = dt.date.today()
@@ -6128,7 +6398,7 @@ async def basket(
             eff = grow["eff_price"]
             if eff is None or eff <= 0:
                 continue
-            ean = ean_by_cp.get(grow["chain_product_id"])
+            ean = source_by_cp.get(grow["chain_product_id"])
             cp = cp_by_id.get(grow["chain_product_id"])
             if not ean or cp is None:
                 continue
@@ -6177,22 +6447,39 @@ async def basket(
                 # priced row for this chain/EAN, the item's own row is the
                 # quote: the fields stay non-null, but they then mirror
                 # search only if search itself quoted this store's row.
-                quote_row = chain_min_by_key.get((sr["chain_code"], ean), row)
+                source = source_by_cp.get(row["chain_product_id"]) or ean
+                quote_row = chain_min_by_key.get((sr["chain_code"], source), row)
+                parity = _pack_parity_fields(
+                    cp_by_id.get(quote_row["chain_product_id"]),
+                    chain_code=sr["chain_code"],
+                    price_row=quote_row,
+                    product_name=product_name_by_ean.get(source),
+                    pack=packs_by_cp.get(quote_row["chain_product_id"]),
+                )
+                if scan:
+                    store_pack = (
+                        parity
+                        if row is quote_row
+                        else _pack_parity_fields(
+                            cp_by_id.get(row["chain_product_id"]),
+                            chain_code=sr["chain_code"],
+                            price_row=row,
+                            product_name=product_name_by_ean.get(source),
+                            pack=packs_by_cp.get(row["chain_product_id"]),
+                        )
+                    )
+                    parity["store_unit_price"] = store_pack["unit_price_min"]
+                    parity["best_price_30"] = _f(row.get("best_price_30"))
                 items.append(
                     {
                         "ean": ean,
+                        **({"alias_ean": source} if source != ean else {}),
+                        **parity,
                         "price": _f(eff),
                         "unit_price": _f(row["unit_price"]),
                         "regular_price": _f(row["regular_price"]),
                         "special_price": _f(row["special_price"]),
                         "price_date": row["price_date"].isoformat(),
-                        **_pack_parity_fields(
-                            cp_by_id.get(quote_row["chain_product_id"]),
-                            chain_code=sr["chain_code"],
-                            price_row=quote_row,
-                            product_name=product_name_by_ean.get(ean),
-                            pack=packs_by_cp.get(quote_row["chain_product_id"]),
-                        ),
                         **_offer_location(
                             locations.get(sr["store_id"], {"town_name": t["name"]})
                         ),

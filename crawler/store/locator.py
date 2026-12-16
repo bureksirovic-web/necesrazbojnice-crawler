@@ -73,7 +73,7 @@ import unicodedata
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
-from typing import Callable
+from typing import Callable, Protocol
 from urllib.parse import urljoin, urlsplit, urlunsplit
 from urllib.robotparser import RobotFileParser
 
@@ -490,6 +490,14 @@ def _in_croatia_bbox(lat: float, lon: float) -> bool:
     return lat_min <= lat <= lat_max and lon_min <= lon <= lon_max
 
 
+class LocatorAttemptHooks(Protocol):
+    """Per-attempt policy hooks for LocatorHttp (cr#634)."""
+
+    def pre(self, url: str, method: str, attempt: int) -> None: ...
+
+    def post(self, url: str, method: str, attempt: int, outcome: object) -> None: ...
+
+
 class LocatorHttp:
     """A polite HTTP client for locator fetches.
 
@@ -531,6 +539,7 @@ class LocatorHttp:
         retry_backoff: float | None = None,
         strict_403: bool = False,
         url_validator: Callable[[str], bool] | None = None,
+        attempt_hooks: LocatorAttemptHooks | None = None,
     ):
         self._log_path = Path(log_path) if log_path is not None else None
         self.min_interval = self.MIN_INTERVAL if min_interval is None else min_interval
@@ -554,6 +563,16 @@ class LocatorHttp:
         if strict_403 and transport is None:
             transport = PinnedIPTransport()
         self._url_validator = url_validator
+        # cr#634 (ENRICH-WEB 6b): optional per-attempt policy hooks. The
+        # object needs ``pre(url, method, attempt)`` called immediately
+        # before EACH ``_client.request()`` (robots, pages, images,
+        # redirect hops and retries alike) and ``post(url, method,
+        # attempt, resp_or_exc)`` called immediately after each response
+        # or transport error, BEFORE the normal status/retry handling.
+        # Exceptions raised by the hooks propagate out of _fetch unchanged
+        # (they are not httpx errors, so the retry branch never sees
+        # them). Default None keeps existing caller behaviour byte-for-byte.
+        self._attempt_hooks = attempt_hooks
         self._last_request: dict[str, float] = {}
         self._robots: dict[str, RobotFileParser | None] = {}
         self._blocked_hosts: set[str] = set()
@@ -725,15 +744,21 @@ class LocatorHttp:
             raise LocatorBlocked(f"{url}: unapproved host (url_validator)")
         for attempt in range(1, self.MAX_ATTEMPTS + 1):
             self._throttle(url)
+            if self._attempt_hooks is not None:
+                self._attempt_hooks.pre(url, method, attempt)
             try:
                 resp = self._client.request(method, url)
             except httpx.HTTPError as exc:
+                if self._attempt_hooks is not None:
+                    self._attempt_hooks.post(url, method, attempt, exc)
                 self._log(method, url, "ERR", 0)
                 if attempt < self.MAX_ATTEMPTS:
                     time.sleep(self.retry_backoff)
                     continue
                 raise LocatorError(f"{url}: {exc}") from exc
 
+            if self._attempt_hooks is not None:
+                self._attempt_hooks.post(url, method, attempt, resp)
             self._log(method, url, resp.status_code, len(resp.content))
             if resp.status_code == 403:
                 # Strict mode (issue #310): a 403 refusal — content or

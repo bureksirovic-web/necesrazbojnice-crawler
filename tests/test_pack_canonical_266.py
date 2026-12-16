@@ -6,7 +6,8 @@ from decimal import Decimal
 import pytest
 
 from service.pack_size import canonicalise_pack
-from service.routers.v2 import _aggregate_chains
+from service.product_facts import OfferPack
+from service.routers.v2 import _aggregate_chains, _pack_parity_fields
 
 # cjena-hr #801 round 2 (PR #251): the pivac supplier feed's EGG family fails
 # closed (unit_price_min = null) when no supplier row's own unit price proves
@@ -479,6 +480,184 @@ def test_wholesale_case_marker_pins_the_dataclasses_replace_branch():
     assert row["wholesale_case"] is True
     assert row["canonical_pack"]["evidence"] == "case-marker"
     assert row["canonical_pack"]["pack_count"] == 1000
+
+
+def test_roto_salt_reviewed_case_without_family():
+    # #648 (hr#1227): the Roto "Sol 2 g 1000/1 (15)" case. The reviewed row
+    # carries the TOTAL in base units (size 2 kg); with family absent the
+    # helper must resolve the unit family from the listing's own unit token
+    # ("g" -> mass -> kg), never reinterpret the total in the raw gram unit.
+    # Pre-fix this published base_quantity 0.002 and 4,890 EUR/kg.
+    cp = _listing("Sol 2 g 1000/1 (15)", "2 G", "g")
+    cp["code"] = "90649336"
+    price = _price("9.78", "4890")
+    pack = OfferPack(
+        chain_product_id=1,
+        family=None,
+        inner_qty=Decimal("0.002"),
+        pack_count=1000,
+        size=Decimal("2"),
+        wholesale_case=False,
+        evidence="case-marker",
+        price_dependent=False,
+        price_basis_date=None,
+        input_hash="h",
+    )
+
+    row = _aggregate_chains([cp], [price], {1: "roto"}, packs_by_cp={1: pack})["roto"][
+        0
+    ]
+    assert row["min_price"] == pytest.approx(9.78)
+    assert row["base_quantity"] == pytest.approx(2.0)
+    assert row["unit"] == "kg"
+    assert row["unit_price_min"] == pytest.approx(4.89)
+
+    # Same denominator and unit price through the basket projection
+    # (_pack_parity_fields is the shared search/basket calculation).
+    parity = _pack_parity_fields(
+        cp, chain_code="roto", price_row=price, product_name=None, pack=pack
+    )
+    assert parity["base_quantity"] == pytest.approx(2.0)
+    assert parity["unit"] == "kg"
+    assert parity["unit_price_min"] == pytest.approx(4.89)
+
+
+def test_roto_salt_decorated_unit_token_resolves_family():
+    # Luna #649 r2: a decorated unit token ("KG." with a trailing dot, as
+    # pack_size.py's normalization accepts) must resolve the family like the
+    # bare token. The old exact alias lookup missed it, discarded the
+    # reviewed total (10 kg) and let the listing-parse fallback publish the
+    # raw listing quantity instead (0.01 kg). Red first: pre-fix the row
+    # carried base_quantity 0.01.
+    cp = _listing("Kava aromaticna", "0.01 KG.", "KG.")
+    cp["code"] = "90649336"
+    price = _price("48.90", "4.89")
+    pack = OfferPack(
+        chain_product_id=1,
+        family=None,
+        inner_qty=Decimal("0.01"),
+        pack_count=1000,
+        size=Decimal("10"),
+        wholesale_case=False,
+        evidence="quantity",
+        price_dependent=False,
+        price_basis_date=None,
+        input_hash="h",
+    )
+
+    row = _aggregate_chains([cp], [price], {1: "roto"}, packs_by_cp={1: pack})["roto"][
+        0
+    ]
+    assert row["base_quantity"] == pytest.approx(10.0)
+    assert row["unit"] == "kg"
+    assert row["unit_price_min"] == pytest.approx(4.89)
+
+
+# #648 edge cases (guide checklist): the no-reviewed-row path keeps the
+# existing 1,000 x 0.002 kg listing-parse calculation, an explicit family
+# keeps its own base unit, a missing size derives the total from
+# inner_qty x pack_count, and the litre/piece families resolve unchanged.
+def test_roto_salt_no_reviewed_row_keeps_listing_parse():
+    cp = _listing("Sol 2 g 1000/1 (15)", "2 G", "g")
+    cp["code"] = "90649336"
+    price = _price("9.78", "4890")
+
+    row = _aggregate_chains([cp], [price], {1: "roto"})["roto"][0]
+    assert row["base_quantity"] == pytest.approx(2.0)
+    assert row["unit"] == "kg"
+
+
+def test_roto_salt_reviewed_case_explicit_family_keeps_mass():
+    cp = _listing("Sol 2 g 1000/1 (15)", "2 G", "g")
+    cp["code"] = "90649336"
+    price = _price("9.78", "4890")
+    pack = OfferPack(
+        chain_product_id=1,
+        family="mass",
+        inner_qty=Decimal("0.002"),
+        pack_count=1000,
+        size=Decimal("2"),
+        wholesale_case=False,
+        evidence="case-marker",
+        price_dependent=False,
+        price_basis_date=None,
+        input_hash="h",
+    )
+
+    row = _aggregate_chains([cp], [price], {1: "roto"}, packs_by_cp={1: pack})["roto"][
+        0
+    ]
+    assert row["base_quantity"] == pytest.approx(2.0)
+    assert row["unit"] == "kg"
+    assert row["unit_price_min"] == pytest.approx(4.89)
+
+
+def test_roto_salt_reviewed_case_missing_size_derives_from_inner_qty():
+    cp = _listing("Sol 2 g 1000/1 (15)", "2 G", "g")
+    cp["code"] = "90649336"
+    price = _price("9.78", "4890")
+    pack = OfferPack(
+        chain_product_id=1,
+        family=None,
+        inner_qty=Decimal("0.002"),
+        pack_count=1000,
+        size=None,
+        wholesale_case=False,
+        evidence="case-marker",
+        price_dependent=False,
+        price_basis_date=None,
+        input_hash="h",
+    )
+
+    row = _aggregate_chains([cp], [price], {1: "roto"}, packs_by_cp={1: pack})["roto"][
+        0
+    ]
+    # size None -> inner_qty (0.002 kg) x pack_count (1000) = 2 kg total,
+    # resolved through the listing's "g" token to the mass base unit.
+    assert row["base_quantity"] == pytest.approx(2.0)
+    assert row["unit"] == "kg"
+    assert row["unit_price_min"] == pytest.approx(4.89)
+
+
+@pytest.mark.parametrize(
+    "name,unit_token,size,expected_quantity,expected_unit",
+    [
+        # litre and piece families resolve through their base units
+        # ("l" is published as the legacy API spelling "L" on both paths).
+        # The "ml" token (factor 0.001) is what makes this red pre-#648:
+        # the raw token would publish 0.002 L instead of the 2 L total.
+        ("Sol 2 l 1/1", "ML", "2", 2.0, "L"),
+        ("Sol 10 kom 1/1", "KOM", "10", 10.0, "kom"),
+    ],
+)
+def test_reviewed_pack_family_absent_resolves_volume_and_piece(
+    name, unit_token, size, expected_quantity, expected_unit
+):
+    cp = _listing(name, size, unit_token)
+    price = _price("9.78")
+    pack = OfferPack(
+        chain_product_id=1,
+        family=None,
+        inner_qty=None,
+        pack_count=1,
+        size=Decimal(size),
+        wholesale_case=False,
+        evidence="case-marker",
+        price_dependent=False,
+        price_basis_date=None,
+        input_hash="h",
+    )
+
+    row = _aggregate_chains([cp], [price], {1: "roto"}, packs_by_cp={1: pack})["roto"][
+        0
+    ]
+    assert row["base_quantity"] == pytest.approx(expected_quantity)
+    assert row["unit"] == expected_unit
+    parity = _pack_parity_fields(
+        cp, chain_code="roto", price_row=price, product_name=None, pack=pack
+    )
+    assert parity["base_quantity"] == pytest.approx(expected_quantity)
+    assert parity["unit"] == expected_unit
 
 
 @pytest.mark.parametrize(

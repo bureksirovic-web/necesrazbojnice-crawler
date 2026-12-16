@@ -254,3 +254,71 @@ def test_allergen_language_prefix_stripped():
     rec = merge_product_info(SKYR_EAN, off, [])
     assert rec is not None
     assert rec["allergens"] == ["gluten", "soybeans"]
+
+
+# --- cr#632: OFF attribution, ODbL licence and check_pack -------------------
+
+
+def test_off_record_carries_attribution_license_and_check_pack():
+    """An OFF-contributing record ships the binding Croatian attribution,
+    the ODbL licence, and check_pack when OFF allergens are present."""
+    from service.product_info import (
+        OFF_ATTRIBUTION_HR,
+        OFF_ODBL_NOTE_HR,
+        filter_for_display,
+    )
+
+    off_row = {
+        "ean": SKYR_EAN,
+        "brand": "KARWENDEL",
+        "allergens": ["mlijeko"],
+        "sources": {
+            "source": "openfoodfacts",
+            "dump_date": "2026-12-16",
+            "check_pack": True,
+        },
+    }
+    rec = merge_product_info(SKYR_EAN, off_row, [])
+    assert rec is not None
+    assert rec["attribution"] == OFF_ATTRIBUTION_HR
+    assert rec["database_license"] == "ODbL 1.1"
+    assert rec["check_pack"] is True
+    # filter_for_display exposes them (OFF = public right).
+    out = filter_for_display(rec, _public_policy(), False)
+    assert out is not None
+    assert out["attribution"] == OFF_ATTRIBUTION_HR
+    assert out["database_license"] == "ODbL 1.1"
+    assert out["database_license_note"].startswith("Baza podataka")
+    assert out["check_pack"] is True
+    assert OFF_ODBL_NOTE_HR.startswith("Baza podataka")  # share-alike note constant
+
+
+def test_chain_only_record_has_no_off_attribution():
+    rec = merge_product_info(SKYR_EAN, None, [("konzum", SKYR_KONZUM)])
+    assert rec is not None
+    assert "attribution" not in rec
+    assert "check_pack" not in rec
+
+
+def _public_policy():
+    from service.content_display import DisplayPolicy
+
+    return DisplayPolicy()
+
+
+def test_off_nutrition_only_record_carries_attribution():
+    """Luna r4: a record whose only OFF contribution is nutrition still
+    carries attribution, the ODbL licence and the share-alike note."""
+    from service.product_info import OFF_ATTRIBUTION_HR
+
+    off_row = {
+        "ean": SKYR_EAN,
+        "nutrition": {"per": "100 g/ml", "energy-kcal": 64.0, "proteins": 11.0},
+        "sources": {"source": "openfoodfacts", "dump_date": "2026-12-16"},
+    }
+    rec = merge_product_info(SKYR_EAN, off_row, [])
+    assert rec is not None
+    assert "brand" not in rec  # no non-nutrition facts
+    assert rec["attribution"] == OFF_ATTRIBUTION_HR
+    assert rec["database_license"] == "ODbL 1.1"
+    assert rec["database_license_note"].startswith("Baza podataka")

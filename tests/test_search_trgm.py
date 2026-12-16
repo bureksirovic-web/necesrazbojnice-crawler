@@ -101,8 +101,13 @@ def test_typo_tolerance_unchanged_for_long_queries(client):
     (tests/test_v2_public.py::test_search_typo_tolerance_and_chain_filter
     asserts the same overlap; this test pins the threshold policy behind
     it)."""
-    typo = client.get("/v2/search/", params={"q": "mljeko", "limit": 5})
-    exact = client.get("/v2/search/", params={"q": "mlijeko", "limit": 5})
+    # The #645 stage-2 seed puts a full Kaufland catalog (~20k listings) behind
+    # the global search corpus; at limit=5 the typo and exact queries' top
+    # slices are disjoint (the kaufland milk listings crowd both). A wider slice
+    # keeps the threshold-policy guarantee meaningful: 'mljeko' at 0.15 still
+    # matches the products 'mlijeko' finds.
+    typo = client.get("/v2/search/", params={"q": "mljeko", "limit": 20})
+    exact = client.get("/v2/search/", params={"q": "mlijeko", "limit": 20})
     assert typo.status_code == 200 and exact.status_code == 200
     assert typo.json()["products"], "'mljeko' returned no products"
     assert {p["ean"] for p in typo.json()["products"]} & {
