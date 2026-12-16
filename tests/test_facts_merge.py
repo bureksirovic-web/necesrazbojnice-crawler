@@ -627,6 +627,25 @@ def test_positive_only_verifier_export_and_retry_precedence(tmp_path):
     assert overlay[5]["leaf"] == "meso.piletina"
 
 
+def test_retry_confirmation_replaces_equal_confidence_quarantine(tmp_path):
+    # Luna #640: an equal-confidence retry confirmation replaces a quarantined
+    # base row — ties resolve in favour of the later confirmation.
+    header = "product_id\tleaf\tconfidence\treview_status\tsource\n"
+    base = tmp_path / "kind_qwen.tsv"
+    base.write_text(header + "1\tvoce.banane\t0.9\tquarantined\tqwen\n")
+    retry = tmp_path / "kind_qwen_v3.tsv"
+    retry.write_text(header + "1\tvoce.banane\t0.9\tpublished\tqwen\n")
+    overlay = merge._read_qwen_union(
+        base,
+        retry,
+        tmp_path / "kind_qwen_v4.tsv",
+        tmp_path / "kind_qwen_verified.tsv",
+        tmp_path / "verify-pass2.jsonl",
+    )
+    assert overlay[1]["review_status"] == "published"
+    assert overlay[1]["leaf"] == "voce.banane"
+
+
 def test_custom_overlay_paths_and_missing_files(tmp_path, monkeypatch, capsys):
     args = _seed_inputs(tmp_path)
     retry = tmp_path / "custom-retry.tsv"

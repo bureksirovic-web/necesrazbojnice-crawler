@@ -448,7 +448,11 @@ def _read_qwen_union(
     for path in (retry, v4):
         for pid, row in _read_qwen_overlay(path).items():
             prior = overlay.get(pid)
-            if prior is None or float(row["confidence"]) > float(prior["confidence"]):
+            # Luna #640: ties resolve in favour of the LATER confirmation, so a
+            # retry/v4 confirmation can replace an equal-confidence quarantined
+            # base row. Files are processed base -> retry -> v4, so the latest
+            # file wins ties deterministically.
+            if prior is None or float(row["confidence"]) >= float(prior["confidence"]):
                 overlay[pid] = row
 
     rejected: set[int] = set()
