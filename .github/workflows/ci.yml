@@ -219,8 +219,19 @@ jobs:
           for db in cjena_api_test cjena; do
             Q -d "$db" -f service/db/migrations/2026-12-10_current_store_prices.sql
           done
+          echo "current_store_prices projection migrated"
 
-          # 5) Credential files in the rig's systemd-creds format, so the
+          # 4b) crawler#645: the stage-2 exact-EAN cart oracle seed slice
+          #     (towns djakovo/zagreb/gornji-bogicevci + the 18 fixture EANs,
+          #     generated from the frozen pilot DB). Loaded after the base
+          #     seed and the projection migration; it renames the base
+          #     chains to '-stage2-base' and inserts its own at ids >= 100000.
+          for db in cjena_api_test cjena; do
+            Q -d "$db" -f service/db/cjena_seed_stage2.sql
+          done
+          echo "stage-2 cart oracle seed loaded"
+
+            # 5) Credential files in the rig's systemd-creds format, so the
           #    suite's existing resolution paths (sudo systemd-creds
           #    decrypt /etc/cjena/*.cred in tests/conftest.py,
           #    tests/test_add_ean_112.py, tests/test_fold_visibility.py,
