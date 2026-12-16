@@ -54,8 +54,8 @@ def _run(
 
     # cr#632 Luna r1: the photo queue is a write, so --dry-run skips it;
     # run the real path with the DB calls stubbed out.
-    off.psql_run = _stub_psql_run  # type: ignore[assignment] - test stub
-    off.upsert_rows = _stub_upsert_rows  # type: ignore[assignment] - test stub
+    off.psql_run = _stub_psql_run  # ty: ignore[invalid-assignment] - test stub
+    off.upsert_rows = _stub_upsert_rows  # ty: ignore[invalid-assignment] - test stub
     csv_path = _write_tsv(tmp_path, row)
     allow = _write_allowlist(tmp_path)
     queue = tmp_path / queue_name
@@ -231,8 +231,8 @@ def test_quarantined_duplicate_cannot_suppress_eligible_row(tmp_path):
     import contextlib
     import io
 
-    off.psql_run = _stub_psql_run  # type: ignore[assignment] - test stub
-    off.upsert_rows = _stub_upsert_rows  # type: ignore[assignment] - test stub
+    off.psql_run = _stub_psql_run  # ty: ignore[invalid-assignment] - test stub
+    off.upsert_rows = _stub_upsert_rows  # ty: ignore[invalid-assignment] - test stub
     buf = io.StringIO()
     with contextlib.redirect_stdout(buf):
         rc = off.main(
@@ -295,8 +295,8 @@ def test_photo_queue_cross_run_dedup(tmp_path):
     import contextlib
     import io
 
-    off.psql_run = _stub_psql_run  # type: ignore[assignment] - test stub
-    off.upsert_rows = _stub_upsert_rows  # type: ignore[assignment] - test stub
+    off.psql_run = _stub_psql_run  # ty: ignore[invalid-assignment] - test stub
+    off.upsert_rows = _stub_upsert_rows  # ty: ignore[invalid-assignment] - test stub
     queue = tmp_path / "shared.jsonl"
     args = [
         "--csv",
