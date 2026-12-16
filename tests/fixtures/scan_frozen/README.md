@@ -9,15 +9,28 @@ or network connection are needed.
 The scratch snapshot contains selected listings and prices from the public
 2026-12-15 retailer crawl, with six chains and 15 stores. The three requested
 slugs match the town register. Additional towns supply nearby and national
-offers. The snapshot omits optional OSM adjacency and reviewed pack batches.
+offers. Synthetic rows add two UPC-A targets, a reviewed 500 g pack for a
+250 g listing, and two priced stores beyond the 200 nearest unpriced stores
+so Zagreb exercises `nearby_offer`. Optional OSM adjacency is omitted.
 The date comes from the newest price row. The schema digest covers the SQL
 files in `scripts/scan_frozen.py`'s `SCHEMA` tuple, concatenated in load order.
 
 `inputs.json` lists 60 numeric scans and 13 chain-qualified lookups, including
 the same kiwi code at Spar and Boso. Weighed labels with embedded weights
 and unknowns are deliberate probes. The crawler receives digits or qualified
-keys. UPC-E expansion and case-code rejection live in the web resolver, so these
-fixtures exercise the API directly, including inputs the web resolver can reject.
+keys. Raw UPC-E scans deliberately miss the API. The web resolver expands
+them when the scanner sends `format=upc_e`.
+
+Run the resolver test from this repository with `WEB` set to the absolute
+path of a local web checkout's `web` directory with dependencies installed.
+It feeds the Đakovo responses to the real route and API mapper offline.
+`03810806` covers the double-zero prefix. `11234511` also requires the basket
+store ID, which a chain minimum cannot supply.
+
+```sh
+"$WEB/node_modules/.bin/vitest" run --config "$WEB/vitest.config.ts" \
+  --configLoader native --no-cache --no-fsModuleCache tests/fixtures/scan_frozen/resolve.test.ts
+```
 
 Each town file has one GET per line. A successful product lookup also has its
 one-item basket request. Replay compares the HTTP status and the entire JSON

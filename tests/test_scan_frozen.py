@@ -45,6 +45,54 @@ def test_scan_frozen(replay, line):
     assert_frozen(replay, line)
 
 
+def priced_item(replay, ean):
+    basket = replay(f"/v2/basket/?town=djakovo&eans={ean}")["response"]
+    (store,) = [s for s in basket["stores"] if s["complete"]]
+    (item,) = store["items"]
+    return item
+
+
+@pytest.mark.parametrize(
+    ("expanded", "key", "price"),
+    [("0038000001086", "38000001086", 2.49), ("0112100003451", "112100003451", 3.29)],
+)
+def test_upc_e_target(replay, expanded, key, price):
+    # The web resolver sends the padded UPC-A. Both APIs return its storage key.
+    assert expanded in INPUTS["expanded_upc_e"]
+    detail = replay(f"/v2/products/{expanded}/?town=djakovo")
+    assert detail["status"] == 200
+    assert detail["response"]["ean"] == key
+    item = priced_item(replay, expanded)
+    assert (item["ean"], item["price"]) == (key, price)
+
+
+def test_nearby_offer(replay):
+    detail = replay("/v2/products/4335619355767/?town=zagreb")["response"]
+    assert detail["has_town_offer"] is False
+    offer = detail["nearby_offer"]
+    assert offer is not None
+    assert 0 < offer["distance_m"] < 20_000
+    assert (offer["chain"], offer["city"], offer["address"], offer["price"]) == (
+        "lidl",
+        "Velika Gorica",
+        "Test 1",
+        5.19,
+    )
+
+
+def test_reviewed_pack(replay):
+    detail = replay("/v2/products/4002174000233/?town=djakovo")["response"]
+    (chain,) = detail["chains"]
+    assert "250 g" in chain["raw_name"]
+    item = priced_item(replay, "4002174000233")
+    for row in (chain, item):
+        assert (row["unit"], row["base_quantity"], row["unit_price_min"]) == (
+            "kg",
+            0.5,
+            3.58,
+        )
+
+
 def test_one_changed_response_byte_fails(replay, tmp_path):
     original = (
         (scan.FIXTURES / "djakovo.jsonl").read_bytes().splitlines(keepends=True)[0]
@@ -85,9 +133,18 @@ def test_snapshot_coverage():
     assert all(len(ean) == 14 for ean in INPUTS["case_code"])
     offers = defaultdict(set)
     misses = (
-        INPUTS["unknown"] + INPUTS["all_zero"] + INPUTS["own_brand"] + INPUTS["weighed"]
+        INPUTS["unknown"]
+        + INPUTS["all_zero"]
+        + INPUTS["own_brand"]
+        + INPUTS["weighed"]
+        + INPUTS["upc_e"]
     )
-    hits = INPUTS["chain_scoped"] + INPUTS["multi_chain"] + INPUTS["single_chain"]
+    hits = (
+        INPUTS["chain_scoped"]
+        + INPUTS["multi_chain"]
+        + INPUTS["single_chain"]
+        + INPUTS["expanded_upc_e"]
+    )
     for town in ("djakovo", "zagreb", "gornji-bogicevci"):
         lines = (scan.FIXTURES / f"{town}.jsonl").read_bytes().splitlines()
         records = {r["request"]: r for r in map(json.loads, lines)}

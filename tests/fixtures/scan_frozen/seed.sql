@@ -377,3 +377,32 @@ INSERT INTO prices (chain_product_id, store_id, price_date, regular_price, speci
     ('87', '6', '2026-12-15', '1.99', NULL, '1.99', NULL, '1.99', NULL, NULL, '2026-09-10'),
     ('88', '7', '2026-12-15', '14.69', NULL, '14.69', NULL, '11.99', NULL, NULL, NULL),
     ('88', '8', '2026-12-15', '13.49', NULL, '13.49', NULL, '11.99', NULL, NULL, NULL);
+
+-- Synthetic UPC-E probes for both number systems (03810806 and 11234511).
+-- Only the normalized UPC-A keys are stored, never the raw eight digits.
+INSERT INTO products (ean, name) VALUES
+    ('38000001086', 'Test žitarice 300 g'),
+    ('112100003451', 'Test keksi 200 g');
+INSERT INTO chain_products (chain_id, product_id, code, name, unit, quantity)
+VALUES (1, 49, 'test-upca-0', 'Test žitarice 300 g', 'kg', '0.3'),
+       (1, 50, 'test-upca-1', 'Test keksi 200 g', 'kg', '0.2');
+INSERT INTO prices (chain_product_id, store_id, price_date, regular_price)
+VALUES (89, 3, '2026-12-15', 2.49),
+       (90, 3, '2026-12-15', 3.29);
+
+-- Fill the 200 nearest candidates without a price so the two pizza offers
+-- reach nearby_offer instead of chains. The closer store is more expensive.
+INSERT INTO stores (chain_id, code, address, city, lat, lon) VALUES
+    (1, 'far', 'Test 2', 'Velika Gorica', 45.70, 16.06),
+    (1, 'near', 'Test 1', 'Velika Gorica', 45.72, 16.06);
+INSERT INTO stores (chain_id, code, lat, lon)
+SELECT 1, 'unpriced-' || i, 45.79, 16.00 FROM generate_series(1, 200) i;
+INSERT INTO prices (chain_product_id, store_id, price_date, regular_price) VALUES
+    (54, 16, '2026-12-15', 4.99),
+    (54, 17, '2026-12-15', 5.19);
+
+-- Published 500 g pack overrides the butter listing's 250 g and raw €/kg.
+INSERT INTO cjena.facts_batch (id, taxonomy_sha, rules_sha) VALUES (1, 'test', 'test');
+INSERT INTO cjena.offer_pack (batch_id, chain_product_id, family, size, input_hash)
+VALUES (1, 58, 'mass', 0.5, 'test');
+UPDATE cjena.facts_head SET batch_id = 1 WHERE singleton;
