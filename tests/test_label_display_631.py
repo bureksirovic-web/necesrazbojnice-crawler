@@ -73,7 +73,14 @@ def client(monkeypatch):
             return []
 
     async def fake_build(
-        ids, date, town, chains, include_unavailable, with_akcija=False, store_meta=None
+        ids,
+        date,
+        town,
+        chains,
+        include_unavailable,
+        with_akcija=False,
+        store_meta=None,
+        resolve_aliases=False,
     ):
         return [{"id": 1, "ean": EAN, "chains": []}]
 
