@@ -122,8 +122,11 @@ class TravelfreeCrawler(BaseCrawler):
 
     # The exact published path shape: output files sit directly under
     # /modules/vtanchorprice/output/<Store>/.
+    # One filename segment (no "/"), and its store component must equal the
+    # directory (Luna #664 r7): the robots override below keys off this exact
+    # shape, so a nested path or a mismatched store name is NOT overridden.
     PATH_PATTERN = re.compile(
-        r"^/modules/vtanchorprice/output/[^/]+/.+_\d{8}\d{6}\.csv$"
+        r"^/modules/vtanchorprice/output/(?P<store>[^/]+)/(?P=store)_\d{8}\d{6}\.csv$"
     )
 
     PRICE_MAP = {

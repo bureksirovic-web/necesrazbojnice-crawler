@@ -392,3 +392,52 @@ def test_find_store_csv_hour_sweep_catches_out_of_band_second(monkeypatch):
     found = crawler.find_store_csv("Gruda", _dt.date(2026, 12, 16))
     assert found is not None
     assert found[1] == hit
+
+
+def test_path_pattern_rejects_nested_and_mismatched():
+    # Luna #664 r7: the robots override keys off PATH_PATTERN, so it must be
+    # one filename segment with the store component matching the directory.
+    from crawler.store.travelfree import TravelfreeCrawler
+
+    pat = TravelfreeCrawler.PATH_PATTERN
+    # Real published shapes match.
+    assert pat.match("/modules/vtanchorprice/output/Gruda/Gruda_16122026014027.csv")
+    assert pat.match(
+        "/modules/vtanchorprice/output/Novi%20Varo%C5%A1/"
+        "Novi%20Varo%C5%A1_16122026014235.csv"
+    )
+    # A nested path (extra "/") does NOT match -> not overridden.
+    assert not pat.match("/modules/vtanchorprice/output/a/b/Gruda_16122026014027.csv")
+    # A mismatched store name (dir vs filename) does NOT match.
+    assert not pat.match(
+        "/modules/vtanchorprice/output/Gruda/Vinjani_16122026014027.csv"
+    )
+    # Wrong digit count does not match.
+    assert not pat.match("/modules/vtanchorprice/output/Gruda/Gruda_1612202601402.csv")
+
+
+def test_robots_override_only_for_exact_csv_shape():
+    # Luna #664 r6/r7: the robots bypass applies ONLY to the exact CSV path
+    # shape; everything else under the prefix goes through the parser.
+    from urllib.robotparser import RobotFileParser
+
+    crawler = TravelfreeCrawler()
+    parser = RobotFileParser()
+    parser.parse(["User-agent: *", "Disallow: /modules/", "Allow: /"])
+    crawler._robots["travelfree.hr"] = parser
+
+    csv_url = (
+        "https://travelfree.hr/modules/vtanchorprice/output/Gruda/"
+        "Gruda_16122026014027.csv"
+    )
+    assert crawler._robots_allow(csv_url) is True
+    # A nested path under the prefix is NOT the exact shape -> parser decides
+    # (Disallow: /modules/ wins) -> False.
+    nested = "https://travelfree.hr/modules/vtanchorprice/output/a/b/x.csv"
+    assert crawler._robots_allow(nested) is False
+    # A mismatched-store CSV is not the exact shape -> parser -> False.
+    mismatch = (
+        "https://travelfree.hr/modules/vtanchorprice/output/Gruda/"
+        "Vinjani_16122026014027.csv"
+    )
+    assert crawler._robots_allow(mismatch) is False
