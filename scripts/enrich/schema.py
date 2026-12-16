@@ -20,6 +20,9 @@ TERMS_VERDICTS = {"PERMITTED", "SILENT", "RESTRICTED", "FORBIDDEN", "UNREAD"}
 ROBOTS_VERDICTS = {"ALLOWED", "DISALLOWED", "UNREAD"}
 USE_KINDS = {"retrieve", "store", "show_text", "show_image"}
 BASIS_KINDS = {"open-licence", "written-permission", "owner-ruling", "legal-opinion"}
+# cr#631 (ENRICH-WEB 4): display right is an audience ceiling, not a
+# clearance. Missing/unknown never implies public (fail closed to "none").
+DISPLAY_RIGHTS = {"public", "family", "none"}
 
 _TOP_FIELDS = {
     "id",
@@ -31,6 +34,7 @@ _TOP_FIELDS = {
     "robots_verdict",
     "terms_verdict",
     "clearance",
+    "display_right",
 }
 _BASIS_FIELDS = {"kind", "ref", "scope"}
 _SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
@@ -65,6 +69,9 @@ def validate_source(row: dict[str, Any]) -> None:
         and row["terms_verdict"] not in TERMS_VERDICTS
     ):
         raise RegisterError(f"{row['id']}: bad terms_verdict {row['terms_verdict']!r}")
+    dr = row.get("display_right")
+    if dr is not None and dr not in DISPLAY_RIGHTS:
+        raise RegisterError(f"{row['id']}: bad display_right {dr!r}")
     clearance = row.get("clearance")
     if clearance is None:
         return

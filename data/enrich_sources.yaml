@@ -1,0 +1,107 @@
+# cr#631 (ENRICH-WEB 4): production enrichment source register.
+# Display rights per the issue text (parent-approved): OFF = public;
+# shop sources = family while the legal check for public display is open.
+# Clearance bases: OFF images are CC-BY-SA (open-licence); shop content is
+# owner-ruling family (epic #627 step 4 ruling in the issue text).
+schema_version: 1
+sources:
+  - id: "off"  # quoted: YAML 1.1 parses bare off as boolean False
+    terms_url: https://wiki.openfoodfacts.org/License
+    saved_copy_path: null
+    saved_copy_sha256: null
+    quoted_clause: null
+    terms_date: null
+    robots_verdict: ALLOWED
+    terms_verdict: PERMITTED
+    display_right: public
+    clearance:
+      retrieve:
+        kind: open-licence
+        ref: "Open Food Facts API terms (odb/CC-BY-SA)"
+      store:
+        kind: open-licence
+        ref: "Open Food Facts API terms (odb/CC-BY-SA)"
+      show_text:
+        kind: open-licence
+        ref: "Open Food Facts database licence (ODbL)"
+      show_image:
+        kind: open-licence
+        ref: "Open Food Facts image licence (CC-BY-SA 2.0)"
+  - id: konzum
+    terms_url: null
+    saved_copy_path: null
+    saved_copy_sha256: null
+    quoted_clause: null
+    terms_date: null
+    robots_verdict: ALLOWED
+    terms_verdict: PERMITTED
+    display_right: family
+    clearance:
+      retrieve:
+        kind: owner-ruling
+        scope: family
+        ref: "epic #627 step 4: shop price-list/photo retrieval, family-scoped"
+      store:
+        kind: owner-ruling
+        scope: family
+        ref: "epic #627 step 4: shop price-list/photo storage, family-scoped"
+      show_text:
+        kind: owner-ruling
+        scope: family
+        ref: "cr#631 issue text: shop label text family-only while public-display legal check is open"
+      show_image:
+        kind: owner-ruling
+        scope: family
+        ref: "cr#631 issue text: shop photos family-only while public-display legal check is open"
+  - id: tommy
+    terms_url: null
+    saved_copy_path: null
+    saved_copy_sha256: null
+    quoted_clause: null
+    terms_date: null
+    robots_verdict: ALLOWED
+    terms_verdict: PERMITTED
+    display_right: family
+    clearance:
+      retrieve:
+        kind: owner-ruling
+        scope: family
+        ref: "epic #627 step 4: shop price-list/photo retrieval, family-scoped"
+      store:
+        kind: owner-ruling
+        scope: family
+        ref: "epic #627 step 4: shop price-list/photo storage, family-scoped"
+      show_text:
+        kind: owner-ruling
+        scope: family
+        ref: "cr#631 issue text: shop label text family-only while public-display legal check is open"
+      show_image:
+        kind: owner-ruling
+        scope: family
+        ref: "cr#631 issue text: shop photos family-only while public-display legal check is open"
+  - id: zoocity
+    terms_url: null
+    saved_copy_path: null
+    saved_copy_sha256: null
+    quoted_clause: null
+    terms_date: null
+    robots_verdict: ALLOWED
+    terms_verdict: PERMITTED
+    display_right: family
+    clearance:
+      retrieve:
+        kind: owner-ruling
+        scope: family
+        ref: "epic #627 step 4: shop price-list/photo retrieval, family-scoped"
+      store:
+        kind: owner-ruling
+        scope: family
+        ref: "epic #627 step 4: shop price-list/photo storage, family-scoped"
+      show_text:
+        kind: owner-ruling
+        scope: family
+        ref: "cr#631 issue text: shop label text family-only while public-display legal check is open"
+      show_image:
+        kind: owner-ruling
+        scope: family
+        ref: "cr#631 issue text: shop photos family-only while public-display legal check is open"

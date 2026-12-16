@@ -38,6 +38,8 @@ from PIL import Image
 
 from crawler.store.locator import LocatorBlocked, LocatorHttp
 from crawler.store.photo_store import (
+    resolve_original,
+    resolve_thumb,
     OFF_IMAGE_LICENSE,
     OFF_IMAGE_LICENSE_UNCONFIRMED,
     OFF_SOURCE,
@@ -538,6 +540,9 @@ def test_ddl_in_psql_module_and_migration_agree():
         "width",
         "height",
         "licence",
+        "original_rel",
+        "thumb_rel",
+        "thumb_sha256",
     }
     assert psql_cols == expected, psql_cols
     assert migration_cols == expected, migration_cols
@@ -550,18 +555,42 @@ def test_ddl_in_psql_module_and_migration_agree():
 
 
 class _StubPhotoDB:
-    """Minimal async stand-in for the v2 pool used by the photo route's
-    product_photo lookup. ``licence`` is what a product_photo row would
-    return; None means "no row" (Luna round 8: the route 404s), "" means a
-    row with no licence (the route falls back to license_for(source))."""
+    """Row-first async stand-in for the v2 pool (cr#631): fetch returns
+    product_photo rows whose sha256/thumb_sha256 are computed from the
+    files actually stored under PHOTO_ROOT — mirroring what the index
+    carries. ``licence`` None means "no row" (route 404s), "" means a row
+    with no licence (the route falls back to license_for(source))."""
 
-    def __init__(self, licence: str | None = None):
+    def __init__(self, root: Path, licence: str | None = OFF_IMAGE_LICENSE):
+        self.root = Path(root)
         self.licence = licence
 
-    async def fetchrow(self, query: str, *args: object) -> dict | None:
+    def _rows(self, ean: str) -> list[dict]:
+        import hashlib
+
         if self.licence is None:
-            return None
-        return {"licence": self.licence}
+            return []
+        orig = resolve_original(self.root, OFF_SOURCE, ean)
+        thumb = resolve_thumb(self.root, OFF_SOURCE, ean)
+
+        def sha(p):
+            return hashlib.sha256(p.read_bytes()).hexdigest() if p else ""
+
+        return [
+            {
+                "source": OFF_SOURCE,
+                "sha256": sha(orig),
+                "thumb_sha256": sha(thumb),
+                "licence": self.licence,
+            }
+        ]
+
+    async def fetch(self, query: str, ean: str) -> list[dict]:
+        return self._rows(ean)
+
+    async def fetchrow(self, query: str, *args: object) -> dict | None:
+        rows = self._rows(str(args[0]) if args else "")
+        return rows[0] if rows else None
 
 
 @pytest.fixture
@@ -583,7 +612,7 @@ def api_client(monkeypatch, tmp_path):
 
     monkeypatch.setattr(v2mod, "_limiter", SlidingWindowRateLimiter(1_000_000))
     monkeypatch.setattr(settings, "photo_root", str(tmp_path))
-    monkeypatch.setattr(v2mod, "_v2db", lambda: _StubPhotoDB(OFF_IMAGE_LICENSE))
+    monkeypatch.setattr(v2mod, "_v2db", lambda: _StubPhotoDB(tmp_path))
     app = FastAPI()
     app.include_router(v2mod.router, prefix="/v2")
     return TestClient(app)
@@ -1059,8 +1088,10 @@ def test_photo_api_exposes_licence_header(api_client, tmp_path, monkeypatch):
     import service.routers.v2 as v2mod
 
     _seed_thumb(tmp_path, EAN)
+    (tmp_path / OFF_SOURCE).mkdir(parents=True, exist_ok=True)
+    (tmp_path / OFF_SOURCE / f"{EAN}.png").write_bytes(_png_bytes())
     custom = "CC-BY-SA 4.0 (Open Food Facts); see https://creativecommons.org/licenses/by-sa/4.0/"
-    monkeypatch.setattr(v2mod, "_v2db", lambda: _StubPhotoDB(custom))
+    monkeypatch.setattr(v2mod, "_v2db", lambda: _StubPhotoDB(tmp_path, custom))
     r = api_client.get(f"/v2/products/{EAN}/photo", params={"size": "thumb"})
     assert r.status_code == 200, r.text
     assert r.headers.get("x-photo-licence") == custom
@@ -1076,7 +1107,9 @@ def test_photo_api_licence_header_falls_back_when_row_has_no_licence(
     import service.routers.v2 as v2mod
 
     _seed_thumb(tmp_path, EAN)
-    monkeypatch.setattr(v2mod, "_v2db", lambda: _StubPhotoDB(""))  # row, no licence
+    monkeypatch.setattr(
+        v2mod, "_v2db", lambda: _StubPhotoDB(tmp_path, "")
+    )  # row, no licence
     r = api_client.get(f"/v2/products/{EAN}/photo", params={"size": "thumb"})
     assert r.status_code == 200, r.text
     assert r.headers.get("x-photo-licence") == OFF_IMAGE_LICENSE_UNCONFIRMED
@@ -1183,7 +1216,7 @@ def test_photo_api_404_when_no_db_row(api_client, tmp_path, monkeypatch):
     import service.routers.v2 as v2mod
 
     _seed_thumb(tmp_path, EAN)
-    monkeypatch.setattr(v2mod, "_v2db", lambda: _StubPhotoDB(None))  # no row
+    monkeypatch.setattr(v2mod, "_v2db", lambda: _StubPhotoDB(tmp_path, None))  # no row
     r = api_client.get(f"/v2/products/{EAN}/photo", params={"size": "thumb"})
     assert r.status_code == 404, r.text
 
@@ -1194,6 +1227,9 @@ def test_photo_api_404_when_db_unreachable(api_client, tmp_path, monkeypatch):
     import service.routers.v2 as v2mod
 
     class _BoomDB:
+        async def fetch(self, query: str, *args: object) -> None:
+            raise RuntimeError("db unreachable")
+
         async def fetchrow(self, query: str, *args: object) -> None:
             raise RuntimeError("db unreachable")
 
@@ -1286,7 +1322,11 @@ def test_photo_api_licence_header_never_claims_cc_by_sa_when_unconfirmed(
     import service.routers.v2 as v2mod
 
     _seed_thumb(tmp_path, EAN)
-    monkeypatch.setattr(v2mod, "_v2db", lambda: _StubPhotoDB(""))  # row, no licence
+    (tmp_path / OFF_SOURCE).mkdir(parents=True, exist_ok=True)
+    (tmp_path / OFF_SOURCE / f"{EAN}.png").write_bytes(_png_bytes())
+    monkeypatch.setattr(
+        v2mod, "_v2db", lambda: _StubPhotoDB(tmp_path, "")
+    )  # row, no licence
     r = api_client.get(f"/v2/products/{EAN}/photo", params={"size": "thumb"})
     assert r.status_code == 200, r.text
     header = r.headers.get("x-photo-licence", "")

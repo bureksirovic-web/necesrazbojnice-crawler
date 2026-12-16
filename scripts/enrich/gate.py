@@ -72,6 +72,34 @@ class Gate:
             return SourceDecision(False, "owner-ruling basis is family-only")
         return SourceDecision(True, f"basis {kind} ({basis.get('ref')})")
 
+    def display_right(self, source_id: str) -> str:
+        """cr#631: the audience ceiling for a source. Unknown sources,
+        missing rights and invalid configuration fail closed to "none"."""
+        src = self._sources.get(source_id)
+        if src is None:
+            return "none"
+        dr = src.get("display_right")
+        return dr if dr in ("public", "family", "none") else "none"
+
+    def can_display(
+        self, source_id: str, use: str, family_authenticated: bool
+    ) -> SourceDecision:
+        """Display decision: the source's display right AND the per-use
+        clearance both required. ``family`` right needs a valid family
+        session; ``none`` is never served; a missing clearance denies
+        every audience (cr#631 display-policy contract)."""
+        right = self.display_right(source_id)
+        if right == "none":
+            return SourceDecision(False, "display right none: never served")
+        if right == "family" and not family_authenticated:
+            return SourceDecision(
+                False, "family display right: family session required"
+            )
+        clearance = self.decide(source_id, use, family_only=(right == "family"))
+        if not clearance.allowed:
+            return SourceDecision(False, f"clearance: {clearance.reason}")
+        return SourceDecision(True, f"display right {right}; {clearance.reason}")
+
     def listing(self) -> dict[str, Any]:
         out: dict[str, Any] = {}
         for sid, src in self._sources.items():

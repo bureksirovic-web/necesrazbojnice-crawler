@@ -485,3 +485,68 @@ async def upsert_product_info(conn: Any, record: dict[str, Any]) -> None:
         record.get("image_license"),
         json.dumps(record.get("sources") or {}),
     )
+
+
+# ---------------------------------------------------------------------------
+# cr#631 (ENRICH-WEB 4): server-side display filtering by field provenance.
+# ---------------------------------------------------------------------------
+
+#: Label-text fields filtered by their actual provenance (cr#631). The EAN
+#: key itself is never content. Missing or ambiguous provenance is withheld.
+_LABEL_FIELDS = (
+    "brand",
+    "net_qty",
+    "ingredients",
+    "allergens",
+    "storage",
+    "origin",
+    "producer",
+    "image_url",
+    "image_license",
+)
+
+
+def filter_for_display(
+    record: dict[str, Any] | None, policy: Any, family_authenticated: bool
+) -> dict[str, Any] | None:
+    """Filter a canonical product_info record by field provenance.
+
+    Each label field is kept only when its ACTUAL source's display right
+    (data/enrich_sources.yaml) plus the show_text clearance permit this
+    audience: ``public`` for anyone, ``family`` only with a valid family
+    session, ``none`` for everyone. Nutrition is filtered PER NUTRIENT —
+    mixed OFF/shop declarations keep only the permitted nutrients (the
+    ``per`` basis rides along when at least one nutrient survives). Fields
+    with missing or ambiguous provenance are withheld (fail closed). The
+    record's provenance/sources blob and any image URLs pointing at denied
+    content are removed with the denied fields.
+    """
+    if record is None:
+        return None
+    sources = record.get("sources") or {}
+    out: dict[str, Any] = {"ean": record["ean"]}
+    for field in _LABEL_FIELDS:
+        if field not in record:
+            continue
+        prov = sources.get(field)
+        src = prov.get("source") if isinstance(prov, dict) else None
+        if not src:
+            continue  # missing/ambiguous provenance: withheld
+        if policy.decide(src, "show_text", family_authenticated).allowed:
+            out[field] = record[field]
+    nutrition = record.get("nutrition")
+    if isinstance(nutrition, dict):
+        nut_prov = sources.get("nutrition") or {}
+        kept: dict[str, Any] = {}
+        for nutrient, value in nutrition.items():
+            if nutrient == "per":
+                continue
+            prov = nut_prov.get(nutrient)
+            src = prov.get("source") if isinstance(prov, dict) else None
+            if src and policy.decide(src, "show_text", family_authenticated).allowed:
+                kept[nutrient] = value
+        if kept:
+            if "per" in nutrition:
+                kept["per"] = nutrition["per"]
+            out["nutrition"] = kept
+    return out
