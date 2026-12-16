@@ -409,6 +409,11 @@ jobs:
           uvx pip-audit==2.10.1 -r requirements-audit.txt --strict
 
   scan-resolver:
+    # Luna #652 r7: self-contained. The resolver is replayed against the
+    # pinned web snapshot committed under tests/fixtures/scan_frozen/web-snapshot
+    # (hr web @ 1e32f663990f4743c891f84315beab09df99c20e, exported file-for-file),
+    # so the job needs NO private-repo checkout and NO CJENA_WEB_READ_TOKEN —
+    # if that secret were unavailable the old job failed and blocked CI.
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     outputs:
@@ -419,37 +424,19 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
-      - uses: actions/checkout@v4
-        with:
-          repository: bureksirovic-web/necesrazbojnice
-          ref: 1e32f663990f4743c891f84315beab09df99c20e
-          token: ${{ secrets.CJENA_WEB_READ_TOKEN }}
-          persist-credentials: false
-          path: scan-web
-          sparse-checkout: web
       - uses: actions/setup-node@v4
         with:
           node-version: '22'
       - uses: pnpm/action-setup@v4
         with:
-          package_json_file: scan-web/web/package.json
+          package_json_file: tests/fixtures/scan_frozen/package.json
       - run: pnpm install --frozen-lockfile
-        working-directory: scan-web/web
-      - name: Stage the frozen resolver test into the web checkout
-        run: |
-          set -euo pipefail
-          mkdir -p scan-web/web/tests/scan_frozen
-          cp tests/fixtures/scan_frozen/resolve.test.ts \
-             tests/fixtures/scan_frozen/inputs.json \
-             tests/fixtures/scan_frozen/djakovo.jsonl \
-             scan-web/web/tests/scan_frozen/
-      - name: Replay UPC-E scans through the web resolver
+        working-directory: tests/fixtures/scan_frozen
+      - name: Replay UPC-E scans through the pinned web resolver snapshot
         id: replay
-        working-directory: scan-web/web
+        working-directory: tests/fixtures/scan_frozen
         run: >-
-          node_modules/.bin/vitest run --config vitest.config.ts
-          --configLoader native --no-cache --no-fsModuleCache
-          tests/scan_frozen/resolve.test.ts
+          pnpm exec vitest run --config vitest.config.ts resolve.test.ts
 
   # A skipped check can otherwise count as green at merge.
   scan-resolver-required:
