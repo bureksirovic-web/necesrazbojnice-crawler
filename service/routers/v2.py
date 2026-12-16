@@ -1574,6 +1574,7 @@ def _aggregate_chains(
             continue
         by_chain.setdefault(cp["chain_id"], []).append(dict(row))
 
+    scan_detail = history_by_cp is not None and os.getenv("SCAN_ALIAS") == "1"
     out: dict[str, list[dict[str, Any]]] = {}
     for chain_id, rows in by_chain.items():
         code = chain_id_to_code.get(chain_id, "unknown")
@@ -1598,7 +1599,15 @@ def _aggregate_chains(
         )
         effs = [row["eff_price"] for row in priced]
         min_price = cheapest["eff_price"] if cheapest is not None else None
-        dates = [r["price_date"] for r in rows if r["price_date"] is not None]
+        # Scan fallback quotes one store, even when a nearer store reported later.
+        price_date = (
+            cheapest["price_date"]
+            if scan_detail and cheapest is not None
+            else max(
+                (r["price_date"] for r in rows if r["price_date"] is not None),
+                default=None,
+            )
+        )
         stores = {r["store_id"] for r in rows}
         # reference_price (demand 4): the sidrena/bazna cijena — the anchor of
         # the most recent anchor_price_date seen among the stores.
@@ -1747,7 +1756,7 @@ def _aggregate_chains(
             "max_price": _f(max(effs)) if effs else None,
             "avg_price": (_f(sum(effs) / len(effs)) if effs else None),
             "unit_price_min": _f(unit_price_value),
-            "price_date": max(dates).isoformat() if dates else None,
+            "price_date": price_date.isoformat() if price_date else None,
             "n_stores": len(stores),
             "reference_price": _f(ref_price),
             "reference_price_date": ref_date.isoformat() if ref_date else None,
@@ -1774,7 +1783,9 @@ def _aggregate_chains(
             nearby_priced = [
                 r for r in priced if locations.get(r["store_id"], {}).get("nearby")
             ]
-            if nearby_priced:
+            if scan_detail and cheapest is not None:
+                representative = cheapest
+            elif nearby_priced:
                 representative = min(
                     nearby_priced,
                     key=lambda r: (
@@ -1797,7 +1808,7 @@ def _aggregate_chains(
             row.update(_offer_location(locations.get(representative["store_id"], {})))
         if history_by_cp is not None:
             row["akcija"] = _chain_akcija(rows, history_by_cp)
-            if os.getenv("SCAN_ALIAS") == "1":
+            if scan_detail:
                 # The promotion verdict may refer to a different store.
                 row["best_price_30"] = (
                     _f(cheapest.get("best_price_30")) if cheapest else None

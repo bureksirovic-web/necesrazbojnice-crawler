@@ -2,6 +2,8 @@
 
 import asyncio
 from collections import defaultdict
+from datetime import date
+from decimal import Decimal
 import hashlib
 import json
 import subprocess
@@ -407,6 +409,8 @@ def test_alias_ean_same_chain(replay, monkeypatch):
         "UPDATE chain_products SET quantity = '0.5' WHERE product_id = 51;",
         "UPDATE chain_products SET name = 'Test žitarice 2 x 150 g' WHERE product_id = 51;",
         "UPDATE products SET ean = 'boso:0212345678901' WHERE id = 51;",
+        "UPDATE products SET ean = '3850000000016' WHERE id = 51;",  # bad check digit
+        "UPDATE products SET ean = '8999999999971' WHERE id = 51;",  # valid sample slot
         "INSERT INTO cjena.offer_pack (batch_id,chain_product_id,family,size,input_hash) VALUES (1,91,'mass',0.5,'test');",
         "INSERT INTO cjena.product_facts (batch_id,product_id,variant,confidence,source,review_status,input_hash) VALUES (1,51,'zero',1,'review','published','test');",
     ],
@@ -539,6 +543,57 @@ def test_scan_fallback_low(replay, monkeypatch):
     assert chain["min_price"] == 3.49
     assert chain["akcija"]["best_price_30"] == 3.80
     assert chain["best_price_30"] is None
+
+
+def test_scan_fallback_quotes_one_store(monkeypatch):
+    from service.routers.v2 import _aggregate_chains
+
+    cp = dict(
+        id=1,
+        chain_id=1,
+        code="a",
+        name="Test 1 kg",
+        brand=None,
+        category=None,
+        unit="kg",
+        quantity="1",
+    )
+    near = dict(
+        chain_product_id=1,
+        store_id=1,
+        price_date=date(2026, 12, 15),
+        eff_price=Decimal("4"),
+        best_price_30=Decimal("3.5"),
+        unit_price=None,
+    )
+    cheap = dict(
+        near,
+        store_id=2,
+        price_date=date(2026, 12, 14),
+        eff_price=Decimal("3"),
+        best_price_30=Decimal("2.5"),
+    )
+    locations = {
+        1: {"nearby": True, "town_name": "Near", "distance_m": 1000},
+        2: {"nearby": True, "town_name": "Far", "distance_m": 5000},
+    }
+
+    def offer():
+        return _aggregate_chains(
+            [cp], [near, cheap], {1: "boso"}, history_by_cp={}, locations=locations
+        )["boso"][0]
+
+    monkeypatch.setenv("SCAN_ALIAS", "0")
+    legacy = offer()
+    assert (legacy["price_date"], legacy["town_name"]) == ("2026-12-15", "Near")
+    monkeypatch.setenv("SCAN_ALIAS", "1")
+    row = offer()
+    assert (row["min_price"], row["best_price_30"]) == (3, 2.5)
+    assert (row["price_date"], row["town_name"], row["distance_km"]) == (
+        "2026-12-14",
+        "Far",
+        5,
+    )
 
 
 @pytest.mark.parametrize(

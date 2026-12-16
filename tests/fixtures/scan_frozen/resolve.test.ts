@@ -87,6 +87,19 @@ test.each([8, null])("scan keeps the winning store's unit price (%s) when packs 
   expect(rows.at(-1)).toMatchObject({ storeId: "boso:scan-third", price: 4, unitPrice });
 });
 
+test.each([null, 10])("missing store unit price preserves canonical unit price (%s)", async (unitPrice) => {
+  const snapshot = aliasSnapshot();
+  const store = snapshot.basket.response.stores.find(
+    (s: { store_code: string }) => s.store_code === "scan-third",
+  );
+  const [item] = store.items;
+  delete item.store_unit_price;
+  item.unit_price_min = unitPrice;
+  item.unit_price = 12;
+  const rows = await resolveAlias(snapshot);
+  expect(rows.at(-1)).toMatchObject({ storeId: "boso:scan-third", unitPrice });
+});
+
 test.each([null, 2.95])("fallback uses the quoted low (%s), even when another store promotes", async (low) => {
   const snapshot = aliasSnapshot();
   snapshot.basket.response.stores = [];

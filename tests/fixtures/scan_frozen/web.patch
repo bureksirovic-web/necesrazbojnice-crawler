@@ -117,7 +117,7 @@ index 9b763b3..8499915 100644
 +          // The scan quotes this store. Keep unitPrice below for chain-min parity.
 +          storeUnitPrice: found && "store_unit_price" in found
 +            ? isUsableRetailPrice(found.store_unit_price) ? round2(found.store_unit_price) : null
-+            : (found?.unit_price ?? null),
++            : undefined,
 +          ...(found && "best_price_30" in found
 +            ? { publishedLow: isUsableRetailPrice(found.best_price_30) ? found.best_price_30 : null }
 +            : {}),

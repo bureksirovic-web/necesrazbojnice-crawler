@@ -27,6 +27,9 @@ CREATE OR REPLACE FUNCTION cjena.product_equiv_valid(integer, integer)
 RETURNS boolean LANGUAGE sql STABLE SET search_path = pg_catalog AS $$
     SELECT count(DISTINCT p.id) = 2
        AND bool_and(p.ean ~ '^[1-9][0-9]{7,12}$'
+           -- Restore stripped UPC zeros before checking the GS1 digit.
+           AND cjena.gtin_is_valid(lpad(p.ean, 13, '0'))
+           AND p.ean <> '8999999999971'  -- common.barcodes.KNOWN_SAMPLE_EANS
            AND NOT (length(p.ean) = 8 AND left(p.ean, 1) = '2')
            AND lpad(p.ean, 13, '0') !~ '^(02|04|2)'
            AND coalesce(btrim(p.name), '') <> ''
