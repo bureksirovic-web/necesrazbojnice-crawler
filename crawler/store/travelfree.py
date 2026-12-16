@@ -75,8 +75,11 @@ from .base import BaseCrawler, CrawlerBlocked
 logger = logging.getLogger(__name__)
 
 # <Store>_<DDMMYYYYHHMMSS>.csv — the store display name may contain spaces
-# and diacritics (percent-encoded in the URL).
-FILENAME_PATTERN = re.compile(r"^(?P<store>.+)_(?P<date>\d{8})_(?P<time>\d{6})\.csv$")
+# and diacritics (percent-encoded in the URL). Luna #664 finding: the date and
+# time are joined WITHOUT an underscore (Gruda_16122026014027.csv), so the
+# pattern must not require one — otherwise it never matches a real file and
+# published_date silently falls back to the wanted date.
+FILENAME_PATTERN = re.compile(r"^(?P<store>.+)_(?P<date>\d{8})(?P<time>\d{6})\.csv$")
 
 # The store list on the homepage: <a class="text-left select-store..."
 # href="SLUG">Trgovina  NAME</a>.
@@ -117,7 +120,7 @@ class TravelfreeCrawler(BaseCrawler):
     # The exact published path shape: output files sit directly under
     # /modules/vtanchorprice/output/<Store>/.
     PATH_PATTERN = re.compile(
-        r"^/modules/vtanchorprice/output/[^/]+/.+_\d{8}_\d{6}\.csv$"
+        r"^/modules/vtanchorprice/output/[^/]+/.+_\d{8}\d{6}\.csv$"
     )
 
     PRICE_MAP = {

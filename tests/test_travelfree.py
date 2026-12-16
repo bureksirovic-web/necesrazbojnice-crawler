@@ -10,7 +10,7 @@ import datetime
 import pytest
 
 from crawler.store.base import CrawlerBlocked
-from crawler.store.travelfree import TravelfreeCrawler
+from crawler.store.travelfree import FILENAME_PATTERN, TravelfreeCrawler
 
 SAMPLE = "tests/fixtures/travelfree/sample.csv"
 GT_URL = (
@@ -260,3 +260,22 @@ def test_robots_bypass_scoped_to_csv_prefix():
     assert crawler._robots_allow(csv_url) is True
     # A non-CSV /modules/ path stays disallowed.
     assert crawler._robots_allow("https://travelfree.hr/modules/other/x.php") is False
+
+
+def test_filename_pattern_reads_publish_date_not_wanted_date():
+    """Luna #664 finding: the real filename is <Store>_<DDMMYYYYHHMMSS>.csv
+    with NO underscore between date and time. The pattern must parse the
+    publication date out of the filename so a historical file (probed for a
+    later wanted date) records its OWN publish date, not the wanted date."""
+    m = FILENAME_PATTERN.match("Gruda_16122026014027.csv")
+    assert m is not None
+    assert m.group("date") == "16122026"
+    assert m.group("time") == "014027"
+    assert m.group("store") == "Gruda"
+    # The parsed date is the filename's date, independent of any wanted date.
+    import datetime as _dt
+    assert _dt.datetime.strptime(m.group("date"), "%d%m%Y").date() == _dt.date(2026, 12, 16)
+    # A backscanned historical file carries its own (earlier) date.
+    m2 = FILENAME_PATTERN.match("Gruda_10122026014027.csv")
+    assert m2 is not None
+    assert _dt.datetime.strptime(m2.group("date"), "%d%m%Y").date() == _dt.date(2026, 12, 10)
