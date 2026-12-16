@@ -5222,6 +5222,15 @@ async def _product_price_fallback(
 
 #: Media types for the photo route (issue #388). Keys are lowercased file
 #: suffixes; anything else streams as application/octet-stream.
+def _within(path: Path, root: Path) -> bool:
+    """True when ``path`` stays under ``root`` (rel-path containment)."""
+    try:
+        path.relative_to(root.resolve())
+    except ValueError:
+        return False
+    return True
+
+
 _PHOTO_MEDIA_TYPES = {
     ".webp": "image/webp",
     ".jpg": "image/jpeg",
@@ -5276,7 +5285,8 @@ async def product_photo(
     DENIED = {"Cache-Control": "private, no-store"}
     try:
         rows = await _v2db().fetch(
-            "SELECT source, sha256, thumb_sha256, licence "
+            "SELECT source, sha256, thumb_sha256, licence, "
+            "original_rel, thumb_rel "
             "FROM public.product_photo WHERE ean = $1",
             key,
         )
@@ -5301,8 +5311,18 @@ async def product_photo(
             status_code=404, detail=f"No photo stored for EAN {ean}", headers=DENIED
         )
     root = Path(settings.photo_root)
+    # Luna r2 finding 1: the row's OWN indexed relative path is the exact
+    # asset — when present it is resolved directly (contained under root);
+    # only legacy rows without rel fall back to the canonical glob. A rel
+    # that points at a missing file is that row's missing asset (404), never
+    # a reason to glob another same-source file.
     if size == "thumb":
-        path = resolve_thumb(root, source, key)
+        rel = row.get("thumb_rel")
+        if rel:
+            p = (root / rel).resolve()
+            path = p if p.is_file() and _within(p, root) else None
+        else:
+            path = resolve_thumb(root, source, key)
         want = row["thumb_sha256"]
         if not want:
             # cr#631: missing thumbnail metadata fails closed until the
@@ -5313,14 +5333,26 @@ async def product_photo(
                 headers=DENIED,
             )
     else:
-        path = resolve_original(root, source, key)
+        rel = row.get("original_rel")
+        if rel:
+            p = (root / rel).resolve()
+            path = p if p.is_file() and _within(p, root) else None
+        else:
+            path = resolve_original(root, source, key)
         want = row["sha256"]
     if path is None:
         # Missing asset for the SELECTED row: 404, never switch sources.
         raise HTTPException(
             status_code=404, detail=f"No photo stored for EAN {ean}", headers=DENIED
         )
-    data = path.read_bytes()
+    try:
+        data = path.read_bytes()
+    except OSError:
+        # Luna r2 finding 2: the file vanished/became unreadable after
+        # resolution — the contract's denial, not a 500.
+        raise HTTPException(
+            status_code=404, detail=f"No photo stored for EAN {ean}", headers=DENIED
+        )
     if hashlib.sha256(data).hexdigest() != want:
         # Corruption or replacement during serving: the bytes are not the
         # indexed provenance.

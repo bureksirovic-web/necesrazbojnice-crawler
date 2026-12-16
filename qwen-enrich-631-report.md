@@ -83,3 +83,14 @@ is additive (drop columns if needed).
 3. **P2 denial cache**: every photo-route denial (invalid EAN, no rows,
    denied right, missing asset, hash mismatch) now sends
    `Cache-Control: private, no-store`.
+
+## Luna r2 fixes (VERDICT: FIX -> addressed)
+
+1. **P1 row-exact asset**: the SELECT now carries `original_rel`/`thumb_rel`;
+   when present the route resolves the row's indexed relpath directly
+   (containment-checked under PHOTO_ROOT) — a rel pointing at a missing file
+   is that row's missing asset (404), never a glob to another same-source
+   file. Only legacy rows without rel fall back to the canonical glob.
+2. **P2 read failures**: `read_bytes()` wrapped — a file vanishing/becoming
+   unreadable after resolution is the contract's 404 with
+   `private, no-store`, not a 500.

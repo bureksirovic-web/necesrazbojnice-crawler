@@ -47,8 +47,16 @@ class StubDB:
         out = []
         for r in self.rows:
             r = dict(r)
-            orig = self.root / r["source"] / f"{ean}.png"
-            thumb = self.root / "thumb" / r["source"] / f"{ean}.webp"
+            orig = (
+                self.root / r["original_rel"]
+                if r.get("original_rel")
+                else self.root / r["source"] / f"{ean}.png"
+            )
+            thumb = (
+                self.root / r["thumb_rel"]
+                if r.get("thumb_rel")
+                else self.root / "thumb" / r["source"] / f"{ean}.webp"
+            )
             r.setdefault("sha256", _sha(orig) if orig.is_file() else "")
             r.setdefault("thumb_sha256", _sha(thumb) if thumb.is_file() else "")
             out.append(r)
@@ -233,6 +241,70 @@ def test_single_row_selection_no_fallthrough(client, monkeypatch, tmp_path):
     r = c.get(f"/v2/products/{EAN}/photo", params={"size": "full"})
     assert r.status_code == 404
     assert r.headers["cache-control"] == "private, no-store"
+
+
+def test_row_exact_asset_via_rel(client, monkeypatch, tmp_path):
+    """Luna r2 finding 1: the row's indexed relpath is the exact asset —
+    with two same-source files, the row's rel decides which bytes serve."""
+    c, root = client
+    png = _png_bytes()
+    d = root / "off"
+    d.mkdir(parents=True, exist_ok=True)
+    (d / f"{EAN}.png").write_bytes(png)
+    (d / f"{EAN}.jpg").write_bytes(b"other-bytes-jpg")
+    (root / "thumb" / "off").mkdir(parents=True, exist_ok=True)
+    (root / "thumb" / "off" / f"{EAN}.webp").write_bytes(png)
+    monkeypatch.setattr(
+        v2mod,
+        "_v2db",
+        lambda: StubDB(
+            root,
+            [
+                {
+                    **OFF_ROW,
+                    "original_rel": f"off/{EAN}.jpg",
+                    "thumb_rel": f"thumb/off/{EAN}.webp",
+                }
+            ],
+        ),
+    )
+    r = c.get(f"/v2/products/{EAN}/photo", params={"size": "full"})
+    assert r.status_code == 200
+    assert r.content == b"other-bytes-jpg"
+
+
+def test_rel_pointing_at_missing_file_404(client, monkeypatch, tmp_path):
+    """A rel whose file is missing is that row's missing asset — no glob
+    fallback to another same-source file."""
+    c, root = client
+    d = root / "off"
+    d.mkdir(parents=True, exist_ok=True)
+    (d / f"{EAN}.png").write_bytes(_png_bytes())
+    monkeypatch.setattr(
+        v2mod,
+        "_v2db",
+        lambda: StubDB(root, [{**OFF_ROW, "original_rel": f"off/{EAN}.gone"}]),
+    )
+    r = c.get(f"/v2/products/{EAN}/photo", params={"size": "full"})
+    assert r.status_code == 404
+
+
+def test_read_failure_is_404_not_500(client, monkeypatch, tmp_path):
+    """Luna r2 finding 2: an unreadable file (permission revoked after
+    indexing) is the contract's 404 with private, no-store."""
+    c, root = client
+    d = root / "off"
+    d.mkdir(parents=True, exist_ok=True)
+    f = d / f"{EAN}.png"
+    f.write_bytes(_png_bytes())
+    f.chmod(0o000)
+    try:
+        _db(monkeypatch, root, [OFF_ROW])
+        r = c.get(f"/v2/products/{EAN}/photo", params={"size": "full"})
+        assert r.status_code == 404
+        assert r.headers["cache-control"] == "private, no-store"
+    finally:
+        f.chmod(0o644)
 
 
 def test_wildcard_ean_rejected(client, monkeypatch, tmp_path):
