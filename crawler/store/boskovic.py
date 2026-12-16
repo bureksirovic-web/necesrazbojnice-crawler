@@ -204,18 +204,15 @@ class BoskovicCrawler(BaseCrawler):
         try:
             resp = self._with_retry(robots_url, send)
         except httpx.HTTPStatusError as err:
+            # Luna FIX round 1 (PR #654): only an explicit 404 (handled in
+            # send() above) allows crawling; every other status — 401,
+            # 403, 429, 5xx — fails closed (disallow all).
             status = err.response.status_code
-            if status < 500 and status not in (403, 429):
-                logger.info(
-                    f"{self.CHAIN}: robots.txt returned HTTP {status}; allowing all"
-                )
-                parser = None
-            else:
-                logger.warning(
-                    f"{self.CHAIN}: robots.txt unavailable (HTTP {status}); failing closed (disallow all)"
-                )
-                parser = RobotFileParser()
-                parser.parse(["User-agent: *", "Disallow: /"])
+            logger.warning(
+                f"{self.CHAIN}: robots.txt unavailable (HTTP {status}); failing closed (disallow all)"
+            )
+            parser = RobotFileParser()
+            parser.parse(["User-agent: *", "Disallow: /"])
         except httpx.HTTPError as exc:
             logger.warning(
                 f"{self.CHAIN}: robots.txt unavailable ({exc}); failing closed (disallow all)"
@@ -269,6 +266,12 @@ class BoskovicCrawler(BaseCrawler):
             # 1/4 pattern adapted: boskovic hrefs legitimately carry
             # escapes, so the identity check is on the DECODED path).
             decoded_path = unquote(parts.path)
+            # Luna FIX round 1 (PR #654): reject residual escapes after one
+            # decode — a double-encoded path (%252e%252e%252f) would
+            # otherwise pass the decoded pattern after a single unquote.
+            if unquote(decoded_path) != decoded_path:
+                logger.debug(f"Skipping index link with residual escapes: {href}")
+                continue
             if ".." in decoded_path.split("/"):
                 logger.debug(f"Skipping index link with dot segments: {href}")
                 continue

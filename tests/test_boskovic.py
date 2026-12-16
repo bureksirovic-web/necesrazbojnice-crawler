@@ -227,3 +227,57 @@ def test_registered_everywhere():
     assert "boskovic" in EXPECTED
     assert CHAIN_CATEGORIES["boskovic"] == "grocery"
     assert CHAIN_DISPLAY_NAMES["boskovic"] == "Slavonija-Bošković"
+
+
+def test_index_rejects_double_encoded_residual_escapes():
+    # Luna FIX round 1 (PR #654): a double-encoded path (%252e%252e%252f)
+    # decodes once to %2e%2e%2f, which still carries escapes; the residual
+    # check rejects it before the decoded pattern can be fooled.
+    crawler = BoskovicCrawler()
+    double_encoded = (
+        "https://slavonija-boskovic.hr/wp-content/uploads/cjenici/"
+        "%252e%252e%252fcjenici/Cjenik_PJ01%2520CERNA_CERNA_20261122.CSV"
+    )
+    good = (
+        "https://slavonija-boskovic.hr/wp-content/uploads/cjenici/"
+        "Cjenik_PJ01%20CERNA_J.J.%20STROSSMAYERA%2023_CERNA_20261122.CSV"
+    )
+    entries = crawler.get_index_page(
+        index_html([double_encoded, good]), datetime.date(2026, 12, 15)
+    )
+    assert entries == [
+        (good, "Cjenik_PJ01 CERNA_J.J. STROSSMAYERA 23_CERNA_20261122.CSV")
+    ]
+
+
+def test_robots_fail_closed_on_non_404_status():
+    # Luna FIX round 1 (PR #654): only an explicit 404 allows crawling;
+    # a 401 (or any other non-404 error status) fails closed (disallow
+    # all). 401 is used because 403 is a BLOCKED_STATUS that aborts the
+    # whole crawler, while 401 reaches the robots HTTPStatusError branch.
+    import httpx
+
+    crawler = BoskovicCrawler()
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path.endswith("robots.txt"):
+            return httpx.Response(401)
+        return httpx.Response(200, text="")
+
+    crawler.client = httpx.Client(transport=httpx.MockTransport(handler))
+    crawler._ensure_robots(BoskovicCrawler.INDEX_URL)
+    parser = crawler._robots["slavonija-boskovic.hr"]
+    assert parser is not None
+    assert parser.can_fetch("*", "https://slavonija-boskovic.hr/anything") is False
+
+    # And an explicit 404 allows all.
+    crawler2 = BoskovicCrawler()
+
+    def handler404(request: httpx.Request) -> httpx.Response:
+        if request.url.path.endswith("robots.txt"):
+            return httpx.Response(404)
+        return httpx.Response(200, text="")
+
+    crawler2.client = httpx.Client(transport=httpx.MockTransport(handler404))
+    crawler2._ensure_robots(BoskovicCrawler.INDEX_URL)
+    assert crawler2._robots["slavonija-boskovic.hr"] is None
