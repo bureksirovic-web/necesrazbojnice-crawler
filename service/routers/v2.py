@@ -5378,29 +5378,28 @@ async def product_photo(
     )
 
 
-def _scan_key_candidates(ean: str) -> list[str]:
-    """Candidate storage keys for a scanned code, RAW FIRST.
+def _scan_key_candidates(ean: str, format: str | None = None) -> list[str]:
+    """Candidate storage keys for a scanned code, mirroring the pinned web
+    resolver (app/scan/resolve/route.ts scanCandidates) exactly.
 
-    cr#652 (Luna r14 finding 1): the web resolver tries the raw EAN-8 form
-    first and expands a raw UPC-E to its UPC-A as a fallback candidate
-    (pinned snapshot app/scan/resolve/route.ts scanCandidates). The crawler
-    API has no detector-format hint, so it mirrors that order: the
-    zero-stripped raw key first (8-digit products are keyed as-is, #183),
-    then the UPC-E expansion when the 8-digit code is a well-formed UPC-E
-    whose expansion check digit validates. The two keys differ only when the
-    code is a UPC-E; a genuine EAN-8 resolves on its raw key exactly as
-    before."""
+    cr#652 (Luna r14 finding 1 + r5 P2): the UPC-A expansion is gated on the
+    EXPLICIT ``upc_e`` detector format, tried FIRST — the same digits are also
+    a valid EAN-8, so an un-gated expansion resolves a genuine EAN-8 to an
+    unrelated product whose key matches the expansion (Luna r5). With no
+    format hint the crawler stays raw-first (#183), exactly like the web
+    resolver's ``format !== "upc_e"`` branch."""
     key = normalize_barcode(ean) or ean
     candidates = [key]
     # A scanned UPC-E loses its leading zero under normalization (03810806 ->
     # 3810806), so probe the zero-restored 8-digit form for the expansion.
     probe = key.zfill(8) if key.isdigit() and len(key) in (7, 8) else None
-    if probe and len(probe) == 8:
+    if format == "upc_e" and probe and len(probe) == 8:
         expanded = upce_to_upca(probe)
         if expanded:
             expanded_key = normalize_barcode(expanded) or expanded
             if expanded_key != key:
-                candidates.append(expanded_key)
+                # Web order under upc_e: expansion FIRST, then the raw key.
+                candidates = [expanded_key, key]
     return candidates
 
 
@@ -5434,6 +5433,10 @@ async def product_detail(
     chains: str | None = Query(None, description="Comma-separated chain codes"),
     date: dt.date | None = Query(None, description="Price date, defaults to today"),
     include_unavailable: bool = Query(False),
+    format: str | None = Query(
+        None,
+        description="Detector format hint; 'upc_e' enables the UPC-A expansion (web resolver parity)",
+    ),
     radius_km: Annotated[
         float,
         Query(
@@ -5475,7 +5478,7 @@ async def product_detail(
     # expansion (the web resolver's candidate order).
     product = None
     key = ean
-    for candidate in _scan_key_candidates(ean):
+    for candidate in _scan_key_candidates(ean, format):
         product = await _v2db().fetchrow(
             "SELECT id, ean, brand, name, quantity, unit FROM public.products WHERE ean = $1",
             candidate,
@@ -6084,6 +6087,10 @@ async def basket(
     eans: str = Query(..., description="Comma-separated EAN barcodes"),
     chains: str | None = Query(None, description="Comma-separated chain codes"),
     include_unavailable: bool = Query(False),
+    format: str | None = Query(
+        None,
+        description="Detector format hint applied to every item; 'upc_e' enables the UPC-A expansion (web resolver parity)",
+    ),
 ) -> dict[str, Any]:
     """Basket prices per store in one town.
 
@@ -6107,7 +6114,7 @@ async def basket(
     # key first and its UPC-E expansion as fallback (the web resolver's
     # candidate order). Unmatched codes keep their raw key for the item list
     # and the unknown_eans report, exactly as before the expansion existed.
-    cand_by_ean = {e: _scan_key_candidates(e) for e in ean_list}
+    cand_by_ean = {e: _scan_key_candidates(e, format) for e in ean_list}
     all_candidates = list(dict.fromkeys(c for cs in cand_by_ean.values() for c in cs))
     if len(ean_list) > MAX_BASKET_ITEMS:
         raise HTTPException(
@@ -6194,7 +6201,16 @@ async def basket(
             resolved_list.append(e)  # raw key keeps the item visible, price null
         else:
             resolved_list.append(hit)
-    ean_list = resolved_list
+    # Luna #652 r4 P2: equivalent scans ("03810806" and "0038000001086")
+    # resolve to the same barcode — deduplicate while preserving order so
+    # one product is never priced/counted twice in one basket.
+    ean_list = list(dict.fromkeys(resolved_list))
+    # Luna #652 r1 P1: keep only the SELECTED product row per scan — a
+    # raw/expanded UPC-E collision (both the EAN-8 and its UPC-A product
+    # existing) must not put offers for both candidates in one basket.
+    selected_eans = {e for e in ean_list if e in found_eans}
+    prod_rows = [r for r in prod_rows if r["ean"] in selected_eans]
+    ean_by_product = {r["id"]: r["ean"] for r in prod_rows}
     product_name_by_ean = {r["ean"]: r.get("name") for r in prod_rows}
 
     # Only expand a scan's one-item basket, never a multi-item list.
