@@ -130,6 +130,12 @@ class ReadOnlyDatabase:
             # Keep the fixed eight-term staple statement in asyncpg's bounded
             # cache. Its shared search predicates exceed the 15 KiB default.
             max_cacheable_statement_size=64 * 1024,
+            # asyncpg's default 60 s connect timeout is too tight for loaded
+            # CI runners, where the postgres service container can take longer
+            # to accept a fresh connection (tests/test_search_trgm.py and
+            # tests/test_stage2_exact_carts.py timed out on 2026-12-16 CI).
+            # Connect only — statement_timeout still bounds every query.
+            timeout=180,
             server_settings=self._server_settings(),
         )
 
