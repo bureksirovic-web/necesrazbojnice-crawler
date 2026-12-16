@@ -35,6 +35,9 @@ dependencies = [
     "uvicorn>=0.34.2",
 ]
 
+[project.scripts]
+enrich = "scripts.enrich.cli:main"
+
 [project.optional-dependencies]
 # #314: CLASSLA is the OFFLINE lemmatiser used only by the nightly batch
 # (scripts/backfill_name_lemmas.py); it is NEVER imported in the request

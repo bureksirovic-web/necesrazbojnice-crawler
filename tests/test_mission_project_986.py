@@ -143,11 +143,25 @@ _BILJ_ABBREVIATION_JUNK = [
     "AVEO SAPUN S BILJ.ULJEM 100 g",
     "Alpenbauer eko bilj.bomboni mix 90 g",
     "PRIP.TEK.BILJ.MAST SB 500 ml",
+    # crawler#212: whitelist near-misses — A followed by something other
+    # than 4/5, and subject-prefix collisions.
+    "BILJ.AKUM.2000mAh POLNENJAČ",
+    "BILJ.MAST.KUH.SB 500 ml",
 ]
 _REAL_NOTEBOOK_NAMES = [
     "BILJ. A5/B S LINE 1 52 L",
     "Bilježnica A4 kocke 60L",
     "BILJEŽNICA A5/B S LINE 1,52L",
+    # crawler#212: real "BILJ.<letter>" notebooks from the staging sweep
+    # (staging DB cjena/cjena_ro, 2026-12-09) that rev-207's blanket
+    # letter-guard dropped.
+    "BILJ.A4 40L GLITER VELIKA CRTE",
+    "BILJ.A5/52",
+    "BILJ.A4 KOCKE FROZEN",
+    "BILJ.MATEMATIKA 1/2/3",
+    "BILJ.GEOMETRIJA",
+    "BILJ.ILIJANUM A4",
+    "BILJ.CRTANCICA",
 ]
 
 

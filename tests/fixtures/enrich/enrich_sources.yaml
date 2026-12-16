@@ -1,0 +1,16 @@
+# cr#633 fixture register (mirrors data/enrich_sources.yaml).
+schema_version: 1
+sources:
+  - id: placeholder
+    terms_url: null
+    saved_copy_path: null
+    saved_copy_sha256: null
+    quoted_clause: null
+    terms_date: null
+    robots_verdict: null
+    terms_verdict: null
+    clearance:
+      retrieve: null
+      store: null
+      show_text: null
+      show_image: null

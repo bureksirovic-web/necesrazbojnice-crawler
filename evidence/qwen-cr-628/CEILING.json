@@ -1,0 +1,105 @@
+{
+  "snapshot_date": "2026-12-16",
+  "listed_window_days": 7,
+  "denominator": {
+    "products": 402871,
+    "listings": 701915
+  },
+  "sources": {
+    "off": {
+      "fields": {
+        "photo": {
+          "products": 22641,
+          "listings": 91223
+        },
+        "brand": {
+          "products": 22263,
+          "listings": 91409
+        },
+        "label_facts": {
+          "products": 10532,
+          "listings": 45854
+        },
+        "pack": {
+          "products": 14533,
+          "listings": 58441
+        }
+      },
+      "excluded_recent_edits": 2564,
+      "excluded_missing_ts": 0
+    },
+    "konzum": {
+      "cached_html_pages": 924,
+      "sitemap_size": 11434,
+      "fields": {
+        "photo": {
+          "products": 904,
+          "listings": 9148
+        },
+        "brand": {
+          "products": 895,
+          "listings": 9122
+        },
+        "label_facts": {
+          "products": 751,
+          "listings": 8382
+        },
+        "pack": {
+          "products": 0,
+          "listings": 0
+        }
+      },
+      "extrapolated": {
+        "photo": 11187,
+        "brand": 11075,
+        "label_facts": 9293,
+        "pack": 0
+      }
+    },
+    "tommy": {
+      "register_barcodes_matched": 22990,
+      "matched_products": 22990,
+      "fields": {},
+      "note": "barcode register only; proves no field availability"
+    }
+  },
+  "union": {
+    "photo": {
+      "products": 23254,
+      "listings": 96504
+    },
+    "brand": {
+      "products": 22870,
+      "listings": 96758
+    },
+    "label_facts": {
+      "products": 11141,
+      "listings": 52182
+    },
+    "pack": {
+      "products": 14533,
+      "listings": 58441
+    }
+  },
+  "clearance": {
+    "off": {
+      "photo": "TERMS.md PERMITTED (ODbL/DbCL/CC-BY-SA, attribution)",
+      "brand": "TERMS.md PERMITTED (ODbL/DbCL/CC-BY-SA, attribution)",
+      "label_facts": "TERMS.md PERMITTED (ODbL/DbCL/CC-BY-SA, attribution)",
+      "pack": "TERMS.md PERMITTED (ODbL/DbCL/CC-BY-SA, attribution)"
+    },
+    "konzum": {
+      "photo": "cached price-facts pages on disk; family-only staging use (TERMS.md RESTRICTED terms, cleared for this use)",
+      "brand": "cached price-facts pages on disk; family-only staging use (TERMS.md RESTRICTED terms, cleared for this use)",
+      "label_facts": "cached price-facts pages on disk; family-only staging use (TERMS.md RESTRICTED terms, cleared for this use)",
+      "pack": "cached price-facts pages on disk; family-only staging use (TERMS.md RESTRICTED terms, cleared for this use)"
+    },
+    "tommy": {}
+  },
+  "exclusions": {
+    "off_recent_edits_days": 30,
+    "uncleared_sources_denied": [
+      "tommy"
+    ]
+  }
+}

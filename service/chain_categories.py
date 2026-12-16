@@ -70,6 +70,8 @@ CHAIN_CATEGORIES: dict[str, str] = {
     "pivac": "grocery",
     # Mesnice Ravlić: butcher chain (hr#912).
     "ravlic": "grocery",
+    # Travel FREE: duty-free/travel shops (hr#905).
+    "travelfree": "grocery",
     "plodine": "grocery",
     "ribola": "grocery",
     "roto": "grocery",

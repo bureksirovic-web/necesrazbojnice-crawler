@@ -838,7 +838,14 @@ _NAME_SLASH_PACK_MIN = Decimal(2)
 _NAME_SLASH_PACK_MAX = Decimal(99)
 
 _NOTEBOOK_RE = re.compile(
-    r"\bbilj(?:\.(?![a-z])|e[žz]n(?:\.|ic[aeu]\b))", re.IGNORECASE
+    # crawler#212: the rev-207 letter-guard blocks real "BILJ.<letter>"
+    # notebook forms (BILJ.A4, BILJ.A5/52, BILJ.MATEMATIKA, BILJ.GEOMETRIJA,
+    # BILJ.CRTANCICA, BILJ.ILIJANUM), so allow a paper-size/subject
+    # continuation whitelist while junk abbreviations (BILJ.ULJ., BILJ.PRIP.,
+    # BILJ.KRE., BILJ.MAST, bilj.bomboni) stay excluded.
+    r"\bbilj(?:\.(?![a-z])|\.(?:a[45]\b|matem|geometr|crta|ilij)"
+    r"|e[žz]n(?:\.|ic[aeu]\b))",
+    re.IGNORECASE,
 )
 # Some imports join the package and sheet counts as "1,52 L". Only
 # sheet-count-plausible values count: the crawl's notebook listings carry

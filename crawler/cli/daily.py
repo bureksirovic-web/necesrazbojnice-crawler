@@ -98,6 +98,13 @@ EXPECTED: dict[str, tuple[int, int, int]] = {
     # rolling archive); the Gajev trg capture (fixture) carries 1047
     # rows. Lower bound only; hand-update after the first full run.
     "ravlic": (1, 1047, 1047),
+    # Travel FREE (bureksirovic-web/necesrazbojnice-crawler#663). All
+    # 4 stores publish (probe 2026-12-16: Gruda 5558, Novi Varoš 6008,
+    # Vinjani Donji 5851, Županja 3636 = 21053 products at the fixed
+    # 01:40:27 publication); the Gruda capture (fixture) carries 5764
+    # rows, 5505 keepable. Lower bound only; hand-update after the first
+    # full run.
+    "travelfree": (1, 21_053, 21_053),
     "bipa": (153, 25_458, 3_895_074),
     "zoocity": (66, 8_202, 316_453),
     "petcentar": (28, 17_269, 483_532),

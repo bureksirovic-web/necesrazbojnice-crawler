@@ -36,6 +36,7 @@ from crawler.store.output import ChainWriter, copy_archive_info, create_archive
 from crawler.store.petcentar import PetCentarCrawler
 from crawler.store.pivac import PivacCrawler
 from crawler.store.ravlic import RavlicCrawler
+from crawler.store.travelfree import TravelfreeCrawler
 from crawler.store.plodine import PlodineCrawler
 from crawler.store.ribola import RibolaCrawler
 from crawler.store.roto import RotoCrawler
@@ -320,6 +321,12 @@ CRAWLERS = {
     # per-store daily CSVs from the /cjenici index, _robe_ files only,
     # OIB pinned; registered with the adapter file in the same change.
     RavlicCrawler.CHAIN: RavlicCrawler,
+    # Travel FREE (travelfree.hr) duty-free price-list adapter
+    # (bureksirovic-web/necesrazbojnice-crawler#663, mirrors hr#905):
+    # homepage shop-list stores, fixed-time (01:40:27) daily CSV probe
+    # with 30-day backscan; cjenik index pages render empty (broken module
+    # scan); registered with the adapter file in the same change.
+    TravelfreeCrawler.CHAIN: TravelfreeCrawler,
     # Djelo (djelo.hr, OIB 62613135937) Šibenik-hinterland grocery
     # price-list adapter (bureksirovic-web/necesrazbojnice-crawler#657,
     # mirrors hr#916): per-store daily CSVs from the cjenik.djelo.hr
