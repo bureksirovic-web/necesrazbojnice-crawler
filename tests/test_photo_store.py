@@ -484,6 +484,9 @@ def test_product_photo_migration_applies(tmp_path):
             "width",
             "height",
             "licence",
+            "original_rel",
+            "thumb_rel",
+            "thumb_sha256",
         }, cols
         # Upsert on conflict (ean, source): same key twice -> one row, updated.
         upsert = (
