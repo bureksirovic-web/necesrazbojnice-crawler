@@ -313,7 +313,7 @@ def test_off_nutrition_only_record_carries_attribution():
 
     off_row = {
         "ean": SKYR_EAN,
-        "nutrition": {"per": "100 g/ml", "energy_kcal": 64.0, "protein_g": 11.0},
+        "nutrition": {"per": "100 g/ml", "energy-kcal": 64.0, "proteins": 11.0},
         "sources": {"source": "openfoodfacts", "dump_date": "2026-12-16"},
     }
     rec = merge_product_info(SKYR_EAN, off_row, [])
