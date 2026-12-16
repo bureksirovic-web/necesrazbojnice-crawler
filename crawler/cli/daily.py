@@ -404,6 +404,13 @@ EXPECTED: dict[str, tuple[int, int, int]] = {
     # after the first full run (#23, #643 pattern); the entry is a
     # documented lower bound.
     "aromatica": (1, 288, 288),
+    # Bio& bio (bureksirovic-web/necesrazbojnice-crawler#642, mirrors
+    # hr#902). Measured on the live file of 2026-12-15
+    # (proizvodi-web-webshop-web-80-20261215T010954.csv): 3046 rows,
+    # every row carries a valid positive price and a distinct sifra; one
+    # webshop store. Hand-update after the first full run (#23, #643
+    # pattern); the entry is a documented lower bound.
+    "biobio": (1, 3046, 3046),
     # Ljekarne Diabpharm (bureksirovic-web/necesrazbojnice-crawler#452).
     # Measured on the live site 2026-12-12
     # (evidence/diabpharm/live-measurement.txt): the one shared CSV

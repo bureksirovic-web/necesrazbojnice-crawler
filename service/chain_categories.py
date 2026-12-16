@@ -39,6 +39,8 @@ CATEGORIES: frozenset[str] = frozenset(
 CHAIN_CATEGORIES: dict[str, str] = {
     # --- existing chains (crawler.crawl CRAWLERS) ---
     "bipa": "drugstore",
+    # Bio& bio: organic grocery chain (hr#902 coverage sweep #884).
+    "biobio": "grocery",
     "boso": "grocery",
     "branka": "grocery",
     "brodokomerc": "grocery",
