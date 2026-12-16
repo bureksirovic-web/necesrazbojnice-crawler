@@ -288,7 +288,9 @@ def test_dryrun_coverage_query_failure_fails(monkeypatch, tmp_path):
         lambda dsn: _boom(),
     )
     rc = _main_rc_with_dsn(
-        monkeypatch, tmp_path, "/mnt/e/cjena/photos-lane306-cov-bad",
+        monkeypatch,
+        tmp_path,
+        "/mnt/e/cjena/photos-lane306-cov-bad",
         "postgresql://nobody@127.0.0.1:1/nope",
     )
     assert rc == 1
