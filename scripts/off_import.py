@@ -485,25 +485,39 @@ def upsert_rows(dsn: str, tuples: list[tuple]) -> None:
         out += b"\t".join(fields) + b"\n"
     cols = ", ".join(COPY_COLUMNS)
     # cr#632 Luna r6 P2: a run-isolated staging table (unique name) so
-    # concurrent imports never share/truncate one batch.
+    # concurrent imports never share/truncate one batch. Luna r10 P2: the
+    # table is dropped in a finally block so a failed step never leaks it.
     table = f"_off_stg_{os.getpid()}_{uuid.uuid4().hex[:10]}"
-    for sql, stdin in (
-        (_staging_setup_sql(table), None),
-        (
-            f"COPY {table} ({cols}) FROM STDIN WITH (FORMAT text, NULL '\\N')",
-            bytes(out),
-        ),
-        (_upsert_sql(table), None),
-        (f"DROP TABLE {table};", None),
-    ):
-        proc = subprocess.run(
-            ["psql", dsn, "-v", "ON_ERROR_STOP=1", "-q", "-c", sql],
-            input=stdin,
+    try:
+        for sql, stdin in (
+            (_staging_setup_sql(table), None),
+            (
+                f"COPY {table} ({cols}) FROM STDIN WITH (FORMAT text, NULL '\\N')",
+                bytes(out),
+            ),
+            (_upsert_sql(table), None),
+        ):
+            proc = subprocess.run(
+                ["psql", dsn, "-v", "ON_ERROR_STOP=1", "-q", "-c", sql],
+                input=stdin,
+                capture_output=True,
+            )
+            if proc.returncode != 0:
+                sys.stderr.write(proc.stderr.decode("utf-8", "replace"))
+                raise RuntimeError("upsert step failed")
+    finally:
+        subprocess.run(
+            [
+                "psql",
+                dsn,
+                "-v",
+                "ON_ERROR_STOP=1",
+                "-q",
+                "-c",
+                f"DROP TABLE IF EXISTS {table};",
+            ],
             capture_output=True,
         )
-        if proc.returncode != 0:
-            sys.stderr.write(proc.stderr.decode("utf-8", "replace"))
-            raise RuntimeError("upsert step failed")
 
 
 def main(argv: list[str] | None = None) -> int:

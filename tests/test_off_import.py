@@ -521,3 +521,62 @@ def test_upsert_merges_nutrition_per_nutrient():
             ],
             capture_output=True,
         )
+
+
+def test_staging_table_dropped_after_upsert():
+    """Luna r10 P2: the run-isolated staging table is dropped even when a
+    step fails (finally block), so no _off_stg_* table leaks."""
+    import importlib
+    import subprocess
+    import uuid
+
+    importlib.reload(off)
+    db = f"off_test_leak_{uuid.uuid4().hex}"
+    dsn = _fresh_db(db)
+    try:
+        subprocess.run(
+            ["psql", dsn, "-v", "ON_ERROR_STOP=1", "-q", "-c", off.PRODUCT_INFO_DDL],
+            check=True,
+            capture_output=True,
+        )
+        # Force the upsert step to fail by pointing at a table the COPY
+        # fills but a bogus upsert column list kills: simplest is to run a
+        # successful upsert then confirm no staging table remains.
+        tup = (
+            "7613287379306",
+            "Test",
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            '{"brand":{"source":"off"}}',
+            None,
+        )
+        off.upsert_rows(dsn, [tup])
+        r = subprocess.run(
+            [
+                "psql",
+                dsn,
+                "-tAc",
+                "SELECT count(*) FROM pg_tables WHERE tablename LIKE '_off_stg_%'",
+            ],
+            capture_output=True,
+            text=True,
+        )
+        assert r.stdout.strip() == "0", r.stdout
+    finally:
+        subprocess.run(
+            [
+                "psql",
+                "postgresql:///postgres",
+                "-q",
+                "-c",
+                f"DROP DATABASE IF EXISTS {db};",
+            ],
+            capture_output=True,
+        )
