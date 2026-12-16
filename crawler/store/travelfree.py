@@ -97,6 +97,9 @@ FIXED_TIME = "014027"
 RETENTION_DAYS = 30
 # Fallback window when the fixed time misses on the wanted date.
 FALLBACK_HOURS = range(1, 2)  # 01:00:00-02:00:00
+# Observed publication seconds (01:40:27/01:42:35/01:44:01/01:44:28,
+# verified 2026-12-16); the bounded hour sweep probes these per minute.
+OBSERVED_SECONDS = (1, 27, 28, 35)
 
 
 class TravelfreeCrawler(BaseCrawler):
@@ -407,15 +410,18 @@ class TravelfreeCrawler(BaseCrawler):
                 url = res[1]
                 prior = (url, url.rsplit("/", 1)[-1])
                 break
-        # (4) Full-hour SECOND sweep (3600 HEADs, ~10 min on the pool), only
-        # when the band missed: catches drift to any second of 01:00-02:00
-        # (Luna #664 r3: a :00-only minute sweep would miss 01:20:35). Today's
-        # hit wins over the remembered prior-day file (newest-on-or-before).
+        # (4) Bounded hour sweep (Luna #664 r8): publication time is stable
+        # per store, so instead of all 3600 seconds we sweep each minute of
+        # 01:00-02:00 at the observed second set {01, 27, 28, 35} (the four
+        # stores publish at 01:40:27 / 01:42:35 / 01:44:01 / 01:44:28). That
+        # is 60 x 4 = 240 HEADs, catching drift to any observed second at any
+        # minute; a store drifting to an unobserved second falls back to the
+        # remembered prior-day file. Today's hit wins (newest-on-or-before).
         hour_stamps = [
             f"{day0}{h:02d}{m:02d}{s:02d}"
             for h in FALLBACK_HOURS
             for m in range(60)
-            for s in range(60)
+            for s in OBSERVED_SECONDS
         ]
         found = _best(hour_stamps)
         if found is not None:
