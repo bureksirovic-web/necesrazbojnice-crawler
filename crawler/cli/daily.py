@@ -82,6 +82,11 @@ EXPECTED: dict[str, tuple[int, int, int]] = {
     "jadranka_trgovina": (19, 33_552, 165_771),
     "gavranovic": (179, 16_048, 1_779_616),
     "branka": (2, 16_757, 29_076),
+    # Djelo (bureksirovic-web/necesrazbojnice-crawler#657). ~39 store
+    # tokens at probe 2026-12-16 (589 published files, rolling ~15-day
+    # archive); the Čista Velika capture (fixture) carries 5203 rows.
+    # Lower bound only; hand-update after the first full run (#23/#643).
+    "djelo": (1, 5203, 5203),
     "djelo_vodice": (37, 20_373, 474_433),
     "bure": (3, 15_845, 28_406),
     "dukat": (6, 415, 4_797),
@@ -404,6 +409,19 @@ EXPECTED: dict[str, tuple[int, int, int]] = {
     # after the first full run (#23, #643 pattern); the entry is a
     # documented lower bound.
     "aromatica": (1, 288, 288),
+    # Bio& bio (bureksirovic-web/necesrazbojnice-crawler#642, mirrors
+    # hr#902). Measured on the live file of 2026-12-15
+    # (proizvodi-web-webshop-web-80-20261215T010954.csv): 3046 rows,
+    # every row carries a valid positive price and a distinct sifra; one
+    # webshop store. Hand-update after the first full run (#23, #643
+    # pattern); the entry is a documented lower bound.
+    "biobio": (1, 3046, 3046),
+    # Slavonija-Bošković (bureksirovic-web/necesrazbojnice-crawler#651).
+    # 145 distinct PJ store tokens in the directory index at probe
+    # 2026-12-16 (1445 published files); per-store counts vary — the
+    # PJ03 Vinkovci capture (fixture) carries 4903 rows. Lower bound
+    # only; hand-update after the first full run (#23/#643 pattern).
+    "boskovic": (1, 4903, 4903),
     # Ljekarne Diabpharm (bureksirovic-web/necesrazbojnice-crawler#452).
     # Measured on the live site 2026-12-12
     # (evidence/diabpharm/live-measurement.txt): the one shared CSV

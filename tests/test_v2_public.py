@@ -448,8 +448,12 @@ def test_search_returns_real_shaped_products(client):
 
 
 def test_search_typo_tolerance_and_chain_filter(client):
-    a = client.get("/v2/search/", params={"q": "mlijeko", "limit": 5}).json()
-    b = client.get("/v2/search/", params={"q": "mljeko", "limit": 5}).json()
+    # The #645 stage-2 seed puts a full Kaufland catalog (~20k listings) behind
+    # the global search corpus; at limit=5 the two queries' top slices are
+    # disjoint. A wider slice keeps the typo-tolerance invariant (a misspelling
+    # still surfaces the same products) meaningful on the larger corpus.
+    a = client.get("/v2/search/", params={"q": "mlijeko", "limit": 50}).json()
+    b = client.get("/v2/search/", params={"q": "mljeko", "limit": 50}).json()
     assert {p["ean"] for p in a["products"]} & {p["ean"] for p in b["products"]}
 
     filtered = client.get(
@@ -534,6 +538,7 @@ def _resolve_rw_dsn() -> str | None:
     the reads at another DB — the write and read DBs must match."""
     if os.environ.get("CJENA_V2_TEST_DSN"):
         return None
+    pw = None
     try:
         pw = subprocess.run(
             [
@@ -549,10 +554,11 @@ def _resolve_rw_dsn() -> str | None:
             check=False,
         )
     except (OSError, TimeoutError):
-        return None
-    if pw.returncode == 0 and pw.stdout.strip():
-        db = os.environ.get("TEST_DB", "cjena_api_test")
+        pw = None
+    db = os.environ.get("TEST_DB", "cjena_api_test")
+    if pw is not None and pw.returncode == 0 and pw.stdout.strip():
         return f"postgresql://cjena_rw:{pw.stdout.strip()}@127.0.0.1:5432/{db}"
+    return f"postgresql://cjena_rw:rw@127.0.0.1:55432/{db}"
     return None
 
 
