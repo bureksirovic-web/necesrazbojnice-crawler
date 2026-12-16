@@ -274,8 +274,49 @@ def test_filename_pattern_reads_publish_date_not_wanted_date():
     assert m.group("store") == "Gruda"
     # The parsed date is the filename's date, independent of any wanted date.
     import datetime as _dt
-    assert _dt.datetime.strptime(m.group("date"), "%d%m%Y").date() == _dt.date(2026, 12, 16)
+
+    assert _dt.datetime.strptime(m.group("date"), "%d%m%Y").date() == _dt.date(
+        2026, 12, 16
+    )
     # A backscanned historical file carries its own (earlier) date.
     m2 = FILENAME_PATTERN.match("Gruda_10122026014027.csv")
     assert m2 is not None
-    assert _dt.datetime.strptime(m2.group("date"), "%d%m%Y").date() == _dt.date(2026, 12, 10)
+    assert _dt.datetime.strptime(m2.group("date"), "%d%m%Y").date() == _dt.date(
+        2026, 12, 10
+    )
+
+
+def test_filename_pattern_matches_published_shape():
+    # Luna FIX round 1 (PR #664): the published name is <Store>_<DDMMYYYYHHMMSS>.csv
+    # — date and time are 14 consecutive digits with NO underscore between
+    # them. The pattern must match it so provenance parses the real date.
+    from crawler.store.travelfree import FILENAME_PATTERN
+
+    m = FILENAME_PATTERN.match("Gruda_16122026014027.csv")
+    assert m is not None
+    assert m.group("store") == "Gruda"
+    assert m.group("date") == "16122026"
+    assert m.group("time") == "014027"
+
+
+def test_iter_stores_provenance_uses_file_date_not_requested(monkeypatch):
+    # Luna FIX round 1 (PR #664): provenance must come from the file name's
+    # date, not the requested date. Probe a file published the day before.
+    import datetime as _dt
+
+    text = open(SAMPLE, encoding="utf-8").read()
+    crawler = TravelfreeCrawler()
+    monkeypatch.setattr(crawler, "get_stores", lambda date: [("Gruda", "/")])
+
+    # Only the 15th exists at the fixed time; request the 16th.
+    def fake_probe(url: str) -> int:
+        return 200 if "15122026014027" in url else 404
+
+    monkeypatch.setattr(crawler, "_probe", fake_probe)
+    monkeypatch.setattr(TravelfreeCrawler, "fetch_text", lambda self, url, **kw: text)
+    crawler._robots["travelfree.hr"] = None
+    stores = list(crawler.iter_stores(_dt.date(2026, 12, 16)))
+    assert len(stores) == 1
+    item = stores[0].items[0]
+    assert item.published_date == _dt.date(2026, 12, 15)
+    assert item.source_file == "Gruda_15122026014027.csv"
