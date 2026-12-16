@@ -5417,7 +5417,7 @@ async def product_detail(
     # cr#652 (Luna r14 finding 1): try the raw key first, then the UPC-E
     # expansion (the web resolver's candidate order).
     product = None
-    key = None
+    key = ean
     for candidate in _scan_key_candidates(ean):
         product = await _v2db().fetchrow(
             "SELECT id, ean, brand, name, quantity, unit FROM public.products WHERE ean = $1",
