@@ -12,6 +12,7 @@ from crawler.store.boso import BosoCrawler
 from crawler.store.branka import BrankaCrawler
 from crawler.store.brodokomerc import BrodokomercCrawler
 from crawler.store.bure import BureCrawler
+from crawler.store.djelo import DjeloCrawler
 from crawler.store.djelo_vodice import DjeloVodiceCrawler
 from crawler.store.dm import DmCrawler
 from crawler.store.dubrovnik import DubrovnikCrawler
@@ -313,6 +314,12 @@ CRAWLERS = {
     # hr#903): per-store daily CSVs from the cjenici directory index;
     # registered with the adapter file in the same change.
     BoskovicCrawler.CHAIN: BoskovicCrawler,
+    # Djelo (djelo.hr, OIB 62613135937) Šibenik-hinterland grocery
+    # price-list adapter (bureksirovic-web/necesrazbojnice-crawler#657,
+    # mirrors hr#916): per-store daily CSVs from the cjenik.djelo.hr
+    # directory index; distinct OIB from djelo_vodice, both load; registered
+    # with the adapter file in the same change.
+    DjeloCrawler.CHAIN: DjeloCrawler,
     # Ljekarne Diabpharm price-list adapter
     # all retail units; registered per the chain census of 2026-12-11
     # with the adapter file, the two verified store rows in
