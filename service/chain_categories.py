@@ -48,6 +48,8 @@ CHAIN_CATEGORIES: dict[str, str] = {
     "brodokomerc": "grocery",
     "bure": "grocery",
     "dm": "drugstore",
+    # Djelo: Šibenik-hinterland grocery chain (hr#916).
+    "djelo": "grocery",
     "djelo_vodice": "grocery",
     "dukat": "grocery",
     "eurospin": "grocery",

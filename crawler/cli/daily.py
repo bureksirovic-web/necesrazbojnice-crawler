@@ -82,6 +82,11 @@ EXPECTED: dict[str, tuple[int, int, int]] = {
     "jadranka_trgovina": (19, 33_552, 165_771),
     "gavranovic": (179, 16_048, 1_779_616),
     "branka": (2, 16_757, 29_076),
+    # Djelo (bureksirovic-web/necesrazbojnice-crawler#657). ~39 store
+    # tokens at probe 2026-12-16 (589 published files, rolling ~15-day
+    # archive); the Čista Velika capture (fixture) carries 5203 rows.
+    # Lower bound only; hand-update after the first full run (#23/#643).
+    "djelo": (1, 5203, 5203),
     "djelo_vodice": (37, 20_373, 474_433),
     "bure": (3, 15_845, 28_406),
     "dukat": (6, 415, 4_797),
