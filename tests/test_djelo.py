@@ -281,3 +281,74 @@ def test_registered_everywhere():
     assert "djelo" in EXPECTED
     assert CHAIN_CATEGORIES["djelo"] == "grocery"
     assert CHAIN_DISPLAY_NAMES["djelo"] == "Djelo"
+
+
+def test_index_pins_chain_oib():
+    # Luna FIX round 1 (PR #658): another entity's files on the shared
+    # cjenik host are not imported under this chain.
+    crawler = DjeloCrawler()
+    foreign = fname(
+        "32497003047",
+        "PRODAVAONICA",
+        "VODICE_5_22211_VODICE",
+        "02010",
+        "ROBA",
+        "26300",
+        "20261208_0306",
+    )
+    foreign_url = "https://cjenik.djelo.hr/" + foreign
+    own = fname(
+        "62613135937",
+        "PRODAVAONICA",
+        "BETINA_10_22212_BETINA",
+        "02010",
+        "ROBA",
+        "26300",
+        "20261208_0306",
+    )
+    own_url = "https://cjenik.djelo.hr/" + own
+    entries = crawler.get_index_page(
+        index_html([foreign_url, own_url]), datetime.date(2026, 12, 15)
+    )
+    assert entries == [
+        (
+            own_url,
+            "62613135937#PRODAVAONICA#BETINA_10_22212_BETINA#02010#ROBA#26300#20261208_0306.csv",
+        )
+    ]
+
+
+def test_index_tiebreaks_same_day_by_timestamp():
+    # Luna FIX round 1 (PR #658): two files for one store on the same day —
+    # the newest timestamp wins, not the first index link.
+    crawler = DjeloCrawler()
+    early = fname(
+        "62613135937",
+        "PRODAVAONICA",
+        "BETINA_10_22212_BETINA",
+        "02010",
+        "ROBA",
+        "26300",
+        "20261208_0306",
+    )
+    late = fname(
+        "62613135937",
+        "PRODAVAONICA",
+        "BETINA_10_22212_BETINA",
+        "02010",
+        "ROBA",
+        "26301",
+        "20261208_1430",
+    )
+    early_url = "https://cjenik.djelo.hr/" + early
+    late_url = "https://cjenik.djelo.hr/" + late
+    # Late link listed FIRST: the timestamp tie-break must still pick late.
+    entries = crawler.get_index_page(
+        index_html([late_url, early_url]), datetime.date(2026, 12, 15)
+    )
+    assert entries == [
+        (
+            late_url,
+            "62613135937#PRODAVAONICA#BETINA_10_22212_BETINA#02010#ROBA#26301#20261208_1430.csv",
+        )
+    ]

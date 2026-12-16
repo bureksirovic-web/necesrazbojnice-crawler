@@ -98,6 +98,7 @@ class DjeloCrawler(BaseCrawler):
     """Crawler for Djelo grocery store price lists (OIB 62613135937)."""
 
     CHAIN = "djelo"
+    OIB = "62613135937"
     BASE_URL = "https://cjenik.djelo.hr"
     INDEX_URL = f"{BASE_URL}/"
 
@@ -289,6 +290,11 @@ class DjeloCrawler(BaseCrawler):
                 continue
             if m.group("kind") != "ROBA":
                 continue  # services (USLUGA) are not goods price lists
+            # Luna FIX round 1 (PR #658): pin the chain OIB — the index is
+            # a shared cjenik host, so another entity's files must not be
+            # imported under this chain.
+            if m.group("oib") != self.OIB:
+                continue
             try:
                 published = datetime.datetime.strptime(m.group("date"), "%Y%m%d").date()
             except ValueError:
@@ -298,10 +304,16 @@ class DjeloCrawler(BaseCrawler):
                 continue
             if published > date:
                 continue
+            # Luna FIX round 1 (PR #658): tie-break same-day files by the
+            # filename timestamp, so the newest publication of the day wins
+            # (date alone leaves the first index link to win ties).
+            stamp = datetime.datetime.strptime(
+                m.group("date") + m.group("time"), "%Y%m%d%H%M"
+            )
             key = (m.group("oib"), m.group("store_id"))
             current = best.get(key)
-            if current is None or published > current[0]:
-                best[key] = (published, url, file_name)
+            if current is None or stamp > current[0]:
+                best[key] = (stamp, url, file_name)
         if not best:
             raise ValueError(
                 f"{self.CHAIN}: no price-list files on or before {date} in {self.INDEX_URL}"
