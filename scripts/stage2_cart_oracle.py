@@ -137,20 +137,21 @@ def build_latest_index(chains: dict[str, dict], data_date: dt.date = DATA_DATE) 
                 pdate = data_date
             if pdate > data_date:
                 continue
-            eff = eff_price(row)
-            if eff is None:
-                continue
             key = (sid, pid)
             cur = best.get(key)
             if cur is None or pdate > cur[0]:
                 best[key] = (pdate, row)
         for (sid, pid), (_, row) in best.items():
-            # Availability is evaluated AFTER the latest row is selected,
-            # mirroring v2._latest_prices (`offer.available IS DISTINCT FROM
-            # FALSE`): an unavailable latest row makes the line missing even
-            # when an older row was available. The archive spells it "1"/"0"
-            # (plodine) and leaves it blank (kaufland); the DB import maps
-            # "1"->true, "0"->false, blank->NULL.
+            # Payability and availability are applied to the SELECTED latest
+            # row (Luna #645 r2: filtering unpayable rows during selection let
+            # an older priced row win over a newer unpriced one, diverging
+            # from v2._latest_prices' latest-row-wins semantics). An unpriced
+            # or unavailable latest row makes the line missing, never falling
+            # back to an older row. The archive spells it "1"/"0" (plodine)
+            # and leaves it blank (kaufland); the DB import maps "1"->true,
+            # "0"->false, blank->NULL.
+            if eff_price(row) is None:
+                continue
             avail = str(row.get("available") or "").strip().lower()
             if avail in ("false", "0"):
                 continue
