@@ -409,11 +409,6 @@ jobs:
           uvx pip-audit==2.10.1 -r requirements-audit.txt --strict
 
   scan-resolver:
-    # Luna #652 r7: self-contained. The resolver is replayed against the
-    # pinned web snapshot committed under tests/fixtures/scan_frozen/web-snapshot
-    # (hr web @ 1e32f663990f4743c891f84315beab09df99c20e, exported file-for-file),
-    # so the job needs NO private-repo checkout and NO CJENA_WEB_READ_TOKEN —
-    # if that secret were unavailable the old job failed and blocked CI.
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     outputs:
@@ -424,19 +419,21 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
+      # Unmodified resolver and mapper excerpts from web 1e32f663990f4743c891f84315beab09df99c20e.
+      # No private checkout or secret is available on fork pull requests.
+      - run: git apply --directory=tests/fixtures/scan_frozen tests/fixtures/scan_frozen/web.patch
       - uses: actions/setup-node@v4
         with:
           node-version: '22'
-      - uses: pnpm/action-setup@v4
-        with:
-          package_json_file: tests/fixtures/scan_frozen/package.json
-      - run: pnpm install --frozen-lockfile
-        working-directory: tests/fixtures/scan_frozen
-      - name: Replay UPC-E scans through the pinned web resolver snapshot
+      - run: npm ci --ignore-scripts --no-audit --no-fund
+        working-directory: tests/fixtures/scan_frozen/web
+      - name: Replay UPC-E and same-chain aliases through the web resolver
         id: replay
-        working-directory: tests/fixtures/scan_frozen
         run: >-
-          pnpm exec vitest run --config vitest.config.ts resolve.test.ts
+          tests/fixtures/scan_frozen/web/node_modules/.bin/vitest run
+          --config tests/fixtures/scan_frozen/web/vitest.config.ts
+          --configLoader native --no-cache --no-fsModuleCache
+          tests/fixtures/scan_frozen/resolve.test.ts
 
   # A skipped check can otherwise count as green at merge.
   scan-resolver-required:
