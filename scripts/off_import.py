@@ -285,11 +285,15 @@ def extract_facts(
     )
     ts = parse_last_modified(get)
     check_pack = False
+    allergens_suppressed = False
     if allergens:
         if allergens_too_old(ts, dump_date):
             # Three+ calendar years: the declaration is stale — suppress the
-            # allergen list (the rest of the record still loads).
+            # allergen list (the rest of the record still loads). The marker
+            # lets the upsert clear a PRIOR OFF allergen fact + provenance
+            # while preserving allergens from other sources (Luna r11).
             allergens = None
+            allergens_suppressed = True
         else:
             # cr#632: allergens ALWAYS carry the check-pack flag when shown.
             check_pack = True
@@ -340,13 +344,19 @@ def extract_facts(
         }
     if check_pack:
         sources["check_pack"] = True
+    if allergens_suppressed:
+        # Marker so the upsert clears a PRIOR OFF allergen fact + provenance
+        # while preserving allergens from other sources (Luna r11).
+        sources["allergens_suppressed"] = True
 
     return (
         code,
         brand,
         net_qty,
         ingredients,
-        pg_array_literal(allergens),
+        # Suppressed allergens ship as an EMPTY array (not NULL) so the
+        # upsert can tell "OFF suppressed" from "OFF supplied nothing".
+        "{}" if allergens_suppressed else pg_array_literal(allergens),
         json.dumps(nutrition, ensure_ascii=False) if nutrition else None,
         storage,
         origin,
@@ -445,26 +455,43 @@ def _upsert_sql(table: str) -> str:
     cols = ", ".join(COPY_COLUMNS)
     # Scalar/text columns: OFF wins where it supplies a value, NULL never
     # erases an existing fact. nutrition is JSONB and merges PER NUTRIENT
-    # (Luna r7): the || operator keeps existing nutrients OFF does not
-    # supply and lets OFF override the ones it does.
+    # (Luna r7). allergens is special-cased (Luna r11): when the incoming
+    # OFF row SUPPRESSES allergens (stale, 3+ years), a PRIOR OFF allergen
+    # fact + provenance is cleared, while allergens from other sources are
+    # preserved.
     assignments = ", ".join(
         f"{c} = COALESCE(EXCLUDED.{c}, product_info.{c})"
         for c in COPY_COLUMNS
-        if c not in ("ean", "sources", "nutrition")
+        if c not in ("ean", "sources", "nutrition", "allergens")
     )
     return (
         f"INSERT INTO product_info ({cols}) SELECT {cols} FROM {table} "
         f"ON CONFLICT (ean) DO UPDATE SET {assignments}, "
+        # allergens: OFF-suppressed clears a prior OFF allergen fact, keeps
+        # other-source allergens; otherwise OFF wins / NULL never erases.
+        "allergens = CASE "
+        "WHEN EXCLUDED.sources ? 'allergens_suppressed' THEN "
+        "CASE WHEN COALESCE(product_info.sources->'allergens'->>'source', '') = 'off' "
+        "THEN NULL::text[] ELSE product_info.allergens END "
+        "ELSE COALESCE(EXCLUDED.allergens, product_info.allergens) END, "
         "nutrition = COALESCE(product_info.nutrition, '{}'::jsonb) "
         "|| COALESCE(EXCLUDED.nutrition, '{}'::jsonb), "
-        # sources merges top-level AND per nutrient: the final || re-merges
-        # sources["nutrition"] nutrient-by-nutrient so retained nutrients
-        # keep their provenance instead of being replaced wholesale.
+        # sources merges top-level AND per nutrient; allergens provenance is
+        # cleared alongside the fact when OFF suppresses it.
         "sources = (COALESCE(product_info.sources, '{}'::jsonb) "
         "|| COALESCE(EXCLUDED.sources, '{}'::jsonb)) "
         "|| jsonb_build_object("
         "'nutrition', COALESCE(product_info.sources->'nutrition', '{}'::jsonb) "
-        "|| COALESCE(EXCLUDED.sources->'nutrition', '{}'::jsonb)), "
+        "|| COALESCE(EXCLUDED.sources->'nutrition', '{}'::jsonb), "
+        "'allergens', CASE "
+        "WHEN EXCLUDED.sources ? 'allergens_suppressed' "
+        "AND COALESCE(product_info.sources->'allergens'->>'source', '') = 'off' "
+        "THEN 'null'::jsonb "
+        "ELSE COALESCE(product_info.sources->'allergens', '{}'::jsonb) "
+        "|| COALESCE(EXCLUDED.sources->'allergens', '{}'::jsonb) END, "
+        # check_pack rides with the allergens: cleared when OFF suppresses.
+        "'check_pack', CASE WHEN EXCLUDED.sources ? 'allergens_suppressed' "
+        "THEN 'null'::jsonb ELSE product_info.sources->'check_pack' END), "
         "updated_at = now();"
     )
 

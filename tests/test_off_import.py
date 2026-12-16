@@ -208,7 +208,7 @@ def test_allergen_age_three_years_suppresses_only_allergens(tmp_path):
         sources_json,
         _cats,
     ) = tup
-    assert allergens_pg is None
+    assert allergens_pg == "{}"
     assert sources_json is not None
     sources = json.loads(sources_json)
     assert "check_pack" not in sources
@@ -360,7 +360,7 @@ def test_upsert_coalesces_existing_facts():
     )
     # Luna r5/r7: the comma separating the joined assignments from the
     # JSONB nutrition merge (nutrition now follows the scalar assignments).
-    assert "product_info.categories_tags), nutrition = COALESCE" in sql
+    assert "product_info.categories_tags), allergens = CASE" in sql
     # Luna r7: nutrition merges per nutrient (JSONB ||), and sources merges
     # per nutrient too (nested jsonb_build_object re-merge).
     assert (
@@ -569,6 +569,99 @@ def test_staging_table_dropped_after_upsert():
             text=True,
         )
         assert r.stdout.strip() == "0", r.stdout
+    finally:
+        subprocess.run(
+            [
+                "psql",
+                "postgresql:///postgres",
+                "-q",
+                "-c",
+                f"DROP DATABASE IF EXISTS {db};",
+            ],
+            capture_output=True,
+        )
+
+
+def test_stale_reimport_clears_prior_off_allergens():
+    """Luna r11: re-importing a now-stale record (3+ years) suppresses its
+    allergens — a PRIOR OFF allergen fact + check_pack provenance is
+    cleared, while allergens from other sources are preserved."""
+    import importlib
+    import subprocess
+    import uuid
+
+    importlib.reload(off)
+    db = f"off_test_allergen_{uuid.uuid4().hex}"
+    dsn = _fresh_db(db)
+    try:
+        subprocess.run(
+            ["psql", dsn, "-v", "ON_ERROR_STOP=1", "-q", "-c", off.PRODUCT_INFO_DDL],
+            check=True,
+            capture_output=True,
+        )
+        subprocess.run(
+            [
+                "psql",
+                dsn,
+                "-q",
+                "-c",
+                "ALTER TABLE product_info ADD COLUMN IF NOT EXISTS categories_tags TEXT",
+            ],
+            check=True,
+        )
+        # Seed: OFF allergens + check_pack, plus a chain allergen provenance
+        # on a second row to prove other-source allergens survive.
+        seed = """INSERT INTO product_info (ean, brand, allergens, sources) VALUES
+          ('7613287379306','Test','{milk,gluten}',
+           '{"allergens":{"source":"off"},"check_pack":true}'::jsonb),
+          ('4006381333931','Tesco','{milk}',
+           '{"allergens":{"source":"tesco"}}'::jsonb)"""
+        r = subprocess.run(
+            ["psql", dsn, "-v", "ON_ERROR_STOP=1", "-q", "-c", seed],
+            capture_output=True,
+            text=True,
+        )
+        assert r.returncode == 0, r.stderr
+
+        # Stale re-import of the OFF row (timestamp 3+ years before dump).
+        stale_fields = dict(
+            zip(
+                HEADER.split("\t"),
+                "07613287379306\t1600000000\tTest\tMilk\ten:milk\thttps://images.openfoodfacts.org/a.jpg".split(
+                    "\t"
+                ),
+            )
+        )
+        tup = off.extract_facts(
+            lambda n: stale_fields.get(n, ""),
+            "7613287379306",
+            "https://dump",
+            DUMP_DATE,
+        )
+        off.upsert_rows(dsn, [tup])
+
+        def field(ean: str, col: str) -> str:
+            rr = subprocess.run(
+                [
+                    "psql",
+                    dsn,
+                    "-tAc",
+                    f"SELECT {col} FROM product_info WHERE ean='{ean}'",
+                ],
+                capture_output=True,
+                text=True,
+            )
+            return rr.stdout.strip()
+
+        # OFF row: allergens cleared (NULL), check_pack provenance gone.
+        assert field("7613287379306", "allergens") in ("", "\\N")
+        off_sources = json.loads(field("7613287379306", "sources"))
+        assert not off_sources.get("check_pack")
+        assert off_sources.get("allergens") is None
+        # Chain row: allergens + provenance untouched.
+        assert field("4006381333931", "allergens") == "{milk}"
+        tesco_sources = json.loads(field("4006381333931", "sources"))
+        assert tesco_sources["allergens"]["source"] == "tesco"
     finally:
         subprocess.run(
             [
