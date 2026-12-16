@@ -8,6 +8,7 @@ Proving command: .venv/bin/python -B -m pytest -s -p no:cacheprovider
 from __future__ import annotations
 
 import json
+import os
 
 import scripts.off_import as off
 
@@ -24,6 +25,28 @@ def _stub_psql_run(dsn: str, sql: str):
 
 def _stub_upsert_rows(dsn: str, tuples: list[tuple]) -> None:
     """Test stub: no DB in offline tests."""
+
+
+def _fresh_db(name: str) -> str:
+    """A disposable Postgres database for the live-DB tests (Luna r8 S1):
+    created on demand, dropped on teardown — never touches a shared DB."""
+    import subprocess
+
+    r = subprocess.run(
+        [
+            "psql",
+            "postgresql:///postgres",
+            "-v",
+            "ON_ERROR_STOP=1",
+            "-q",
+            "-c",
+            f"CREATE DATABASE {name};",
+        ],
+        capture_output=True,
+        text=True,
+    )
+    assert r.returncode == 0, r.stderr
+    return f"postgresql:///{name}"
 
 
 def _summary(out: str) -> dict:
@@ -415,19 +438,34 @@ def test_upsert_merges_nutrition_per_nutrient():
     # real upsert_rows/psql_run are back for this live-DB test.
     importlib.reload(off)
 
-    dsn = "postgresql:///ai0_336_scratch"
+    # Luna r8 S1: a disposable database, not a shared scratch DB.
+    db = f"off_test_merge_{os.getpid()}"
     subprocess.run(
-        ["psql", dsn, "-c", "DROP TABLE IF EXISTS product_info;"], capture_output=True
+        [
+            "psql",
+            "postgresql:///postgres",
+            "-q",
+            "-c",
+            f"DROP DATABASE IF EXISTS {db};",
+        ],
+        capture_output=True,
     )
-    subprocess.run(["psql", dsn, "-c", off.PRODUCT_INFO_DDL], capture_output=True)
+    dsn = _fresh_db(db)
+    r = subprocess.run(
+        ["psql", dsn, "-v", "ON_ERROR_STOP=1", "-q", "-c", off.PRODUCT_INFO_DDL],
+        capture_output=True,
+        text=True,
+    )
+    assert r.returncode == 0, r.stderr
     subprocess.run(
         [
             "psql",
             dsn,
+            "-q",
             "-c",
             "ALTER TABLE product_info ADD COLUMN IF NOT EXISTS categories_tags TEXT",
         ],
-        capture_output=True,
+        check=True,
     )
     subprocess.run(
         [
@@ -475,3 +513,13 @@ def test_upsert_merges_nutrition_per_nutrient():
     # provenance kept per nutrient
     assert sources["nutrition"]["protein_g"]["source"] == "konzum"
     assert sources["nutrition"]["energy_kcal"]["source"] == "off"
+    subprocess.run(
+        [
+            "psql",
+            "postgresql:///postgres",
+            "-q",
+            "-c",
+            f"DROP DATABASE IF EXISTS {db};",
+        ],
+        capture_output=True,
+    )
