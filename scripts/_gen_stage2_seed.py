@@ -14,6 +14,7 @@ chain_product) on/before 2026-12-11.
 import asyncio
 import datetime as dt
 import json
+import re
 from pathlib import Path
 
 import asyncpg
@@ -120,14 +121,14 @@ async def main():
             """,
             EANS,
             DATA_DATE,
-          )
+        )
 
         # Pilot query-world for kaufland Đakovo (store 1330): the owner's
         # eight-line basket test (test_api_basket_lines_produce_realdb.py)
         # runs text queries through /v2/basket/lines against this store, so
         # the store's full priced listing set must exist in the test DB.
         kp_rows = await conn.fetch(
-        """
+            """
         SELECT cp.id AS cp_id, cp.chain_id, cp.product_id, cp.code, cp.brand,
                cp.name, cp.category, cp.unit, cp.quantity, p.ean
         FROM public.chain_products cp
@@ -139,10 +140,12 @@ async def main():
         """
         )
         kp_store = dict(
-            "SELECT id FROM public.stores WHERE chain_id = (SELECT id FROM public.chains WHERE code = 'kaufland') AND code = '1330'"
+            await conn.fetchrow(
+                "SELECT id FROM public.stores WHERE chain_id = (SELECT id FROM public.chains WHERE code = 'kaufland') AND code = '1330'"
+            )
         )
         kp_prices = await conn.fetch(
-          """
+            """
           SELECT DISTINCT ON (pr.chain_product_id)
                  pr.store_id, pr.chain_product_id, pr.price_date,
                  pr.regular_price, pr.special_price, pr.special_sale_type,
@@ -151,14 +154,25 @@ async def main():
           WHERE pr.store_id = $1 AND pr.price_date <= $2::date
           ORDER BY pr.chain_product_id, pr.price_date DESC
           """,
-          kp_store["id"],
-          DATA_DATE,
+            kp_store["id"],
+            DATA_DATE,
         )
-        kp_eans = sorted({r["ean"] for r in kp_rows if r["ean"]})
+        # Base cjena_seed.sql inserts 15 products on a bare serial (ids 1-15
+        # in file order); pilot-world EANs already present there must map to
+        # those serial ids, not to offset duplicates (products_ean_key).
+        base_eans = re.findall(
+            r"\('([0-9]{13})'",
+            Path("service/db/cjena_seed.sql").read_text(encoding="utf-8"),
+        )
+        base_pid = {e: i + 1 for i, e in enumerate(dict.fromkeys(base_eans))}
+        kp_eans = sorted({r["ean"] for r in kp_rows if r["ean"]} - set(base_pid))
         kp_prods = await conn.fetch(
-          "SELECT id, ean, name, quantity, unit FROM public.products WHERE ean = ANY($1::text[]) ORDER BY id",
-          kp_eans,
+            "SELECT id, ean, name, quantity, unit FROM public.products WHERE ean = ANY($1::text[]) ORDER BY id",
+            kp_eans,
         )
+        kp_rows = [dict(r) for r in kp_rows]
+        kp_prices = [dict(r) for r in kp_prices]
+        kp_prods = [dict(r) for r in kp_prods]
 
         # Any store referenced by a fixture-EAN price must exist even if it is
         # not in a requested town's scope, so the prices FK is satisfied.
@@ -213,7 +227,6 @@ async def main():
             r["chain_product_id"] += OFF
         for r in kp_prods:
             r["id"] += OFF
-
 
         chain_codes = sorted(chain_ids, key=lambda c: chain_ids[c])
 
@@ -373,7 +386,8 @@ async def main():
 
         # Pilot query-world listings for kaufland Đakovo (store 1330): the
         # eight-line basket test queries this store's full priced world.
-        kp_pid_map = {r["ean"]: r["id"] for r in kp_prods}
+        kp_pid_map = {e: pid for e, pid in base_pid.items()}
+        kp_pid_map.update({r["ean"]: r["id"] for r in kp_prods})
 
         lines.append(
             "INSERT INTO public.products (id, ean, name, quantity, unit) VALUES"
@@ -421,7 +435,6 @@ async def main():
                 f"{q(r['published_date'] or r['price_date'])})"
             )
         lines.append(",\n".join(vals) + ";")
-
 
         # Keep sequences ahead of the explicit ids so later inserts don't clash.
         for tbl in ("chains", "products", "stores", "chain_products"):
