@@ -45,6 +45,9 @@ CREATE TABLE IF NOT EXISTS product_photo (
     width      INTEGER,
     height     INTEGER,
     licence    TEXT,
+    original_rel TEXT,
+    thumb_rel    TEXT,
+    thumb_sha256 TEXT,
     CONSTRAINT product_photo_pk PRIMARY KEY (ean, source),
     CONSTRAINT product_photo_ean_shape CHECK (ean ~ '^[0-9]{8,14}$')
 );
