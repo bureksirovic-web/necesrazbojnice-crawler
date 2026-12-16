@@ -467,6 +467,7 @@ class Offers(BasketDB):
         self.history = []
         self.alias_reads = 0
         self.missing_table = False
+        self.no_products = False
         self.import_after_lookup = None
         self.db = sqlite3.connect(":memory:")
         self.db.row_factory = sqlite3.Row
@@ -609,6 +610,8 @@ class Offers(BasketDB):
                 and r["store_id"] in args[2]
                 and r["price_date"] <= args[1]
             ]
+        if "FROM public.products WHERE ean = ANY" in sql and self.no_products:
+            return []
         if "FROM public.products WHERE ean = ANY" in sql and CARTON.ean in args[0]:
             return [self.product, dict(self.product, id=2, ean=CARTON.ean)]
         if "FROM public.chain_products" in sql and 2 in args[0]:
@@ -671,6 +674,61 @@ def test_carton_basket_and_resolve(offers):
         assert row["alias_of"] == SCAN.ean and row["chain_ean"] == CARTON.ean
         assert row["base_quantity"] == 1 and row["unit_price_min"] == 1.29
     assert db.alias_reads == 2
+
+
+def test_alias_resolves_without_canonical_product_row(offers):
+    # Luna #638: a scanned EAN with no product row of its own still resolves
+    # through its reviewed alias — the retailer listing is added and the
+    # basket keeps the canonical identity instead of reporting it missing.
+    db, get = offers
+    db.no_products = True
+    basket = asyncio.run(get(eans=SCAN.ean))
+    assert basket["unknown_eans"] == []
+    store = basket["stores"][0]
+    assert store["missing_eans"] == [] and store["complete"]
+    item = store["items"][0]
+    assert item["ean"] == SCAN.ean and item["price"] == 1.29
+    assert item["alias_of"] == SCAN.ean and item["chain_ean"] == CARTON.ean
+
+
+def test_zero_price_exact_does_not_outrank_alias(offers):
+    # Luna #638: with aliases enabled, positive-price filtering covers ALL
+    # exact ranking candidates — a zero-price exact offer on a chain that is
+    # not competing with the alias must not win over the valid alias.
+    db, get = offers
+    db.store_rows.append(
+        {
+            "store_id": 904,
+            "chain_code": "spar",
+            "store_code": "2204",
+            "address": None,
+            "store_type": None,
+            "town_name": "Đakovo",
+        }
+    )
+    db.cp_rows.append(
+        {
+            "id": 45,
+            "chain_id": 29,
+            "product_id": 1,
+            "code": "00400042",
+            "name": CARTON.name,
+            "brand": CARTON.brand,
+            "category": "HRANA",
+            "quantity": "1",
+            "unit": "KOM",
+        }
+    )
+    db.price(45, "0")
+    db.latest_rows[-1]["store_id"] = 904
+    basket = asyncio.run(get(eans=SCAN.ean, chains=None))
+    stores = {s["store_code"]: s for s in basket["stores"]}
+    # The spar exact row is zero-priced on a non-competing chain; under the
+    # old rules it won the (store, EAN) key at 0.00 and the store looked
+    # complete. With positive-price filtering on all alias-enabled exact
+    # candidates the zero row drops and the item is simply not carried there.
+    assert stores["2204"]["items"][0]["price"] is None
+    assert stores["1330"]["items"][0]["price"] == 1.29
 
 
 @pytest.mark.parametrize("listing_id", [42, 46])

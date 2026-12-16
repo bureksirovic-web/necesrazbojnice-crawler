@@ -3692,15 +3692,15 @@ async def _alias_listings(
                    cp.name, cp.brand, cp.category, cp.unit, cp.quantity,
                    a.canonical_ean AS alias_of, a.chain_ean, a.snapshot_day
             FROM cjena.ean_alias a
-            JOIN public.products requested ON requested.ean = a.canonical_ean
+            LEFT JOIN public.products requested ON requested.ean = a.canonical_ean
             JOIN public.products retailer ON retailer.ean = a.chain_ean
             JOIN public.chains c ON c.code = a.chain
             JOIN public.chain_products cp
               ON cp.product_id = retailer.id AND cp.chain_id = c.id
              AND cp.code = a.retailer_code
              AND jsonb_build_array(cp.name, cp.brand, cp.quantity, cp.unit) = a.retailer_pack
-            JOIN public.chains source ON source.code = a.canonical_chain
-            JOIN public.chain_products original
+            LEFT JOIN public.chains source ON source.code = a.canonical_chain
+            LEFT JOIN public.chain_products original
               ON original.product_id = requested.id AND original.chain_id = source.id
              AND original.code = a.canonical_code
              AND jsonb_build_array(original.name, original.brand, original.quantity, original.unit) = a.canonical_pack
@@ -3708,6 +3708,11 @@ async def _alias_listings(
               AND ($2::text[] IS NULL OR a.chain = ANY($2::text[]))
               AND a.snapshot_day IS NOT NULL
               AND a.confidence >= $3
+              -- Luna #638: keep the canonical-listing fingerprint binding as an
+              -- invalidation (a drifted canonical listing still drops the alias),
+              -- but resolve when the canonical PRODUCT is absent entirely — a
+              -- scanned barcode with no product row still quotes its retailer.
+              AND (original.id IS NOT NULL OR requested.id IS NULL)
             """,
             eans,
             chains,
@@ -6416,10 +6421,17 @@ async def _basket_prices(
         )
         ean_by_product = {r["id"]: r["ean"] for r in prod_rows}
         found_eans = {r["ean"] for r in prod_rows}
+        # Luna #638: resolve EAN aliases for the REQUESTED candidate barcodes,
+        # not just exact products. A scanned canonical barcode with no product
+        # row of its own still resolves to its reviewed retailer listing, and
+        # the canonical EAN stays the basket item identity.
+        aliases = await _alias_listings(sorted(all_candidates), chain_filter)
+        alias_canonical_eans = {r["alias_of"] for r in aliases}
+        resolved_identity = found_eans | alias_canonical_eans
         unknown_eans = []
         resolved_list: list[str] = []
         for e in ean_list:
-            hit = next((c for c in cand_by_ean[e] if c in found_eans), None)
+            hit = next((c for c in cand_by_ean[e] if c in resolved_identity), None)
             if hit is None:
                 unknown_eans.append(e)
                 resolved_list.append(e)  # raw key keeps the item visible, price null
@@ -6463,7 +6475,6 @@ async def _basket_prices(
             else source_by_cp
         )
         cp_by_id = {r["id"]: r for r in cp_rows}
-        aliases = await _alias_listings(sorted(found_eans), chain_filter)
         alias_by_cp = {r["id"]: r["alias_of"] for r in aliases}
         alias_days = {r["id"]: r["snapshot_day"] for r in aliases}
         # A directly requested retailer barcode keeps its own price history.
@@ -6550,6 +6561,11 @@ async def _basket_prices(
     # codes map to one global product, the same key can appear more than
     # once; the CHEAPEST row wins deterministically (see _cheapest_price_rows)
     # instead of the old last-row-wins overwrite.
+    # Luna #638: with EAN aliases enabled, positive-price filtering applies to
+    # ALL exact ranking candidates — a zero/negative exact offer must not outrank
+    # a valid alias fallback even when no exact barcode competes with the alias.
+    if aliases:
+        price_rows = [r for r in price_rows if (r["eff_price"] or 0) > 0]
     if min_dates:
         price_rows = [
             r
