@@ -433,7 +433,9 @@ def _dry_db_rc(monkeypatch, tmp_path, stored_progress_eans_override=None):
 
 def _stored_fixture(tmp_path):
     url = "https://off388.example/a.png"
-    with _store(tmp_path, _mock_transport({url: _png_bytes()}), min_interval=0) as store:
+    with _store(
+        tmp_path, _mock_transport({url: _png_bytes()}), min_interval=0
+    ) as store:
         return store.fetch(EAN, "off", url)
 
 

@@ -444,17 +444,23 @@ def main() -> int:
         # valid) and the staged index (progress.jsonl) must back at least
         # `limit` photos before the run reports success.
         stored_ok = sum(
-            1 for r in records
-            if r.path.is_file() and r.thumb_path.is_file()
+            1
+            for r in records
+            if r.path.is_file()
+            and r.thumb_path.is_file()
             and _stored_pair_is_valid(r.path, r.thumb_path, r.sha256)
         )
         indexed_eans = stored_progress_eans(root)
         indexed_ok = sum(1 for r in records if r.ean in indexed_eans)
-        return 0 if (
-            len(records) >= args.limit
-            and stored_ok >= args.limit
-            and indexed_ok >= args.limit
-        ) else 1
+        return (
+            0
+            if (
+                len(records) >= args.limit
+                and stored_ok >= args.limit
+                and indexed_ok >= args.limit
+            )
+            else 1
+        )
 
     written = (
         asyncio.run(write_staging_rows(args.staging_dsn, records)) if records else 0
