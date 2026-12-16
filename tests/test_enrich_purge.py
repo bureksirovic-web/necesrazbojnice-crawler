@@ -7,6 +7,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
+import pytest
 
 from scripts.enrich.purge import load_tombstones, purge_source, write_tombstone
 
@@ -88,3 +89,27 @@ def test_purge_unknown_source_with_no_files_still_tombstones(tmp_path):
     res = purge_source("ghost", roots=[root], tombstones=tomb)
     assert res["removed_files"] == 0
     assert "ghost" in load_tombstones(tomb)
+
+
+def test_traversal_source_id_rejected(tmp_path):
+    from scripts.enrich.schema import RegisterError
+
+    root = tmp_path / "store5"
+    (root / "photos" / "victim").mkdir(parents=True)
+    (root / "photos" / "victim" / "keep.jpg").write_text("x")
+    tomb = tmp_path / "t5.yaml"
+    with pytest.raises(RegisterError, match="unsafe"):
+        purge_source("../photos/victim", roots=[root], tombstones=tomb)
+    assert (root / "photos" / "victim" / "keep.jpg").exists()
+
+
+def test_nested_directories_removed_fully(tmp_path):
+    root = tmp_path / "store6"
+    deep = root / "text" / "off" / "sub" / "deeper"
+    deep.mkdir(parents=True)
+    (deep / "note.txt").write_text("x")
+    tomb = tmp_path / "t6.yaml"
+    res = purge_source("off", roots=[root], tombstones=tomb)
+    assert res["removed_files"] == 1
+    assert res["errors"] == []
+    assert not (root / "text" / "off").exists()

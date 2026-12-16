@@ -9,6 +9,7 @@ preserved. Retries are idempotent; incomplete deletion is reported.
 
 from __future__ import annotations
 
+import re
 from pathlib import Path
 from typing import Any
 
@@ -17,6 +18,14 @@ import yaml
 from scripts.enrich.schema import RegisterError
 
 SUBDIRS = ("photos", "thumbnails", "text", "links")
+_SOURCE_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
+
+
+def _check_source(source_id: str) -> None:
+    # Luna #665 r1: --source is joined into deletion paths; a value with
+    # "../" would escape the configured roots. Restrict to a safe token.
+    if not _SOURCE_RE.match(source_id):
+        raise RegisterError(f"unsafe source id {source_id!r}")
 
 
 def load_tombstones(path: Path) -> list[str]:
@@ -45,11 +54,20 @@ def _remove_tree(p: Path) -> int:
         if child.is_file():
             child.unlink()
             n += 1
-    p.rmdir()
+        elif child.is_dir():
+            try:
+                child.rmdir()  # Luna #665 r1: nested dirs are removed too
+            except OSError:
+                pass
+    try:
+        p.rmdir()
+    except OSError:
+        pass
     return n
 
 
 def purge_source(source_id: str, roots: list[Path], tombstones: Path) -> dict[str, Any]:
+    _check_source(source_id)
     # Tombstone FIRST: even a half-failed purge blocks re-import.
     write_tombstone(source_id, tombstones)
     removed = 0
