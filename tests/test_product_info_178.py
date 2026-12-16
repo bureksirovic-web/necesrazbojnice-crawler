@@ -304,3 +304,21 @@ def _public_policy():
     from service.content_display import DisplayPolicy
 
     return DisplayPolicy()
+
+
+def test_off_nutrition_only_record_carries_attribution():
+    """Luna r4: a record whose only OFF contribution is nutrition still
+    carries attribution, the ODbL licence and the share-alike note."""
+    from service.product_info import OFF_ATTRIBUTION_HR
+
+    off_row = {
+        "ean": SKYR_EAN,
+        "nutrition": {"per": "100 g/ml", "energy_kcal": 64.0, "protein_g": 11.0},
+        "sources": {"source": "openfoodfacts", "dump_date": "2026-12-16"},
+    }
+    rec = merge_product_info(SKYR_EAN, off_row, [])
+    assert rec is not None
+    assert "brand" not in rec  # no non-nutrition facts
+    assert rec["attribution"] == OFF_ATTRIBUTION_HR
+    assert rec["database_license"] == "ODbL 1.1"
+    assert rec["database_license_note"].startswith("Baza podataka")

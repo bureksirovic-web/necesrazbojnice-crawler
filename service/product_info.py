@@ -401,7 +401,18 @@ def merge_product_info(
         except (ValueError, TypeError):
             off_blob = None
     off_contributed = any(
-        isinstance(v, dict) and v.get("source") == "off" for v in sources.values()
+        (isinstance(v, dict) and v.get("source") == "off")
+        # cr#632 Luna r4: nutrition provenance is nested —
+        # sources["nutrition"][nutrient]["source"] == "off" counts too.
+        or (
+            field == "nutrition"
+            and isinstance(v, dict)
+            and any(
+                isinstance(nut, dict) and nut.get("source") == "off"
+                for nut in v.values()
+            )
+        )
+        for field, v in sources.items()
     ) or any(f in record for f in _IMAGE_FIELDS)
     if off_contributed:
         record["attribution"] = OFF_ATTRIBUTION_HR
