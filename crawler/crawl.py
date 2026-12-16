@@ -87,6 +87,7 @@ from crawler.store.krapina import KrapinaCrawler
 from crawler.store.krizevci import KrizevciCrawler
 from crawler.store.aromatica import AromaticaCrawler
 from crawler.store.biobio import BiobioCrawler
+from crawler.store.boskovic import BoskovicCrawler
 from crawler.store.links import LinksCrawler
 from crawler.store.lepes import LepesCrawler
 from crawler.store.ljekarna_rijeka import LjekarnaRijekaCrawler
@@ -307,6 +308,11 @@ CRAWLERS = {
     # one daily webshop CSV, no EANs on the feed (0/3046 measured
     # 2026-12-15); registered with the adapter file in the same change.
     BiobioCrawler.CHAIN: BiobioCrawler,
+    # Slavonija-Bošković (slavonija-boskovic.hr) grocery price-list
+    # adapter (bureksirovic-web/necesrazbojnice-crawler#651, mirrors
+    # hr#903): per-store daily CSVs from the cjenici directory index;
+    # registered with the adapter file in the same change.
+    BoskovicCrawler.CHAIN: BoskovicCrawler,
     # Ljekarne Diabpharm price-list adapter
     # all retail units; registered per the chain census of 2026-12-11
     # with the adapter file, the two verified store rows in
