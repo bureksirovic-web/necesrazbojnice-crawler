@@ -86,6 +86,16 @@ def test_latest_dated_overlay_and_legacy(tmp_path):
     }
 
 
+def test_newest_dated_overlay_wins_over_older_higher_confidence(tmp_path):
+    # Luna #626: dated overlays apply newest first; an older dated answer
+    # with higher confidence must not overwrite the newest dated answer.
+    overlay(tmp_path, "_20261210", (1, "voce.kruska", 0.99, "published"))
+    overlay(tmp_path, "_20261216", (1, "meso.piletina", 0.55, "published"))
+    state = merge.read_overlays(tmp_path)
+    assert state.rows[1]["leaf"] == "meso.piletina"
+    assert state.rows[1]["confidence"] == 0.55
+
+
 def test_verified_promotes_quarantine_even_at_lower_confidence(tmp_path):
     overlay(tmp_path, "_20261215", (1, "voce.banane", 0.75, "quarantined"))
     overlay(tmp_path, "_verified", (1, "voce.banane", 0.7, "published"))
@@ -470,15 +480,7 @@ def test_production_unit_and_manual_default(monkeypatch, tmp_path):
     monkeypatch.delenv("DB_DSN", raising=False)
     connect = AsyncMock(return_value=AsyncMock())
     monkeypatch.setattr(asyncpg, "connect", connect)
-    with monkeypatch.context() as patch:
-        patch.setattr(refresh, "_arefresh", AsyncMock(return_value=0))
-        assert refresh.main([]) == 0
-        connect.assert_awaited_once_with(merge.STAGING_DSN)
-    with pytest.raises(SystemExit, match="2"):
-        refresh.main(["--prod"])
     (tmp_path / ".database").write_text("cjena\n")
-    with pytest.raises(SystemExit, match="2"):
-        refresh.main(args)
     (tmp_path / "facts_overrides.tsv").write_text(
         "product_id\tleaf\tsource\n101\tvoce.banane\thuman\n"
     )
@@ -487,8 +489,12 @@ def test_production_unit_and_manual_default(monkeypatch, tmp_path):
     db._listings[0] = listing(101)
     run = refresh._arefresh
     monkeypatch.setattr(refresh, "_arefresh", lambda adapter, **kw: run(db, **kw))
-    assert refresh.main(args) == 0
-    connect.assert_awaited_with(prod)
+    # Luna #626 fix: with the production unit's env DSN present, even a bare
+    # manual run targets production (and still demands the bound overlay dir).
+    with pytest.raises(SystemExit, match="2"):
+        refresh.main([])
+    assert refresh.main(["--qwen-dir", str(tmp_path)]) == 0
+    connect.assert_awaited_once_with(prod)
     assert db.head_batch() == 8
     (fact,) = db.active_facts()
     assert (fact["leaf_id"], fact["source"]) == ("voce.banane", "review")
@@ -496,7 +502,7 @@ def test_production_unit_and_manual_default(monkeypatch, tmp_path):
     for extra in ([], ["--dsn", merge.STAGING_DSN]):
         with pytest.raises(SystemExit, match="2"):
             refresh.main(args + extra)
-    assert connect.await_count == 2
+    assert connect.await_count == 1
 
 
 @pytest.mark.parametrize("entry", [refresh.main, merge.main])

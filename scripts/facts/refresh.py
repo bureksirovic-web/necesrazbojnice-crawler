@@ -693,7 +693,17 @@ def main(argv: list[str] | None = None) -> int:
     )
     args = ap.parse_args(argv)
     if args.dsn is None:
-        args.dsn = _resolve_dsn() if args.prod else merge.STAGING_DSN
+        # Luna #626: the production unit's EnvironmentFile supplies the writer
+        # DSN (CJENA_DSN/DB_DSN). When present it IS the target — default to it
+        # and treat it as production; fall back to grocery staging only when no
+        # production DSN is set. Previously a manual ``refresh.main([])``
+        # ignored the env DSN and silently refreshed staging.
+        env_dsn = _resolve_dsn()
+        if env_dsn:
+            args.dsn = env_dsn
+            args.prod = True
+        else:
+            args.dsn = merge.STAGING_DSN
     if not args.dsn:
         ap.error("--prod requires a writer DSN")
     database = merge.check_target(ap, args.dsn, args.prod)

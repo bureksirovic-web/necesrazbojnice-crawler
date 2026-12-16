@@ -505,7 +505,7 @@ def overlay_paths(
         base or directory / "kind_qwen.tsv",
         retry or directory / "kind_qwen_v3.tsv",
     ]
-    for path in sorted(directory.glob("kind_qwen_????????.tsv")):
+    for path in sorted(directory.glob("kind_qwen_????????.tsv"), reverse=True):
         try:
             datetime.strptime(path.stem, "kind_qwen_%Y%m%d")
         except ValueError:
@@ -520,19 +520,34 @@ def read_overlays(
     retry: Path | None = None,
     verified: Path | None = None,
 ) -> Overlays:
-    """Merge v2/v3, then dated answers, then pass-2 decisions by product."""
+    """Merge v2/v3, then dated answers, then pass-2 decisions by product.
+
+    Luna #626: dated overlays are applied NEWEST FIRST and the newest dated
+    answer per product is authoritative — an older dated file carrying higher
+    confidence must not overwrite a newer answer.
+    """
     state = Overlays()
+    dated_answered: set[int] = set()
     for i, path in enumerate(overlay_paths(directory, base, retry)):
         answered: set[int] = set()
         rows = _read_qwen_overlay(path, answered)
         state.terminal.update(answered)
-        if i >= 2:
+        if i < 2:
+            for pid, row in rows.items():
+                prior = state.rows.get(pid)
+                if prior is None or float(row["confidence"]) > float(prior["confidence"]):
+                    state.rows[pid] = row
+        else:
+            # Newest-first: a product a NEWER dated file already answered
+            # (even an answer filtered out below the 0.4 floor) keeps that
+            # newer state; otherwise this file's answer is authoritative.
             for pid in answered:
+                if pid in dated_answered:
+                    continue
                 state.rows.pop(pid, None)
-        for pid, row in rows.items():
-            prior = state.rows.get(pid)
-            if prior is None or float(row["confidence"]) > float(prior["confidence"]):
-                state.rows[pid] = row
+                if pid in rows:
+                    state.rows[pid] = rows[pid]
+            dated_answered.update(answered)
 
     verified = verified or directory / "kind_qwen_verified.tsv"
     rejected: set[int] = set()
