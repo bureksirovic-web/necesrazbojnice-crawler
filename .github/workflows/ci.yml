@@ -424,12 +424,21 @@ jobs:
           package_json_file: scan-web/web/package.json
       - run: pnpm install --frozen-lockfile
         working-directory: scan-web/web
+      - name: Stage the frozen resolver test into the web checkout
+        run: |
+          set -euo pipefail
+          mkdir -p scan-web/web/tests/scan_frozen
+          cp tests/fixtures/scan_frozen/resolve.test.ts \
+             tests/fixtures/scan_frozen/inputs.json \
+             tests/fixtures/scan_frozen/djakovo.jsonl \
+             scan-web/web/tests/scan_frozen/
       - name: Replay UPC-E scans through the web resolver
         id: replay
+        working-directory: scan-web/web
         run: >-
-          scan-web/web/node_modules/.bin/vitest run --config scan-web/web/vitest.config.ts
+          node_modules/.bin/vitest run --config vitest.config.ts
           --configLoader native --no-cache --no-fsModuleCache
-          tests/fixtures/scan_frozen/resolve.test.ts
+          tests/scan_frozen/resolve.test.ts
 
   # A skipped check can otherwise count as green at merge.
   scan-resolver-required:

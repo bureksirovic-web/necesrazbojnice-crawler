@@ -156,12 +156,17 @@ def test_resolver_ci():
         and step.get("with", {}).get("repository") == "bureksirovic-web/necesrazbojnice"
     ]
     assert re.fullmatch(r"[0-9a-f]{40}", web["ref"])
+    (stage,) = [
+        step for step in steps
+        if step.get("name") == "Stage the frozen resolver test into the web checkout"
+    ]
+    assert "tests/scan_frozen" in stage["run"]
     (replay,) = [step for step in steps if step.get("id") == "replay"]
+    assert replay["working-directory"] == f"{web['path']}/web"
     assert replay["run"].strip() == (
-        f"{web['path']}/web/node_modules/.bin/vitest run "
-        f"--config {web['path']}/web/vitest.config.ts "
+        "node_modules/.bin/vitest run --config vitest.config.ts "
         "--configLoader native --no-cache --no-fsModuleCache "
-        "tests/fixtures/scan_frozen/resolve.test.ts"
+        "tests/scan_frozen/resolve.test.ts"
     )
     assert job["outputs"]["replay"] == "${{ steps.replay.outcome }}"
     gate = workflow["jobs"]["scan-resolver-required"]
