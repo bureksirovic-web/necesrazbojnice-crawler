@@ -319,13 +319,13 @@ class TravelfreeCrawler(BaseCrawler):
     ) -> tuple[str, str] | None:
         """Locate the store's newest CSV on or before the wanted date.
 
-          Probe the fixed publication time (01:40:27, verified) going back
-          day by day up to the retention window; if the fixed time misses on
-          the wanted date, a bounded fallback catches drift: a second-granular
-          sweep of the observed 01:38:00-01:48:59 band (660 HEADs) then a
-          minute-granular sweep of the full hour (60 HEADs). Returns
-          (url, file_name) or None when no file resolves (stores without a
-          published price list are skipped).
+        Probe the fixed publication time (01:40:27, verified) going back
+        day by day up to the retention window; if the fixed time misses on
+        the wanted date, a bounded fallback catches drift: a second-granular
+        sweep of the observed 01:38:00-01:48:59 band (660 HEADs) then a
+        minute-granular sweep of the full hour (60 HEADs). Returns
+        (url, file_name) or None when no file resolves (stores without a
+        published price list are skipped).
         """
         # Fixed-time backscan: newest-on-or-before.
         for back in range(RETENTION_DAYS):
