@@ -102,6 +102,7 @@ def test_stage2_exact_carts(client, dbq, monkeypatch, tmp_path):
         "stage2_cart_oracle",
         Path(__file__).parents[1] / "scripts" / "stage2_cart_oracle.py",
     )
+    assert spec is not None and spec.loader is not None
     oracle = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(oracle)
 

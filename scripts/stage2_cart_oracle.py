@@ -128,7 +128,7 @@ def build_latest_index(chains: dict[str, dict], data_date: dt.date = DATA_DATE) 
     Computed once for the whole archive; compute_totals reads it per cart."""
     latest: dict[tuple[str, str, str], dict] = {}
     for chain, c in chains.items():
-        best: dict[tuple[str, str], tuple[str, dict]] = {}
+        best: dict[tuple[str, str], tuple[dt.date, dict]] = {}
         for sid, pid, row in c["prices"]:
             pd = str(row.get("published_date") or "").strip()
             try:
@@ -366,7 +366,12 @@ def compute_totals(
                         eff = eff_price(row)
                         if eff is None:
                             continue
-                        if best_eff is None or (eff, int(pid)) < (best_eff, best_pid):
+                        if best_eff is None:
+                            best_eff = eff
+                            best_pid = pid
+                        elif eff < best_eff or (
+                            eff == best_eff and int(pid) < int(best_pid or 0)
+                        ):
                             best_eff = eff
                             best_pid = pid
                 if best_eff is None:
