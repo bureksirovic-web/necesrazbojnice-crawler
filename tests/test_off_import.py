@@ -8,7 +8,6 @@ Proving command: .venv/bin/python -B -m pytest -s -p no:cacheprovider
 from __future__ import annotations
 
 import json
-import os
 
 import scripts.off_import as off
 
@@ -433,93 +432,92 @@ def test_upsert_merges_nutrition_per_nutrient():
     keeps the existing other-source nutrients AND their provenance."""
     import importlib
     import subprocess
+    import uuid
 
     # Earlier tests in this module stub the module's DB calls; reload so the
     # real upsert_rows/psql_run are back for this live-DB test.
     importlib.reload(off)
 
-    # Luna r8 S1: a disposable database, not a shared scratch DB.
-    db = f"off_test_merge_{os.getpid()}"
-    subprocess.run(
-        [
-            "psql",
-            "postgresql:///postgres",
-            "-q",
-            "-c",
-            f"DROP DATABASE IF EXISTS {db};",
-        ],
-        capture_output=True,
-    )
+    # Luna r8/r9: a collision-resistant disposable database (uuid, not pid)
+    # with teardown in finally so a setup/assertion failure still cleans up.
+    db = f"off_test_merge_{uuid.uuid4().hex}"
     dsn = _fresh_db(db)
-    r = subprocess.run(
-        ["psql", dsn, "-v", "ON_ERROR_STOP=1", "-q", "-c", off.PRODUCT_INFO_DDL],
-        capture_output=True,
-        text=True,
-    )
-    assert r.returncode == 0, r.stderr
-    subprocess.run(
-        [
-            "psql",
-            dsn,
-            "-q",
-            "-c",
-            "ALTER TABLE product_info ADD COLUMN IF NOT EXISTS categories_tags TEXT",
-        ],
-        check=True,
-    )
-    subprocess.run(
-        [
-            "psql",
-            dsn,
-            "-c",
-            """INSERT INTO product_info (ean, brand, nutrition, sources) VALUES
+    try:
+        r = subprocess.run(
+            ["psql", dsn, "-v", "ON_ERROR_STOP=1", "-q", "-c", off.PRODUCT_INFO_DDL],
+            capture_output=True,
+            text=True,
+        )
+        assert r.returncode == 0, r.stderr
+        subprocess.run(
+            [
+                "psql",
+                dsn,
+                "-q",
+                "-c",
+                "ALTER TABLE product_info ADD COLUMN IF NOT EXISTS categories_tags TEXT",
+            ],
+            check=True,
+        )
+        r = subprocess.run(
+            [
+                "psql",
+                dsn,
+                "-v",
+                "ON_ERROR_STOP=1",
+                "-q",
+                "-c",
+                """INSERT INTO product_info (ean, brand, nutrition, sources) VALUES
          ('7613287379306','Konzum','{"per":"100 g/ml","protein_g":9}',
           '{"nutrition":{"protein_g":{"source":"konzum"}},"brand":{"source":"konzum"}}'::jsonb)""",
-        ],
-        capture_output=True,
-    )
-    tup = (
-        "7613287379306",
-        "Test",
-        None,
-        None,
-        None,
-        '{"per":"100 g/ml","energy_kcal":64}',
-        None,
-        None,
-        None,
-        None,
-        None,
-        '{"nutrition":{"energy_kcal":{"source":"off"}},"brand":{"source":"off"}}',
-        None,
-    )
-    off.upsert_rows(dsn, [tup])
-    r = subprocess.run(
-        [
-            "psql",
-            dsn,
-            "-tAc",
-            "SELECT nutrition, sources FROM product_info WHERE ean='7613287379306'",
-        ],
-        capture_output=True,
-        text=True,
-    )
-    nut, src = r.stdout.split("|", 1)
-    nutrition = json.loads(nut)
-    sources = json.loads(src)
-    # existing chain nutrient kept, OFF nutrient added
-    assert nutrition["protein_g"] == 9
-    assert nutrition["energy_kcal"] == 64
-    # provenance kept per nutrient
-    assert sources["nutrition"]["protein_g"]["source"] == "konzum"
-    assert sources["nutrition"]["energy_kcal"]["source"] == "off"
-    subprocess.run(
-        [
-            "psql",
-            "postgresql:///postgres",
-            "-q",
-            "-c",
-            f"DROP DATABASE IF EXISTS {db};",
-        ],
-        capture_output=True,
-    )
+            ],
+            capture_output=True,
+            text=True,
+        )
+        assert r.returncode == 0, r.stderr
+        tup = (
+            "7613287379306",
+            "Test",
+            None,
+            None,
+            None,
+            '{"per":"100 g/ml","energy_kcal":64}',
+            None,
+            None,
+            None,
+            None,
+            None,
+            '{"nutrition":{"energy_kcal":{"source":"off"}},"brand":{"source":"off"}}',
+            None,
+        )
+        off.upsert_rows(dsn, [tup])
+        r = subprocess.run(
+            [
+                "psql",
+                dsn,
+                "-tAc",
+                "SELECT nutrition, sources FROM product_info WHERE ean='7613287379306'",
+            ],
+            capture_output=True,
+            text=True,
+        )
+        nut, src = r.stdout.split("|", 1)
+        nutrition = json.loads(nut)
+        sources = json.loads(src)
+        # existing chain nutrient kept, OFF nutrient added
+        assert nutrition["protein_g"] == 9
+        assert nutrition["energy_kcal"] == 64
+        # provenance kept per nutrient
+        assert sources["nutrition"]["protein_g"]["source"] == "konzum"
+        assert sources["nutrition"]["energy_kcal"]["source"] == "off"
+    finally:
+        subprocess.run(
+            [
+                "psql",
+                "postgresql:///postgres",
+                "-q",
+                "-c",
+                f"DROP DATABASE IF EXISTS {db};",
+            ],
+            capture_output=True,
+        )
