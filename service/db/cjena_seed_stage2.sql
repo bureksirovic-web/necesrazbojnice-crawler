@@ -106212,4 +106212,7 @@ INSERT INTO cjena.store_town (store_key, chain_code, store_code, city, zipcode, 
 ('zoocity:49', 'zoocity', '49', 'Zagreb', '10000', 'zagreb', 'Zagreb', 'manual', 1.0),
 ('zoocity:51', 'zoocity', '51', 'Zagreb', '10000', 'zagreb', 'Zagreb', 'manual', 1.0),
 ('zoocity:69', 'zoocity', '69', 'Zagreb', '10360', 'zagreb', 'Zagreb', 'manual', 1.0) ON CONFLICT (store_key) DO NOTHING;
+UPDATE cjena.fold_runs SET price_date = DATE '2026-12-11' WHERE verdict = 'folded';
+DELETE FROM cjena.fold_runs WHERE verdict = 'folded' AND chain_id IN (100004, 100005, 100006, 100007, 100008, 100009, 100010, 100011, 100012, 100013, 100014, 100015, 100016, 100017, 100018, 100019, 100020, 100021, 100022, 100023, 100024, 100025, 100026, 100027, 100028, 100029, 100030, 100031, 100032, 100033, 100034, 100035, 100036, 100037, 100038, 100039);
+INSERT INTO cjena.fold_runs (chain_id, price_date, verdict, gate_reason) SELECT c.id, DATE '2026-12-11', 'folded', NULL FROM public.chains c WHERE c.code = ANY(ARRAY['boso', 'lidl', 'ntl', 'tommy', 'studenac', 'konzum', 'bure', 'metro', 'eurospin', 'kaufland', 'spar', 'dm', 'bipa', 'plodine', 'gavranovic', 'petrol', 'ina', 'mueller', 'trgovina-krk', 'tisak', 'inovine', 'pivac', 'ribola', 'zoocity', 'stridon', 'djelo_vodice', 'ktc', 'petcentar', 'jadranka_trgovina', 'trgocentar', 'vrutak', 'zabac', 'roto', 'branka', 'dukat', 'lorenco']::text[]);
 COMMIT;

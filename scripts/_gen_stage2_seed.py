@@ -233,6 +233,26 @@ async def main():
         for r in kp_prods:
             r["id"] += OFF
 
+        # GET /v2/chains lists every public.chains row and #763 requires every
+        # listed chain to carry a latest_price_date (GREATEST(newest folded
+        # fold_run, newest price)). The base seed folds only its 6 chains; the
+        # pilot store scope covers the rest. Insert the full grocery scope so
+        # no listed chain is left undated, and fold every chain at the data
+        # date below so each carries a date.
+        import sys as _sys
+        from pathlib import Path as _P
+
+        _sys.path.insert(0, str(_P(__file__).resolve().parent.parent))
+        from service.grocery_scope import load_grocery_scope
+
+        grocery_codes = load_grocery_scope()
+        grocery_rows = await conn.fetch(
+            "SELECT code, id FROM public.chains WHERE code = ANY($1::text[])",
+            grocery_codes,
+        )
+        for row in grocery_rows:
+            chain_ids.setdefault(row["code"], row["id"])
+
         chain_codes = sorted(chain_ids, key=lambda c: chain_ids[c])
 
         lines = []
@@ -510,6 +530,35 @@ ON CONFLICT (store_id, chain_product_id) DO NOTHING;"""
                 f"{q(tname)}, 'manual', 1.0)"
             )
         lines.append(",\n".join(vals) + " ON CONFLICT (store_key) DO NOTHING;")
+
+        # The base seed folds every chain at 2026-12-06, but this stage-2 slice
+        # carries prices up to DATA_DATE (2026-12-11). GET /v2/freshness reports
+        # GREATEST(newest folded day, newest price day) per chain, and the
+        # shared-summary fixture upserts chain_latest_price to the max price
+        # date, so a folded chain would report DATA_DATE while fold_runs still
+        # says 2026-12-06 (test_freshness_from_fold_runs). Align the folded days
+        # with the prices this seed actually carries.
+        lines.append(
+            "UPDATE cjena.fold_runs SET price_date = "
+            f"DATE '{DATA_DATE.isoformat()}' WHERE verdict = 'folded';"
+        )
+        # Fold every grocery-scope chain at the data date so each listed chain
+        # carries a latest_price_date (#763); the base seed folds only its 6.
+        # fold_runs PK is (chain_id, price_date): drop any older folded row for
+        # the chain, then insert the data-date fold.
+        lines.append(
+            "DELETE FROM cjena.fold_runs WHERE verdict = 'folded' AND chain_id IN ("
+            + ", ".join(str(chain_ids[cc]) for cc in chain_codes)
+            + ");"
+        )
+        lines.append(
+            "INSERT INTO cjena.fold_runs (chain_id, price_date, verdict, gate_reason) "
+            "SELECT c.id, "
+            f"DATE '{DATA_DATE.isoformat()}', 'folded', NULL "
+            "FROM public.chains c WHERE c.code = ANY(ARRAY["
+            + ", ".join(q(cc) for cc in chain_codes)
+            + "]::text[]);"
+        )
 
         lines.append("COMMIT;")
         OUT.write_text("\n".join(lines), encoding="utf-8")

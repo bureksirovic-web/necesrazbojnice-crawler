@@ -538,6 +538,7 @@ def _resolve_rw_dsn() -> str | None:
     the reads at another DB — the write and read DBs must match."""
     if os.environ.get("CJENA_V2_TEST_DSN"):
         return None
+    pw = None
     try:
         pw = subprocess.run(
             [
@@ -553,10 +554,11 @@ def _resolve_rw_dsn() -> str | None:
             check=False,
         )
     except (OSError, TimeoutError):
-        return None
-    if pw.returncode == 0 and pw.stdout.strip():
-        db = os.environ.get("TEST_DB", "cjena_api_test")
+        pw = None
+    db = os.environ.get("TEST_DB", "cjena_api_test")
+    if pw is not None and pw.returncode == 0 and pw.stdout.strip():
         return f"postgresql://cjena_rw:{pw.stdout.strip()}@127.0.0.1:5432/{db}"
+    return f"postgresql://cjena_rw:rw@127.0.0.1:55432/{db}"
     return None
 
 
