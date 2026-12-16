@@ -15,6 +15,5 @@ After=cjena-crawl.service
 Type=oneshot
 WorkingDirectory=/home/tomi/cjena-crawler
 EnvironmentFile=/etc/cjena/enrich-refresh.env
-LoadCredentialEncrypted=importer-db-password.cred:/etc/cjena/importer-db-password.cred
 ExecStart=/home/tomi/.local/bin/uv run python scripts/off_import.py --dump-date %F --csv /mnt/e/cjena/opendata/off/raw/off-products.csv.gz --dsn ${ENRICH_REFRESH_DSN}
 User=tomi
