@@ -396,11 +396,30 @@ def copy_rows(dsn: str, tuples: list[tuple]) -> None:
         raise RuntimeError("COPY FROM STDIN failed")
 
 
+def upsert_sql() -> str:
+    """The idempotent upsert statement (cr#632 Luna r2): COPY into a
+    session temp table, then INSERT ... ON CONFLICT (ean) DO UPDATE.
+    OFF wins where it supplies a value, but NULL in the OFF row never
+    erases an existing fact — COALESCE keeps the current value, so
+    other-source facts survive every rerun."""
+    cols = ", ".join(COPY_COLUMNS)
+    return (
+        f"CREATE TEMP TABLE _off_stg (LIKE product_info INCLUDING DEFAULTS) "
+        f"ON COMMIT DROP; "
+        f"COPY _off_stg ({cols}) FROM STDIN WITH (FORMAT text, NULL '\\N'); "
+        f"INSERT INTO product_info ({cols}) SELECT {cols} FROM _off_stg "
+        f"ON CONFLICT (ean) DO UPDATE SET "
+        + ", ".join(
+            f"{c} = COALESCE(EXCLUDED.{c}, product_info.{c})"
+            for c in COPY_COLUMNS
+            if c != "ean"
+        )
+        + ", updated_at = now();"
+    )
+
+
 def upsert_rows(dsn: str, tuples: list[tuple]) -> None:
-    """Idempotent batch write (cr#632): COPY into a session temp table,
-    then INSERT ... ON CONFLICT (ean) DO UPDATE. Reruns never duplicate a
-    row and never delete other-source facts (the update overwrites only the
-    OFF-written columns of the SAME ean)."""
+    """Idempotent batch write (cr#632): see :func:`upsert_sql`."""
     out = bytearray()
     for t in tuples:
         fields = []
@@ -410,16 +429,7 @@ def upsert_rows(dsn: str, tuples: list[tuple]) -> None:
             else:
                 fields.append(_sanitize_field(str(v).encode("utf-8")))
         out += b"\t".join(fields) + b"\n"
-    cols = ", ".join(COPY_COLUMNS)
-    sql = (
-        f"CREATE TEMP TABLE _off_stg (LIKE product_info INCLUDING DEFAULTS) "
-        f"ON COMMIT DROP; "
-        f"COPY _off_stg ({cols}) FROM STDIN WITH (FORMAT text, NULL '\\N'); "
-        f"INSERT INTO product_info ({cols}) SELECT {cols} FROM _off_stg "
-        f"ON CONFLICT (ean) DO UPDATE SET "
-        + ", ".join(f"{c} = EXCLUDED.{c}" for c in COPY_COLUMNS if c != "ean")
-        + ", updated_at = now();"
-    )
+    sql = upsert_sql()
     proc = subprocess.run(
         ["psql", dsn, "-v", "ON_ERROR_STOP=1", "-q", "-c", sql],
         input=bytes(out),

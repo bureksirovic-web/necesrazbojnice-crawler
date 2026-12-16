@@ -319,3 +319,14 @@ def test_photo_queue_cross_run_dedup(tmp_path):
         rc = off.main(args)
     assert rc == 0
     assert len(queue.read_text().splitlines()) == 1
+
+
+def test_upsert_coalesces_existing_facts():
+    """Luna r2: the upsert SQL keeps existing non-OFF facts where the OFF
+    row supplies NULL (COALESCE), never overwriting them."""
+    sql = off.upsert_sql()
+    assert "COALESCE(EXCLUDED.brand, product_info.brand)" in sql
+    assert "COALESCE(EXCLUDED.sources, product_info.sources)" in sql
+    assert "COALESCE(EXCLUDED.ingredients, product_info.ingredients)" in sql
+    assert "ON CONFLICT (ean) DO UPDATE" in sql
+    assert "CREATE TEMP TABLE _off_stg" in sql
