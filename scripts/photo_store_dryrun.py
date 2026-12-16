@@ -248,6 +248,9 @@ async def write_staging_rows(dsn: str, records: list) -> int:
                 rec.width,
                 rec.height,
                 rec.licence,
+                str(rec.path.relative_to(rec.path.parent.parent)),
+                str(rec.thumb_path.relative_to(rec.thumb_path.parent.parent.parent)),
+                rec.thumb_sha256 or None,
             )
     finally:
         await conn.close()
@@ -351,17 +354,27 @@ def main() -> int:
     # read-only live DB; the numerator counts DISTINCT priced EANs with a
     # photo (several sources count once per priced EAN).
     photo_eans = {rec.ean for rec in records}
-    if args.ro_dsn:
-        priced_eans, top_eans = asyncio.run(fetch_coverage_sets(args.ro_dsn))
-        overall = coverage_counts(photo_eans, priced_eans)
-        top = coverage_counts(photo_eans, top_eans)
+    # Luna FIX (PR #669): coverage is part of the run — a missing DSN or a
+    # failed coverage query is a FAILED run, not a silent pass.
+    if not args.ro_dsn:
         print(
-            "Coverage (priced EANs with a photo / priced EANs): "
-            f"overall {coverage_line(*overall)}; "
-            f"top-1000 {coverage_line(*top)}"
+            "Coverage: FAILED (no CJENA_RO_DSN/--ro-dsn; coverage is "
+            "mandatory for this run).",
+            file=sys.stderr,
         )
-    else:
-        print("Coverage: unavailable (set CJENA_RO_DSN or --ro-dsn).")
+        return 1
+    try:
+        priced_eans, top_eans = asyncio.run(fetch_coverage_sets(args.ro_dsn))
+    except Exception as exc:  # noqa: BLE001 - coverage failure fails the run
+        print(f"Coverage: FAILED ({exc})", file=sys.stderr)
+        return 1
+    overall = coverage_counts(photo_eans, priced_eans)
+    top = coverage_counts(photo_eans, top_eans)
+    print(
+        "Coverage (priced EANs with a photo / priced EANs): "
+        f"overall {coverage_line(*overall)}; "
+        f"top-1000 {coverage_line(*top)}"
+    )
 
     if args.dry_db:
         print("\n--dry-db: skipped staging DB write.")

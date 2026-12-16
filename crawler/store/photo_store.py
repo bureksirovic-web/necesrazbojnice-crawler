@@ -337,6 +337,41 @@ def find_stored_photo(root: Path, ean: str) -> Path | None:
     return candidates[0] if candidates else None
 
 
+def resolve_original(root: Path, source: str, ean: str) -> Path | None:
+    """Row-bound original for ONE (ean, source) row (cr#631).
+
+    Unlike :func:`find_stored_photo` this never crosses sources: only
+    ``<root>/<source>/<ean>.*`` of the row's own source directory is
+    considered, so an indexed OFF row can never authorise shop bytes for
+    the same EAN (and vice versa). The source is validated with the same
+    safe-segment guard before any path is built."""
+    if not is_valid_ean(ean) or not is_valid_source(source):
+        return None
+    root = Path(root)
+    d = root / source
+    if not d.is_dir():
+        return None
+    candidates = [
+        p
+        for p in d.glob(f"{ean}.*")
+        if p.is_file() and p.suffix.lower() in _VALID_EXTENSIONS
+    ]
+    return candidates[0] if candidates else None
+
+
+def resolve_thumb(root: Path, source: str, ean: str) -> Path | None:
+    """Row-bound thumbnail for ONE (ean, source) row (cr#631).
+
+    ``<root>/thumb/<source>/<ean>.webp`` — the row's own source directory
+    only; no cross-source fallback (INVENTORY §5 flat-vs-per-source
+    mismatch resolved by regenerating per-source thumbs in the staging
+    backfill)."""
+    if not is_valid_ean(ean) or not is_valid_source(source):
+        return None
+    p = Path(root) / "thumb" / source / f"{ean}.webp"
+    return p if _is_valid_image(p) else None
+
+
 # -- schema ------------------------------------------------------------------
 
 #: Canonical DDL for the ``product_photo`` table (issue #388 item 2). Kept
@@ -352,6 +387,9 @@ CREATE TABLE IF NOT EXISTS product_photo (
     width      INTEGER,
     height     INTEGER,
     licence    TEXT,
+    original_rel TEXT,
+    thumb_rel    TEXT,
+    thumb_sha256 TEXT,
     CONSTRAINT product_photo_pk PRIMARY KEY (ean, source),
     CONSTRAINT product_photo_ean_shape CHECK (ean ~ '^[0-9]{8,14}$')
 );
@@ -361,15 +399,19 @@ CREATE TABLE IF NOT EXISTS product_photo (
 #: (ean, source) refreshes the metadata; it never duplicates.
 PHOTO_UPSERT_SQL = """
 INSERT INTO product_photo
-    (ean, source, source_url, fetched_at, sha256, width, height, licence)
-VALUES ($1, $2, $3, CURRENT_TIMESTAMP, $4, $5, $6, $7)
+    (ean, source, source_url, fetched_at, sha256, width, height, licence,
+     original_rel, thumb_rel, thumb_sha256)
+VALUES ($1, $2, $3, CURRENT_TIMESTAMP, $4, $5, $6, $7, $8, $9, $10)
 ON CONFLICT (ean, source) DO UPDATE SET
     source_url = EXCLUDED.source_url,
     fetched_at = CURRENT_TIMESTAMP,
     sha256     = EXCLUDED.sha256,
     width      = EXCLUDED.width,
     height     = EXCLUDED.height,
-    licence    = EXCLUDED.licence
+    licence    = EXCLUDED.licence,
+    original_rel = EXCLUDED.original_rel,
+    thumb_rel    = EXCLUDED.thumb_rel,
+    thumb_sha256 = EXCLUDED.thumb_sha256
 """
 
 
@@ -393,6 +435,7 @@ class PhotoRecord:
     width: int
     height: int
     licence: str
+    thumb_sha256: str
     path: Path
     thumb_path: Path
     fetched_at: datetime
@@ -560,6 +603,7 @@ class PhotoStore:
             width=width,
             height=height,
             licence=resolved_licence,
+            thumb_sha256=_file_sha256(thumb) or "",
             path=path,
             thumb_path=thumb,
             fetched_at=datetime.now().astimezone(),
@@ -673,7 +717,11 @@ class PhotoStore:
             img = img.convert("RGB")
         img.thumbnail((THUMB_MAX_PX, THUMB_MAX_PX))
         thumb.parent.mkdir(parents=True, exist_ok=True)
-        img.save(thumb, format=THUMB_FORMAT, quality=THUMB_QUALITY)
+        # cr#631: atomic thumbnail write — a reader never sees a half-written
+        # thumb (temp file + os.replace on the same directory).
+        tmp = thumb.with_name(thumb.name + ".tmp")
+        img.save(tmp, format=THUMB_FORMAT, quality=THUMB_QUALITY)
+        tmp.replace(thumb)
         return width, height
 
     def _write_thumb_from_file(self, path: Path, thumb: Path) -> None:
@@ -745,6 +793,7 @@ class PhotoStore:
             width=width,
             height=height,
             licence=licence if licence else license_for(source),
+            thumb_sha256=_file_sha256(thumb) or "",
             path=path,
             thumb_path=thumb,
             fetched_at=datetime.now().astimezone(),

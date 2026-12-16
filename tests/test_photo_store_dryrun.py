@@ -245,3 +245,54 @@ def test_dryrun_incomplete_run_returns_nonzero(monkeypatch, tmp_path):
     photos (default 50) are stored. An empty CSV stores 0 — exit 1, not 0."""
     rc = _main_rc(monkeypatch, tmp_path, "/mnt/e/cjena/photos-lane306-test")
     assert rc == 1
+
+
+def _main_rc_with_dsn(monkeypatch, tmp_path: Path, root: str, dsn: str) -> int:
+    """Run the dry-run CLI with --dry-db AND a coverage DSN; return exit code."""
+    from scripts import photo_store_dryrun as dryrun
+
+    empty_csv = tmp_path / "empty.csv"
+    empty_csv.write_text("barcode\n")
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        [
+            "photo_store_dryrun.py",
+            "--root",
+            root,
+            "--csv",
+            str(empty_csv),
+            "--dry-db",
+            "--ro-dsn",
+            dsn,
+        ],
+    )
+    return dryrun.main()
+
+
+def test_dryrun_no_dsn_coverage_mandatory_fails(monkeypatch, tmp_path):
+    """Luna FIX (PR #669): coverage is part of the run. A dry run with NO
+    coverage DSN must exit NONZERO, not report 'unavailable' and pass."""
+    rc = _main_rc(monkeypatch, tmp_path, "/mnt/e/cjena/photos-lane306-cov-nodsn")
+    assert rc == 1
+
+
+def test_dryrun_coverage_query_failure_fails(monkeypatch, tmp_path):
+    """Luna FIX (PR #669): a coverage query that cannot connect (bad DSN)
+    fails the run — exit NONZERO, never a silent pass."""
+    from scripts import photo_store_dryrun as dryrun
+
+    monkeypatch.setattr(
+        dryrun,
+        "fetch_coverage_sets",
+        lambda dsn: _boom(),
+    )
+    rc = _main_rc_with_dsn(
+        monkeypatch, tmp_path, "/mnt/e/cjena/photos-lane306-cov-bad",
+        "postgresql://nobody@127.0.0.1:1/nope",
+    )
+    assert rc == 1
+
+
+async def _boom():
+    raise ConnectionError("coverage DB unreachable")
