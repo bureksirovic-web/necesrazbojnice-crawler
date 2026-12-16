@@ -26,15 +26,58 @@ def _stub_upsert_rows(dsn: str, tuples: list[tuple]) -> None:
     """Test stub: no DB in offline tests."""
 
 
+_ADMIN_DSN_CACHE: str | None = None
+
+
+def _admin_dsn() -> str:
+    """First reachable postgres maintenance DSN (Luna r13 / CI): the CI
+    service container over TCP (CJENA_CI_DSN or the pinned localhost DSN),
+    falling back to local peer auth. Cached after first success."""
+    global _ADMIN_DSN_CACHE
+    import os
+    import subprocess
+
+    if _ADMIN_DSN_CACHE is not None:
+        return _ADMIN_DSN_CACHE
+    for dsn in (
+        os.environ.get("CJENA_CI_DSN"),
+        "postgresql://postgres:postgres@localhost:5432/postgres",
+        "postgresql:///postgres",
+    ):
+        if not dsn:
+            continue
+        try:
+            r = subprocess.run(
+                ["psql", dsn, "-tAc", "SELECT 1"],
+                capture_output=True,
+                text=True,
+                timeout=15,
+            )
+        except (OSError, subprocess.TimeoutExpired):
+            continue
+        if r.returncode == 0 and r.stdout.strip() == "1":
+            _ADMIN_DSN_CACHE = dsn
+            return dsn
+    raise RuntimeError("no postgres reachable for live-DB tests")
+
+
+def _db_dsn(admin: str, database: str) -> str:
+    """The admin DSN with its database component replaced (suffix swap, so
+    the postgresql:///peer-auth form keeps its triple slash)."""
+    prefix, _, _ = admin.rpartition("/")
+    return f"{prefix}/{database}"
+
+
 def _fresh_db(name: str) -> str:
     """A disposable Postgres database for the live-DB tests (Luna r8 S1):
     created on demand, dropped on teardown — never touches a shared DB."""
     import subprocess
 
+    admin = _admin_dsn()
     r = subprocess.run(
         [
             "psql",
-            "postgresql:///postgres",
+            admin,
             "-v",
             "ON_ERROR_STOP=1",
             "-q",
@@ -45,7 +88,7 @@ def _fresh_db(name: str) -> str:
         text=True,
     )
     assert r.returncode == 0, r.stderr
-    return f"postgresql:///{name}"
+    return _db_dsn(admin, name)
 
 
 def _summary(out: str) -> dict:
@@ -514,7 +557,7 @@ def test_upsert_merges_nutrition_per_nutrient():
         subprocess.run(
             [
                 "psql",
-                "postgresql:///postgres",
+                _admin_dsn(),
                 "-q",
                 "-c",
                 f"DROP DATABASE IF EXISTS {db};",
@@ -573,7 +616,7 @@ def test_staging_table_dropped_after_upsert():
         subprocess.run(
             [
                 "psql",
-                "postgresql:///postgres",
+                _admin_dsn(),
                 "-q",
                 "-c",
                 f"DROP DATABASE IF EXISTS {db};",
@@ -666,7 +709,7 @@ def test_stale_reimport_clears_prior_off_allergens():
         subprocess.run(
             [
                 "psql",
-                "postgresql:///postgres",
+                _admin_dsn(),
                 "-q",
                 "-c",
                 f"DROP DATABASE IF EXISTS {db};",
@@ -779,7 +822,7 @@ def test_stale_reimport_clears_legacy_shape_and_empty_allergens():
         subprocess.run(
             [
                 "psql",
-                "postgresql:///postgres",
+                _admin_dsn(),
                 "-q",
                 "-c",
                 f"DROP DATABASE IF EXISTS {db};",
