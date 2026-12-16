@@ -320,3 +320,22 @@ def test_iter_stores_provenance_uses_file_date_not_requested(monkeypatch):
     item = stores[0].items[0]
     assert item.published_date == _dt.date(2026, 12, 15)
     assert item.source_file == "Gruda_15122026014027.csv"
+
+
+def test_find_store_csv_drift_fallback_finds_non_fixed_time(monkeypatch):
+    # Luna FIX round 1 (PR #664): the fixed-time backscan misses stores that
+    # publish at a drifting time (verified 2026-12-16: Novi Varoš 01:42:35,
+    # Vinjani Donji 01:44:01, Županja 01:44:28). The minute-granular fallback
+    # must find them.
+    crawler = TravelfreeCrawler()
+    hit = "Novi%20Varo%C5%A1_16122026014235.csv"
+
+    def fake_probe(url: str) -> int:
+        return 200 if hit in url else 404
+
+    monkeypatch.setattr(crawler, "_probe", fake_probe)
+    found = crawler.find_store_csv("Novi Varoš", datetime.date(2026, 12, 16))
+    assert found is not None
+    url, file_name = found
+    assert file_name == hit
+    assert url.endswith("/" + hit)

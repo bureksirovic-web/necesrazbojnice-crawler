@@ -335,17 +335,17 @@ class TravelfreeCrawler(BaseCrawler):
             if status == 200:
                 return url, url.rsplit("/", 1)[-1]
         # Drift fallback: one paced pass over the wanted date's 01:00-02:00
-        # at minute resolution (the publication time has been stable around
-        # 01:40-01:45; a minute-granular sweep bounds the fallback to 60
-        # paced HEADs, not 3600). Seconds are probed at :00 and :27 to cover
-        # the observed second values.
+        # at SECOND resolution (verified 2026-12-16: the four stores publish
+        # at 01:40:27, 01:42:35, 01:44:01, 01:44:28 — the seconds differ per
+        # store, so a minute-granular sweep would miss them). 3600 paced HEADs
+        # at REQUEST_DELAY, only on a fixed-time miss; the newest hit wins.
         best: tuple[datetime.datetime, str] | None = None
         day0 = date.strftime("%d%m%Y")
         stamps = [
             f"{day0}{h:02d}{m:02d}{s:02d}"
             for h in FALLBACK_HOURS
             for m in range(60)
-            for s in (0, 27)
+            for s in range(60)
         ]
         for stamp in stamps:
             url = self._store_csv_url(store_name, stamp)
@@ -437,7 +437,8 @@ class TravelfreeCrawler(BaseCrawler):
             found = self.find_store_csv(store_name, date)
             if found is None:
                 # Stores without a published price list are skipped, not an
-                # error (verified 2026-12-16: only Gruda publishes).
+                # error (a store simply has no published list on/before
+                # the wanted date; verified 2026-12-16 all four resolve).
                 logger.info(
                     f"{self.CHAIN}: {store_name} has no price-list file on or "
                     f"before {date}; skipping"
