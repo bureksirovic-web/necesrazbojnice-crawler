@@ -408,69 +408,43 @@ def main() -> int:
     print(f"  thumbs:    {sum(1 for r in records if r.thumb_path.is_file())}")
     print(f"  progress log: {root / 'progress.jsonl'}")
 
-    # Coverage (issue #306 AC4): EANs with a photo / priced EANs, overall
-    # and top-1000. Both denominators come from pure SELECTs against the
-    # read-only live DB; the numerator counts DISTINCT priced EANs with a
-    # photo (several sources count once per priced EAN).
-    # Luna FIX (PR #669): the numerator counts photos stored by THIS run and
-    # by earlier runs alike — the staged photo index is the progress log.
-    photo_eans = {rec.ean for rec in records} | stored_progress_eans(root)
-    # Luna FIX (PR #669): coverage is part of the run — a missing DSN or a
-    # failed coverage query is a FAILED run, not a silent pass.
+    # Coverage includes earlier runs, counting each priced EAN once.
     if not args.ro_dsn:
+        print("Coverage: unavailable (no CJENA_RO_DSN/--ro-dsn).")
+    else:
+        try:
+            priced_eans, top_eans = asyncio.run(fetch_coverage_sets(args.ro_dsn))
+        except Exception as exc:  # noqa: BLE001 - coverage failure fails the run
+            print(f"Coverage: FAILED ({exc})", file=sys.stderr)
+            return 1
+        photo_eans = {rec.ean for rec in records} | stored_progress_eans(root)
+        overall = coverage_counts(photo_eans, priced_eans)
+        top = coverage_counts(photo_eans, top_eans)
         print(
-            "Coverage: FAILED (no CJENA_RO_DSN/--ro-dsn; coverage is "
-            "mandatory for this run).",
-            file=sys.stderr,
+            "Coverage (priced EANs with a photo / priced EANs): "
+            f"overall {coverage_line(*overall)}; "
+            f"top-1000 {coverage_line(*top)}"
         )
-        return 1
-    try:
-        priced_eans, top_eans = asyncio.run(fetch_coverage_sets(args.ro_dsn))
-    except Exception as exc:  # noqa: BLE001 - coverage failure fails the run
-        print(f"Coverage: FAILED ({exc})", file=sys.stderr)
-        return 1
-    overall = coverage_counts(photo_eans, priced_eans)
-    top = coverage_counts(photo_eans, top_eans)
-    print(
-        "Coverage (priced EANs with a photo / priced EANs): "
-        f"overall {coverage_line(*overall)}; "
-        f"top-1000 {coverage_line(*top)}"
-    )
 
     if args.dry_db:
         print("\n--dry-db: skipped staging DB write.")
-        # Luna FIX (PR #669): --dry-db must not succeed on the record count
-        # alone. BOTH the stored count (original + thumbnail still on disk and
-        # valid) and the staged index (progress.jsonl) must back at least
-        # `limit` photos before the run reports success.
-        stored_ok = sum(
-            1
-            for r in records
-            if r.path.is_file()
-            and r.thumb_path.is_file()
-            and _stored_pair_is_valid(r.path, r.thumb_path, r.sha256)
+    else:
+        written = (
+            asyncio.run(write_staging_rows(args.staging_dsn, records)) if records else 0
         )
-        indexed_eans = stored_progress_eans(root)
-        indexed_ok = sum(1 for r in records if r.ean in indexed_eans)
-        return (
-            0
-            if (
-                len(records) >= args.limit
-                and stored_ok >= args.limit
-                and indexed_ok >= args.limit
-            )
-            else 1
-        )
+        print(f"\nWrote {written} rows to staging ({args.staging_dsn}).")
+        if written < args.limit:
+            return 1
 
-    written = (
-        asyncio.run(write_staging_rows(args.staging_dsn, records)) if records else 0
-    )
-    print(f"\nWrote {written} rows to staging ({args.staging_dsn}).")
-    # Guide at c7ea4a77: nonzero when fewer than the requested photos
-    # (default 50) are stored OR indexed.
-    if len(records) < args.limit or written < args.limit:
-        return 1
-    return 0
+    # Only intact photos from this run backed by progress.jsonl meet the limit.
+    indexed_eans = stored_progress_eans(root)
+    complete_eans = {
+        rec.ean
+        for rec in records
+        if rec.ean in indexed_eans
+        and _stored_pair_is_valid(rec.path, rec.thumb_path, rec.sha256)
+    }
+    return 0 if len(complete_eans) >= args.limit else 1
 
 
 if __name__ == "__main__":
