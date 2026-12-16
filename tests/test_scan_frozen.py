@@ -151,9 +151,7 @@ def test_resolver_ci():
     # Luna #652 r7: the job is self-contained — no private-repo checkout, no
     # CJENA_WEB_READ_TOKEN; the resolver runs against the committed snapshot.
     checkouts = [
-        step
-        for step in steps
-        if step.get("uses", "").startswith("actions/checkout@")
+        step for step in steps if step.get("uses", "").startswith("actions/checkout@")
     ]
     assert all("repository" not in step.get("with", {}) for step in checkouts)
     assert not any(
@@ -163,7 +161,10 @@ def test_resolver_ci():
     (pnpm_setup,) = [
         step for step in steps if step.get("uses", "").startswith("pnpm/action-setup@")
     ]
-    assert pnpm_setup["with"]["package_json_file"] == "tests/fixtures/scan_frozen/package.json"
+    assert (
+        pnpm_setup["with"]["package_json_file"]
+        == "tests/fixtures/scan_frozen/package.json"
+    )
     (replay,) = [step for step in steps if step.get("id") == "replay"]
     assert replay["working-directory"] == "tests/fixtures/scan_frozen"
     assert replay["run"].strip() == (
