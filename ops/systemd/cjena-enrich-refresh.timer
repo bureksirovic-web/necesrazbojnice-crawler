@@ -1,0 +1,9 @@
+[Unit]
+Description=Cjena enrichment refresh timer (weekly Monday 02:30 Zagreb)
+
+[Timer]
+OnCalendar=Mon *-*-* 02:30:00
+Persistent=true
+
+[Install]
+WantedBy=timers.target
