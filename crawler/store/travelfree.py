@@ -22,8 +22,10 @@ resolvable file on or before the wanted date is skipped, not an error.
 
 Selection per store: probe ``<Store>_<date>014027.csv`` for the wanted
 date and go back day by day up to 30 days (the module's stated retention),
-newest-on-or-before wins; if the fixed time misses on the wanted date, a
-second-level scan of 01:00:00-02:00:00 on the wanted date catches drift.
+  newest-on-or-before wins; if the fixed time misses on the wanted date, a
+  bounded fallback catches drift: a second-granular sweep of the observed
+  01:38:00-01:48:59 publication band, then a minute-granular sweep of the
+  full 01:00:00-02:00:00 hour (Luna #664 r1 finding 1).
 
 File schema (measured byte-for-byte on the Gruda 2026-12-16 capture,
 tests/fixtures/travelfree/sample.csv): UTF-8 WITH BOM, quoted, ","
@@ -317,11 +319,13 @@ class TravelfreeCrawler(BaseCrawler):
     ) -> tuple[str, str] | None:
         """Locate the store's newest CSV on or before the wanted date.
 
-        Probe the fixed publication time (01:40:27, verified) going back
-        day by day up to the retention window; if the fixed time misses on
-        the wanted date, a second-level scan of 01:00:00-02:00:00 on the
-        wanted date catches drift. Returns (url, file_name) or None when no
-        file resolves (stores without a published price list are skipped).
+          Probe the fixed publication time (01:40:27, verified) going back
+          day by day up to the retention window; if the fixed time misses on
+          the wanted date, a bounded fallback catches drift: a second-granular
+          sweep of the observed 01:38:00-01:48:59 band (660 HEADs) then a
+          minute-granular sweep of the full hour (60 HEADs). Returns
+          (url, file_name) or None when no file resolves (stores without a
+          published price list are skipped).
         """
         # Fixed-time backscan: newest-on-or-before.
         for back in range(RETENTION_DAYS):
@@ -334,20 +338,25 @@ class TravelfreeCrawler(BaseCrawler):
                 continue
             if status == 200:
                 return url, url.rsplit("/", 1)[-1]
-        # Drift fallback: one paced pass over the wanted date's 01:00-02:00
-        # at SECOND resolution (verified 2026-12-16: the four stores publish
-        # at 01:40:27, 01:42:35, 01:44:01, 01:44:28 — the seconds differ per
-        # store, so a minute-granular sweep would miss them). 3600 paced HEADs
-        # at REQUEST_DELAY, only on a fixed-time miss; the newest hit wins.
+        # Drift fallback (Luna #664 r1 finding 1): a BOUNDED second-granular
+        # sweep around the observed publication band first — verified
+        # 2026-12-16 the four stores publish at 01:40:27, 01:42:35, 01:44:01,
+        # 01:44:28, so the band 01:38:00-01:48:59 covers every observed second
+        # at second resolution. If the band misses, a minute-granular sweep of
+        # the full 01:00-02:00 hour catches drift outside the band. Bounded:
+        # 660 + 60 paced HEADs (~24 min worst case per store), not 3600 (~2 h).
         best: tuple[datetime.datetime, str] | None = None
         day0 = date.strftime("%d%m%Y")
-        stamps = [
+        band_stamps = [
             f"{day0}{h:02d}{m:02d}{s:02d}"
             for h in FALLBACK_HOURS
-            for m in range(60)
+            for m in range(38, 49)
             for s in range(60)
         ]
-        for stamp in stamps:
+        hour_stamps = [
+            f"{day0}{h:02d}{m:02d}00" for h in FALLBACK_HOURS for m in range(60)
+        ]
+        for stamp in band_stamps + hour_stamps:
             url = self._store_csv_url(store_name, stamp)
             try:
                 if self._probe(url) == 200:
