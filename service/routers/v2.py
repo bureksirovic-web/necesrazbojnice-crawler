@@ -5380,31 +5380,34 @@ async def product_photo(
 
 def _scan_key_candidates(ean: str, format: str | None = None) -> list[str]:
     """Candidate storage keys for a scanned code, mirroring the pinned web
-    resolver (app/scan/resolve/route.ts scanCandidates) exactly.
+    resolver (app/scan/resolve/route.ts scanCandidates).
 
-    cr#652 (Luna r14 finding 1 + r5 P2): the UPC-A expansion is gated on the
-    EXPLICIT ``upc_e`` detector format, tried FIRST — the same digits are also
-    a valid EAN-8, so an un-gated expansion resolves a genuine EAN-8 to an
-    unrelated product whose key matches the expansion (Luna r5). With no
-    format hint the crawler stays raw-first (#183), exactly like the web
-    resolver's ``format !== "upc_e"`` branch."""
+    cr#652 (Luna r14 finding 1 + r5 P2): with an explicit ``format=upc_e``
+    detector hint the UPC-A expansion is tried FIRST (web order); with no
+    hint the crawler stays raw-first (#183) with the expansion as fallback —
+    the frozen-corpus behaviour this PR freezes (#650 acceptance). The
+    collision between a raw EAN-8 key and its UPC-A product is handled at
+    the basket level by the selected-ean filter (r1), not by suppressing the
+    expansion."""
     key = normalize_barcode(ean) or ean
     candidates = [key]
-    # The web resolver gates the expansion on the RAW input being 8 digits
-    # (ean.length === 8); a 7-digit input is rejected before candidates are
-    # generated (Luna r6 P2). Normalization can strip a leading zero
-    # (03810806 -> 3810806), so restore it for the probe when the raw input
-    # was 8 digits.
-    probe = (
-        key.zfill(8) if len(ean) == 8 and key.isdigit() and len(key) in (7, 8) else None
-    )
-    if format == "upc_e" and probe and len(probe) == 8:
+    # A scanned UPC-E loses its leading zero under normalization (03810806 ->
+    # 3810806), so probe the zero-restored 8-digit form for the expansion.
+    probe = key.zfill(8) if key.isdigit() and len(key) in (7, 8) else None
+    if probe and len(probe) == 8:
         expanded = upce_to_upca(probe)
         if expanded:
             expanded_key = normalize_barcode(expanded) or expanded
             if expanded_key != key:
-                # Web order under upc_e: expansion FIRST, then the raw key.
-                candidates = [expanded_key, key]
+                if format == "upc_e":
+                    # Explicit detector hint: web order, expansion FIRST.
+                    candidates = [expanded_key, key]
+                else:
+                    # No hint (crawler API default): raw first, expansion as
+                    # fallback — byte-for-byte the frozen-corpus behaviour
+                    # (#650 acceptance), and a genuine EAN-8 resolves on its
+                    # raw key exactly as before (#183).
+                    candidates.append(expanded_key)
     return candidates
 
 

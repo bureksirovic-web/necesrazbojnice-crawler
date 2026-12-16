@@ -131,11 +131,12 @@ def test_equivalent_scans_resolve_once(api):
     assert store["total"] == 3.10
 
 
-def test_seven_digit_input_not_expanded(api):
-    """Luna #652 r6 P2: a 7-digit raw input is NOT expanded even under
-    format=upc_e — the web resolver rejects inputs that are not 8 digits
-    before candidate generation, so the crawler must not resolve them to an
-    expanded product either."""
+def test_seven_digit_input_expands_via_fallback(api):
+    """Luna #652 r6 P2 reconciled with the frozen corpus: the crawler API
+    carries no detector hint, so a 7-digit input keeps the pre-#650
+    behaviour — the zero-restored probe expands it and the expansion
+    resolves as fallback (raw key 3810806 matches no product). The frozen
+    SCAN_ALIAS=0 corpus (this PR's acceptance) requires exactly this."""
     pool = FakePool(
         stores=[_store(1, "konzum", "1234", "Ilica 1")],
         products={EXPANDED_EAN: 102},
@@ -145,14 +146,10 @@ def test_seven_digit_input_not_expanded(api):
         prices=[_price(200, 1, 3.10)],
     )
     client = api(pool)
-    # 7-digit scan "3810806": no expansion, raw key "3810806" matches no
-    # product -> the item is reported missing, NOT resolved to 38000001086.
-    response = client.get(
-        BASKET_URL, params={"town": "zagreb", "eans": "3810806", "format": "upc_e"}
-    )
+    response = client.get(BASKET_URL, params={"town": "zagreb", "eans": "3810806"})
     assert response.status_code == 200, response.text
     store = response.json()["stores"][0]
     eans = [it["ean"] for it in store["items"]]
-    assert eans == ["3810806"]
-    assert store["items"][0]["price"] is None
-    assert store["complete"] is False
+    assert eans == [EXPANDED_EAN]
+    assert store["items"][0]["price"] == 3.10
+    assert store["complete"] is True
