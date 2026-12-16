@@ -32,6 +32,7 @@ Usage:
       --zip /mnt/e/cjena/archive/2026-12-11.zip \
       --out stage2-oracle.json
 """
+
 from __future__ import annotations
 
 import argparse
@@ -48,7 +49,14 @@ DATA_DATE = dt.date(2026, 12, 11)
 
 # Loyalty/conditional tokens (service/basket_lines.py _LOYALTY_CONDITIONAL_TOKENS).
 LOYALTY_TOKENS = (
-    "kartica", "card", "vjeran", "loyalty", "club", "coupon", "voucher", "bonus",
+    "kartica",
+    "card",
+    "vjeran",
+    "loyalty",
+    "club",
+    "coupon",
+    "voucher",
+    "bonus",
 )
 
 DEFAULT_DSN = os.environ.get(
@@ -82,7 +90,11 @@ def read_archive(zip_path: str) -> dict[str, dict]:
     with zipfile.ZipFile(zip_path) as zf:
         names = zf.namelist()
         chain_dirs = sorted(
-            {n.split("/")[0] for n in names if n.count("/") >= 1 and not n.endswith("/")}
+            {
+                n.split("/")[0]
+                for n in names
+                if n.count("/") >= 1 and not n.endswith("/")
+            }
         )
         for chain in chain_dirs:
             members = {
@@ -178,8 +190,13 @@ def _norm_store(code: str) -> str:
     return str(code or "").strip().upper()
 
 
-def _db_fill_missing(dsn: str, chains: dict[str, dict], town_stores: dict, carts: list[dict],
-                     data_date: dt.date = DATA_DATE) -> None:
+def _db_fill_missing(
+    dsn: str,
+    chains: dict[str, dict],
+    town_stores: dict,
+    carts: list[dict],
+    data_date: dt.date = DATA_DATE,
+) -> None:
     """Add DB-sourced rows for (chain, store) pairs / EANs the ZIP does not
     carry, shaped exactly like read_archive output so build_latest_index and
     compute_totals consume them unchanged. The live basket prices every
@@ -358,7 +375,9 @@ def compute_totals(
                 line_eff.append(best_eff * Decimal(qty))
             if not complete:
                 continue
-            total = sum(line_eff, Decimal("0")).quantize(PRICE_QUANT, rounding=ROUND_HALF_UP)
+            total = sum(line_eff, Decimal("0")).quantize(
+                PRICE_QUANT, rounding=ROUND_HALF_UP
+            )
             store_totals[store_code] = float(total)
         best_store = None
         best_total = None
@@ -399,7 +418,9 @@ def build_artifact(
     for cart in carts:
         per_town = {}
         for town in towns:
-            totals = compute_totals(cart["lines"], chains, {town: town_stores[town]}, data_date)
+            totals = compute_totals(
+                cart["lines"], chains, {town: town_stores[town]}, data_date
+            )
             t = totals[town]
             per_town[town] = {
                 "stores": t["stores"],
@@ -411,7 +432,9 @@ def build_artifact(
     return artifact
 
 
-def _town_stores_from_db(dsn: str, towns: list[str]) -> dict[str, list[tuple[str, str]]]:
+def _town_stores_from_db(
+    dsn: str, towns: list[str]
+) -> dict[str, list[tuple[str, str]]]:
     """store_town membership widened by the live town scope: Grad Zagreb's
     settlements (Sesvete, Lučko, Sesvetski Kraljevec, ...) share the seat's
     municipality, exactly like v2._TOWN_SETTLEMENTS_BY_SLUG."""
@@ -451,7 +474,10 @@ def _town_stores_from_db(dsn: str, towns: list[str]) -> dict[str, list[tuple[str
                 # requested town it was derived from (the first whose scope
                 # contains it — with Grad Zagreb there is exactly one).
                 for t in towns_list:
-                    if member_slug in conn_scope_map and conn_scope_map[member_slug] == t:
+                    if (
+                        member_slug in conn_scope_map
+                        and conn_scope_map[member_slug] == t
+                    ):
                         return t
                 return None
 

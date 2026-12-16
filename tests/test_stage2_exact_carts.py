@@ -23,6 +23,7 @@ Proving command (frozen pilot DB, pub date 2026-12-11):
       .venv/bin/python -B -m pytest -s -p no:cacheprovider \
       tests/test_stage2_exact_carts.py
 """
+
 from __future__ import annotations
 
 import datetime as dt
@@ -98,7 +99,8 @@ def test_stage2_exact_carts(client, dbq, monkeypatch, tmp_path):
 
     # --- synthetic ZIP control: pins the pricing rule end to end ----------
     spec = importlib.util.spec_from_file_location(
-        "stage2_cart_oracle", Path(__file__).parents[1] / "scripts" / "stage2_cart_oracle.py"
+        "stage2_cart_oracle",
+        Path(__file__).parents[1] / "scripts" / "stage2_cart_oracle.py",
     )
     oracle = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(oracle)
@@ -127,7 +129,9 @@ def test_stage2_exact_carts(client, dbq, monkeypatch, tmp_path):
         for town in TOWNS:
             expected = artifact["carts"][cart["id"]][town]
             r = client.post(URL, json={"town": town, "lines": cart["lines"]})
-            assert r.status_code == 200, f"{cart['id']} {town}: {r.status_code} {r.text[:200]}"
+            assert r.status_code == 200, (
+                f"{cart['id']} {town}: {r.status_code} {r.text[:200]}"
+            )
             body = r.json()
 
             # Complete-store identity→total map (store_code → total string).
@@ -152,7 +156,9 @@ def test_stage2_exact_carts(client, dbq, monkeypatch, tmp_path):
                 assert not ranking
                 assert body.get("best_store") is None or not ranking
             else:
-                assert ranking, f"{cart['id']} {town}: empty ranking with complete stores"
+                assert ranking, (
+                    f"{cart['id']} {town}: empty ranking with complete stores"
+                )
                 assert ranking[0]["store_id"] in {
                     s["store_id"] for s in body["stores"] if s["complete"]
                 }
