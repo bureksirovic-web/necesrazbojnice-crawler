@@ -386,10 +386,23 @@ class TravelfreeCrawler(BaseCrawler):
         # yet (Luna #664 r5): today's file — even one published outside the
         # observed band — is newer than any prior day, so the hour sweep below
         # must run before we fall back to a prior-day file.
+        # Luna #664 r7: each backscan date is ALSO swept over the observed
+        # band, so a prior-day file published at a drifted time is not
+        # missed; scanning newest-first and stopping at the first date with
+        # a hit keeps the result the newest prior publication.
         prior: tuple[str, str] | None = None
         for back in range(1, RETENTION_DAYS):
             day = date - datetime.timedelta(days=back)
-            res = _hit(day.strftime("%d%m%Y") + FIXED_TIME)
+            day_stamp = day.strftime("%d%m%Y")
+            res = _hit(day_stamp + FIXED_TIME)
+            if res is None:
+                day_band = [
+                    f"{day_stamp}{h:02d}{m:02d}{s:02d}"
+                    for h in FALLBACK_HOURS
+                    for m in range(40, 45)
+                    for s in range(60)
+                ]
+                res = _best(day_band)
             if res is not None:
                 url = res[1]
                 prior = (url, url.rsplit("/", 1)[-1])

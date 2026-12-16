@@ -377,6 +377,24 @@ def test_find_store_csv_falls_back_to_yesterday_when_today_absent(monkeypatch):
     assert found[1] == yesterday
 
 
+def test_find_store_csv_backscan_finds_drifted_prior_day(monkeypatch):
+    # Luna #664 r7: a prior-day file published at a DRIFTED second (outside
+    # the fixed time) must still be found — the backscan sweeps each prior
+    # date over the observed band, newest-first.
+    import datetime as _dt
+
+    crawler = TravelfreeCrawler()
+    drifted = "Gruda_15122026014235.csv"
+
+    def fake_probe(url: str) -> int:
+        return 200 if drifted in url else 404
+
+    monkeypatch.setattr(crawler, "_probe", fake_probe)
+    found = crawler.find_store_csv("Gruda", _dt.date(2026, 12, 16))
+    assert found is not None
+    assert found[1] == drifted
+
+
 def test_find_store_csv_hour_sweep_catches_out_of_band_second(monkeypatch):
     # Luna #664 r3: with no band hit and no prior-day file, the full-hour
     # second sweep catches drift outside the observed band (e.g. 01:20:35).
