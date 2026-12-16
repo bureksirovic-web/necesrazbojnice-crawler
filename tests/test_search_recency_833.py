@@ -237,12 +237,10 @@ ITEMS = [
     ("0000000008335", "lidl", "s833-lidl", "MLIJEKO E", None, None),
 ]
 
-# #679: fresh offers by price, then stale-only products without a quote.
+# #679: the seven-day SQL cutoff excludes both expired offers before ranking.
 EXPECTED_TOWN_ORDER = [
     "MLIJEKO C 1L",
     "MLIJEKO 0,2 ZB",
-    "SNIŽENO MLIJEKO",
-    "MLIJEKO D 2L",
 ]
 
 
@@ -396,27 +394,23 @@ def _search(client: TestClient, **params) -> dict:
     return r.json()
 
 
-def test_fresh_outranks_stale_in_town_search(seeded_client):
-    """Keep the stale products in search without quoting their expired prices."""
+def test_town_search_only_ranks_fresh_offers(seeded_client):
     body = _search(seeded_client, town=TOWN_SLUG)
     products = body["products"]
     names = [p["name"] for p in products]
     assert names == EXPECTED_TOWN_ORDER, names
 
-    by_name = {p["name"]: p for p in products}
-    fresh = by_name["MLIJEKO 0,2 ZB"]
-    assert fresh["chains"][0]["min_price"] == 0.71
-    assert fresh["chains"][0]["price_date"] == "2026-12-06"
-    for name in ("SNIŽENO MLIJEKO", "MLIJEKO D 2L"):
-        assert by_name[name]["chains"] == []
-        assert by_name[name]["has_town_offer"] is False
+    assert [
+        (p["chains"][0]["min_price"], p["chains"][0]["price_date"]) for p in products
+    ] == [(0.50, "2026-12-05"), (0.71, "2026-12-06")]
 
 
-def test_town_membership_excludes_the_unpriced_listing(seeded_client):
+def test_town_membership_excludes_expired_and_unpriced_listings(seeded_client):
     town_eans = {p["ean"] for p in _search(seeded_client, town=TOWN_SLUG)["products"]}
     national_eans = {p["ean"] for p in _search(seeded_client)["products"]}
     assert national_eans == {item[0] for item in ITEMS}
-    assert town_eans == {item[0] for item in ITEMS if item[4] is not None}
+    assert town_eans == {ITEMS[1][0], ITEMS[2][0]}
+    assert town_eans.isdisjoint({ITEMS[0][0], ITEMS[3][0], ITEMS[4][0]})
 
 
 def test_national_search_not_recency_tiered(seeded_client, seeded_pg):

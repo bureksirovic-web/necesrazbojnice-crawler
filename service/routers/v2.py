@@ -1686,7 +1686,12 @@ def _aggregate_chains(
                 else parse_base_unit(head["unit"])[0] or head["unit"]
             )
         unit_price_value = None
-        if base_quantity is not None and min_price is not None:
+        if (
+            base_quantity is not None
+            and min_price is not None
+            and cheapest is not None
+            and not cheapest.get("_unit_price_unproven")
+        ):
             # cjena-hr #801: the division asserts the headline price is the
             # WHOLE pack's price. When the row's own data does not prove that
             # scale (no independent unit price AND a contradicted
@@ -2148,7 +2153,11 @@ def _pack_parity_fields(
     # multi-store end-to-end case Luna FIX asked for).
     eff = price_row["eff_price"]
     unit_price_min = (
-        eff / base_quantity if base_quantity is not None and eff is not None else None
+        eff / base_quantity
+        if base_quantity is not None
+        and eff is not None
+        and not price_row.get("_unit_price_unproven")
+        else None
     )
     return {
         "unit_price_min": _f(unit_price_min),
@@ -3976,6 +3985,8 @@ _MIN_SEARCH_CHARS = 3
 # Compare canonical prices before applying the caller's limit. The wide
 # candidate window keeps price assembly bounded by the largest search page.
 _CATEGORY_CANDIDATE_LIMIT = 100
+# Share two full pages across match modes, scopes and eligibility refills.
+_SEARCH_CANDIDATE_LIMIT = 2 * _CATEGORY_CANDIDATE_LIMIT
 
 
 # --------------------------------------------------------------------------
@@ -4559,7 +4570,6 @@ async def search_products(
         chain_codes = [selected_store["chain_code"]]
         chain_ids = [selected_store["chain_id"]]
     fuzzy_match = False
-    matched: list[tuple[int, float]] = []
     # Anchored intents require a lexical match.
     relevance: dict[int, int] = {}
     match_modes = (False,)
@@ -4572,12 +4582,18 @@ async def search_products(
     # small staple searches room to compare several equally relevant offers.
     ranked_staple = town is not None and staple_name_patterns(query) is not None
 
+    remaining = _SEARCH_CANDIDATE_LIMIT
+
     async def match_page(
         stores: list[int] | None, size: int, exclude: set[int] | None = None
     ) -> list[tuple[int, float]]:
-        return await _search_matched_product_ids(
+        nonlocal remaining, degraded
+        if remaining == 0:
+            degraded = True
+            return []
+        page = await _search_matched_product_ids(
             query,
-            size,
+            min(size, remaining),
             chain_ids,
             use_fuzzy,
             store_ids=stores,
@@ -4589,19 +4605,23 @@ async def search_products(
             listing_lemmas=listing_lemmas,
             **intent_options,
         )
+        remaining -= len(page)
+        if remaining == 0 and len(page) < size:
+            degraded = True
+        return page
 
-    local_ids: set[int] = set()
+    products: list[dict[str, Any]] = []
     for use_fuzzy in match_modes:
         match_limit = max(limit, 12) if ranked_staple and not use_fuzzy else limit
         if intent is not None:
             match_limit = _CATEGORY_CANDIDATE_LIMIT
+        # A completed fuzzy lookup can recover from a lexical timeout.
+        degraded = False
         try:
             matched = await match_page(store_ids, match_limit)
         except QueryCanceledError:
             degraded = True
             continue
-        # A completed fuzzy lookup can recover from a lexical timeout.
-        degraded = False
         local_ids = {pid for pid, _ in matched}
         if scope is not None and store_id is None and len(matched) < limit:
             try:
@@ -4615,155 +4635,161 @@ async def search_products(
                     )
             except QueryCanceledError:
                 degraded = True
-        if matched:
+        if not matched and use_fuzzy != match_modes[-1]:
+            continue
+
+        # #544 (hr#1691 S1): national fallback for non-grocery chains. When a
+        # town scope cannot cover the query from the eligible non-grocery chains
+        # (grocery and unknown "other" excluded), add national candidates from
+        # those chains' stores OUTSIDE the town scope. Local and nearby matches
+        # keep priority — they were matched first and are excluded here; the
+        # national pass runs before truncation so the existing tiering (device
+        # class, accessory demotion, price) decides the order. Fail-open: a
+        # cancelled national probe degrades honestly, never a 500.
+        national_store_ids: list[int] = []
+        national_locations: dict[int, dict[str, Any]] = {}
+        national_product_ids: frozenset[int] = frozenset()
+        if town is not None and store_id is None and scope is not None:
+            try:
+                chain_rows = await _v2db().fetch("SELECT id, code FROM public.chains")
+                national_chain_ids = [
+                    r["id"]
+                    for r in chain_rows
+                    if get_chain_category(r["code"])
+                    not in _NATIONAL_EXCLUDED_CATEGORIES
+                    and (
+                        category_mapped is None
+                        or _chain_matches_search_category(r["code"], category_mapped)
+                    )
+                    and (chain_ids is None or r["id"] in chain_ids)
+                ]
+                if national_chain_ids:
+                    store_rows = await _v2db().fetch(
+                        "SELECT s.id AS store_id FROM public.stores s"
+                        " WHERE s.chain_id = ANY($1::int[])",
+                        national_chain_ids,
+                    )
+                    known = set(scope.stores)
+                    national_store_ids = [
+                        r["store_id"] for r in store_rows if r["store_id"] not in known
+                    ]
+                if national_store_ids:
+                    national = await match_page(
+                        national_store_ids, max(limit - len(matched), 1), local_ids
+                    )
+                    national_matches = [m for m in national if m[0] not in local_ids]
+                    matched += national_matches
+                    if national_matches:
+                        try:
+                            details = await _search_store_details(national_store_ids)
+                        except QueryCanceledError:
+                            # #544 S3a: without the source branches' metadata the
+                            # national rows cannot be labelled honestly (an empty
+                            # locations map would read as a town offer). Drop the
+                            # national matches — local results stay, degraded=True
+                            # (#1210 convention).
+                            degraded = True
+                            matched = [m for m in matched if m[0] in local_ids]
+                            national_store_ids = []
+                        else:
+                            national_locations = {
+                                sid: {
+                                    "store_id": sid,
+                                    "nearby": True,
+                                    "outside_town_scope": True,
+                                    "town_name": d.get("town_name"),
+                                    "store_code": d.get("store_code"),
+                                }
+                                for sid, d in details.items()
+                            }
+                            national_product_ids = frozenset(
+                                pid for pid, _ in national_matches
+                            )
+            except QueryCanceledError:
+                degraded = True
+
+        rejected: set[int] = set()
+
+        async def assemble(ids: list[int]) -> list[dict[str, Any]]:
+            return await _build_products_response(
+                ids,
+                effective_date,
+                town,
+                chain_codes,
+                include_unavailable,
+                store_ids=store_ids,
+                scope=scope,
+                listing_filter=rules
+                if rules.required_name or rules.excluded_category
+                else None,
+                relevance=relevance,
+                search_offer_identity=with_store_identity,
+                search_store_id=store_id,
+                search_chain_id=selected_store["chain_id"]
+                if selected_store is not None
+                else None,
+                rejected=rejected,
+                national_store_ids=national_store_ids,
+                national_locations=national_locations,
+                national_product_ids=national_product_ids,
+            )
+
+        seen = {pid for pid, _ in matched}
+
+        async def refill(sources: list[int], slots: int, *, local: bool) -> None:
+            # Page past rejected rows in SQL order, in batches even for limit=1.
+            while sources and slots > 0:
+                page = await match_page(sources, _CATEGORY_CANDIDATE_LIMIT, seen)
+                ids = [pid for pid, _ in page if pid not in seen]
+                if not ids:
+                    break
+                seen.update(ids)
+                for product in await assemble(ids):
+                    if not product["chains"] or product.get("_outside_town_scope"):
+                        continue
+                    if local and not product["has_town_offer"]:
+                        continue
+                    products.append(product)
+                    slots -= 1
+                    if not slots:
+                        return
+                if len(page) < _CATEGORY_CANDIDATE_LIMIT:
+                    break
+
+        try:
+            products = await assemble([pid for pid, _ in matched])
+            # Pack reviews and sale conditions are checked during assembly. A
+            # rejected match must not consume a slot or suppress the next scope.
+            if scope is not None and rejected:
+                products = [
+                    p
+                    for p in products
+                    if p["_product_id"] not in rejected or p["chains"]
+                ]
+                if len(local_ids) == match_limit:
+                    await refill(
+                        list(scope.stores), len(local_ids & rejected), local=True
+                    )
+                slots = limit - sum(not p.get("_outside_town_scope") for p in products)
+                if store_id is None and slots > 0:
+                    nearby = await scope.nearby_stores()
+                    await refill(
+                        [sid for sid in nearby if sid not in scope.stores],
+                        slots,
+                        local=False,
+                    )
+        except QueryCanceledError:
+            # cjena-hr#1210 (S2): statement_timeout can cancel the
+            # price-assembly pass (_build_products_response -> _latest_prices)
+            # under pool saturation (prod 2026-12-10 14:15:31:
+            # q=mlijeko&town=zagreb&limit=100 -> 500). Same degradation
+            # convention as the trigram step above: an honest degraded 200 with
+            # no products (the UI shows the partial-results notice), never an
+            # unhandled cancellation escaping as HTTP 500.
+            degraded = True
+        if products or degraded:
             fuzzy_match = use_fuzzy
             break
-
-    # #544 (hr#1691 S1): national fallback for non-grocery chains. When a
-    # town scope cannot cover the query from the eligible non-grocery chains
-    # (grocery and unknown "other" excluded), add national candidates from
-    # those chains' stores OUTSIDE the town scope. Local and nearby matches
-    # keep priority — they were matched first and are excluded here; the
-    # national pass runs before truncation so the existing tiering (device
-    # class, accessory demotion, price) decides the order. Fail-open: a
-    # cancelled national probe degrades honestly, never a 500.
-    national_store_ids: list[int] = []
-    national_locations: dict[int, dict[str, Any]] = {}
-    national_product_ids: frozenset[int] = frozenset()
-    if town is not None and store_id is None and scope is not None:
-        try:
-            chain_rows = await _v2db().fetch("SELECT id, code FROM public.chains")
-            national_chain_ids = [
-                r["id"]
-                for r in chain_rows
-                if get_chain_category(r["code"]) not in _NATIONAL_EXCLUDED_CATEGORIES
-                and (
-                    category_mapped is None
-                    or _chain_matches_search_category(r["code"], category_mapped)
-                )
-                and (chain_ids is None or r["id"] in chain_ids)
-            ]
-            if national_chain_ids:
-                store_rows = await _v2db().fetch(
-                    "SELECT s.id AS store_id FROM public.stores s"
-                    " WHERE s.chain_id = ANY($1::int[])",
-                    national_chain_ids,
-                )
-                known = set(scope.stores)
-                national_store_ids = [
-                    r["store_id"] for r in store_rows if r["store_id"] not in known
-                ]
-            if national_store_ids:
-                national = await match_page(
-                    national_store_ids, max(limit - len(matched), 1), local_ids
-                )
-                national_matches = [m for m in national if m[0] not in local_ids]
-                matched += national_matches
-                if national_matches:
-                    try:
-                        details = await _search_store_details(national_store_ids)
-                    except QueryCanceledError:
-                        # #544 S3a: without the source branches' metadata the
-                        # national rows cannot be labelled honestly (an empty
-                        # locations map would read as a town offer). Drop the
-                        # national matches — local results stay, degraded=True
-                        # (#1210 convention).
-                        degraded = True
-                        matched = [m for m in matched if m[0] in local_ids]
-                        national_store_ids = []
-                    else:
-                        national_locations = {
-                            sid: {
-                                "store_id": sid,
-                                "nearby": True,
-                                "outside_town_scope": True,
-                                "town_name": d.get("town_name"),
-                                "store_code": d.get("store_code"),
-                            }
-                            for sid, d in details.items()
-                        }
-                        national_product_ids = frozenset(
-                            pid for pid, _ in national_matches
-                        )
-        except QueryCanceledError:
-            degraded = True
-
-    rejected: set[int] = set()
-
-    async def assemble(ids: list[int]) -> list[dict[str, Any]]:
-        return await _build_products_response(
-            ids,
-            effective_date,
-            town,
-            chain_codes,
-            include_unavailable,
-            store_ids=store_ids,
-            scope=scope,
-            listing_filter=rules
-            if rules.required_name or rules.excluded_category
-            else None,
-            relevance=relevance,
-            search_offer_identity=with_store_identity,
-            search_store_id=store_id,
-            search_chain_id=selected_store["chain_id"]
-            if selected_store is not None
-            else None,
-            rejected=rejected,
-            national_store_ids=national_store_ids,
-            national_locations=national_locations,
-            national_product_ids=national_product_ids,
-        )
-
-    seen = {pid for pid, _ in matched}
-    products: list[dict[str, Any]] = []
-
-    async def refill(sources: list[int], slots: int, *, local: bool) -> None:
-        # Page past rejected rows in SQL order, in batches even for limit=1.
-        while sources and slots > 0:
-            page = await match_page(sources, _CATEGORY_CANDIDATE_LIMIT, seen)
-            ids = [pid for pid, _ in page if pid not in seen]
-            if not ids:
-                break
-            seen.update(ids)
-            for product in await assemble(ids):
-                if not product["chains"] or product.get("_outside_town_scope"):
-                    continue
-                if local and not product["has_town_offer"]:
-                    continue
-                products.append(product)
-                slots -= 1
-                if not slots:
-                    return
-            if len(page) < _CATEGORY_CANDIDATE_LIMIT:
-                break
-
-    try:
-        products = await assemble([pid for pid, _ in matched])
-        # Pack reviews and sale conditions are checked during assembly. A
-        # rejected match must not consume a slot or suppress the next scope.
-        if scope is not None and rejected:
-            products = [
-                p for p in products if p["_product_id"] not in rejected or p["chains"]
-            ]
-            if len(local_ids) == match_limit:
-                await refill(list(scope.stores), len(local_ids & rejected), local=True)
-            slots = limit - sum(not p.get("_outside_town_scope") for p in products)
-            if store_id is None and slots > 0:
-                nearby = await scope.nearby_stores()
-                await refill(
-                    [sid for sid in nearby if sid not in scope.stores],
-                    slots,
-                    local=False,
-                )
-    except QueryCanceledError:
-        # cjena-hr#1210 (S2): statement_timeout can cancel the
-        # price-assembly pass (_build_products_response -> _latest_prices)
-        # under pool saturation (prod 2026-12-10 14:15:31:
-        # q=mlijeko&town=zagreb&limit=100 -> 500). Same degradation
-        # convention as the trigram step above: an honest degraded 200 with
-        # no products (the UI shows the partial-results notice), never an
-        # unhandled cancellation escaping as HTTP 500.
-        degraded = True
     if intent is not None:
         products.sort(
             key=lambda product: (

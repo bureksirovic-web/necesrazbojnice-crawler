@@ -266,8 +266,10 @@ def _club_quote():
     )
 
 
-def test_club_discount_keeps_regular_quote():
+@pytest.mark.parametrize("source_rate", [Decimal("4"), Decimal("6")])
+def test_club_discount_keeps_regular_quote(source_rate):
     club = _club_quote()
+    club["unit_price"] = source_rate
     retail = v2.RetailEligibility(
         dt.date.today(), {101: {"id": 101, "name": "BRAŠNO 500 g"}, 202: {"id": 202}}
     )
@@ -279,6 +281,38 @@ def test_club_discount_keeps_regular_quote():
             assert winner["unit_price"] == 6
             assert winner["special_price"] is winner["special_sale_type"] is None
     assert club["eff_price"] == 2
+    assert club["unit_price"] == source_rate
+
+
+@pytest.mark.parametrize("rate", [None, "0.08", "0.10", "0.50"])
+def test_regular_egg_price_needs_independent_unit_evidence(rate):
+    from tests.test_fix_801_scale import _cp
+
+    cp = _cp(101, "JAJA M 10/1", "10", "KOM")
+    row = _club_quote()
+    row.update(
+        regular_price=Decimal("0.10"),
+        special_price=Decimal("0.08"),
+        eff_price=Decimal("0.08"),
+        unit_price=Decimal(rate) if rate else None,
+    )
+    original = row.copy()
+    chains = {1: "pivac"}
+    retail = v2.RetailEligibility(row["price_date"], {101: cp}, chain_by_id=chains)
+    quote = retail.quote(row)
+    assert row == original
+    assert quote is not None
+    assert quote["eff_price"] == Decimal("0.10")
+    chain = v2._aggregate_chains([cp], [quote], chains)["pivac"][0]
+    assert chain["unit_price_min"] is None
+    assert quote["unit_price"] is None
+    assert retail.pack(cp, quote, "pivac") is None
+    assert (
+        v2._pack_parity_fields(
+            cp, chain_code="pivac", price_row=quote, product_name=None
+        )["unit_price_min"]
+        is None
+    )
 
 
 def test_card_reader_is_not_a_promotion():
@@ -286,6 +320,8 @@ def test_card_reader_is_not_a_promotion():
     for name, payable in [
         ("Maxpower Čitač kartica", True),
         ("Popust uz karticu", False),
+        ("Brašno 500 g s karticom", False),
+        ("Brašno 500 g sa karticom", False),
     ]:
         retail = v2.RetailEligibility(dt.date.today(), {101: {"name": name}})
         assert bool(v2._cheapest_price_rows([row], EAN_BY_CP, retail)) is payable
@@ -343,6 +379,73 @@ def test_search_checks_age_of_snapshot_before_limit():
     assert (
         sql.index(cutoff) < sql.index("GROUP BY cp.product_id") < sql.index("LIMIT $3")
     )
+
+
+@pytest.fixture
+def town_search(monkeypatch):
+    from tests.test_search_store_identity_425 import DATE, SearchDB
+
+    db = SearchDB()
+    scope = v2._TownOfferScope({}, db.locations, None, {})
+    monkeypatch.setattr(v2, "_v2db", lambda: db)
+    monkeypatch.setattr(v2, "_product_store_scope", AsyncMock(return_value=scope))
+    monkeypatch.setattr(v2._lemma_lookup, "ensure_loaded", AsyncMock(return_value={}))
+    monkeypatch.setattr(v2, "_canonical_names_for_products", AsyncMock(return_value={}))
+    app = FastAPI()
+    app.include_router(v2.router, prefix="/v2")
+    app.dependency_overrides[v2.enforce_rate_limit] = lambda: None
+    client = TestClient(app)
+    client.params = {"q": "keks", "town": "djakovo", "date": DATE}
+    return client
+
+
+def test_rejected_exact_match_allows_fuzzy(town_search, monkeypatch):
+    from tests.test_search_store_identity_425 import SECOND_EAN
+
+    case = OfferPack(101, "mass", 1, 4, 4, True, "rule", False, None, "test")
+    monkeypatch.setattr(v2, "pack_for", AsyncMock(return_value=[case]))
+
+    async def match(query, size, chains, fuzzy, **kwargs):
+        if kwargs["exclude_product_ids"]:
+            return []
+        return [(2 if fuzzy else 1, 0.9)]
+
+    monkeypatch.setattr(v2, "_search_matched_product_ids", match)
+    body = town_search.get("/v2/search/").json()
+    assert [p["ean"] for p in body["products"]] == [SECOND_EAN]
+    assert body["match"] == "fuzzy"
+
+
+@pytest.mark.parametrize("keep_first", [False, True])
+def test_rejected_pages_share_one_candidate_budget(
+    town_search, monkeypatch, keep_first
+):
+    requested = assembled = 0
+
+    async def match(query, size, chains, fuzzy, **kwargs):
+        nonlocal requested
+        start = requested
+        requested += size
+        assert requested <= 200
+        return [(pid, 0.9) for pid in range(start, requested)]
+
+    async def reject(ids, *args, rejected, **kwargs):
+        nonlocal assembled
+        assembled += len(ids)
+        rejected.update(ids)
+        if keep_first and 0 in ids:
+            rejected.remove(0)
+            return [{"_product_id": 0, "ean": EAN, "chains": [{"min_price": 1}]}]
+        return []
+
+    monkeypatch.setattr(v2, "_search_matched_product_ids", match)
+    monkeypatch.setattr(v2, "_build_products_response", reject)
+    body = town_search.get(
+        "/v2/search/", params={"limit": 2 if keep_first else 1}
+    ).json()
+    assert requested == assembled == 200
+    assert [p["ean"] for p in body["products"]] == ([EAN] if keep_first else [])
+    assert body["degraded"] is True
 
 
 @pytest.mark.parametrize("fresh_store", [11, 14])

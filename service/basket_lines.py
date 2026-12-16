@@ -75,7 +75,8 @@ logger = logging.getLogger(__name__)
 # Card readers and memory cards are merchandise. Require promotion language
 # in names, or a structured special_sale_type on the observation.
 _LOYALTY_COND_RE = re.compile(
-    r"\b(?:vjerno\w*|(?:uz|klub|club|vjerna|(?:popust|cijena|akcija)\s+(?:s|sa))\s+kartic\w*)\b",
+    r"\b(?:vjerno\w*|sa?\s+karticom|"
+    r"(?:uz|klub|club|vjerna|(?:popust|cijena|akcija)\s+sa?)\s+kartic\w*)\b",
     re.IGNORECASE,
 )
 _WHOLESALE_NAME_RE = re.compile(r"\b(?:gastro|horeca)\b", re.IGNORECASE)
@@ -862,6 +863,8 @@ class RetailEligibility:
     def pack(
         self, cp: dict[str, Any], row: dict[str, Any], chain: str | None
     ) -> tuple[QuantityFamily, Decimal, bool] | None:
+        if row.get("_unit_price_unproven"):
+            return None
         reviewed = self.packs.get(row["chain_product_id"])
         if reviewed:
             from service.routers.v2 import _reviewed_pack_inputs
@@ -911,31 +914,47 @@ class RetailEligibility:
         chain = self.chain_by_store.get(row["store_id"]) or self.chain_by_id.get(
             cp.get("chain_id", -1)
         )
-        if (
-            not reviewed
-            and cp
-            and _pack(
+        size = None
+        if not reviewed and cp:
+            canonical = _pack(
                 cp.get("name") or "",
                 cp.get("quantity"),
                 cp.get("unit"),
                 chain,
                 chain == "pivac" and is_missing_or_fallback_unit_price(row),
-            ).wholesale_case
-        ):
-            return None
+            )
+            if canonical.wholesale_case:
+                return None
+            size = canonical.size
         if not _is_conditional_sale(row.get("special_sale_type")):
             return row
         # A conditional-only quote has no independently payable price.
         regular = row.get("regular_price")
         if row.get("special_price") is None or regular is None or regular <= 0:
             return None
-        pack = self.pack(cp, row, chain) if cp else None
+        # A pack count alone cannot prove the price covers the whole pack.
+        # Check the supplier's rate before removing the promotion fields.
+        from service.routers.v2 import _per_piece_evidence, _reviewed_pack_inputs
+
+        unit_price = None
+        # Do not infer the size from the very rate being checked.
+        if reviewed and (inputs := _reviewed_pack_inputs(reviewed, cp)):
+            size = Decimal(inputs[0])
+        if size and _per_piece_evidence([row])[0]:
+            rate = Decimal(str(row["unit_price"]))
+            if any(
+                (Decimal(str(price)) / size).quantize(_PRICE_QUANT, ROUND_HALF_UP)
+                == rate
+                for price in (row["eff_price"], regular)
+            ):
+                unit_price = Decimal(str(regular)) / size
         return dict(
             row,
             eff_price=regular,
             special_price=None,
             special_sale_type=None,
-            unit_price=Decimal(str(regular)) / pack[1] if pack else None,
+            unit_price=unit_price,
+            _unit_price_unproven=unit_price is None,
         )
 
 
@@ -1385,6 +1404,7 @@ def _evaluate_line_candidates(
                 row.get("regular_price"),
                 row.get("special_price"),
                 row.get("unit_price"),
+                row.get("_unit_price_unproven", False),
             )
             # Preserve the input types and precision used by pack inference.
             key = (
