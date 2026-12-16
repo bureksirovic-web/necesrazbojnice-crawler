@@ -195,3 +195,53 @@ def test_dryrun_main_rejects_repo_root(monkeypatch, tmp_path):
     """A root inside the repository stays rejected (issue #388 item 1)."""
     repo_root = str(Path(__file__).resolve().parents[1])
     assert _main_rc(monkeypatch, tmp_path, repo_root) == 2
+
+
+# ---------------------------------------------------------------------------
+# Issue #306 remaining ACs (guide at c7ea4a77): coverage reporting and the
+# incomplete-run exit code. AC4 wants "EANs with a photo / priced EANs,
+# overall and top-1000"; the guide requires the dry run to return NONZERO
+# when fewer than the requested photos (default 50) are stored or indexed.
+# ---------------------------------------------------------------------------
+
+
+def test_coverage_counts_multiple_sources_once_per_priced_ean():
+    """Edge case (guide): multiple sources count ONCE per priced EAN —
+    the numerator is the set of distinct priced EANs that have a photo,
+    never the number of photo rows."""
+    from scripts.photo_store_dryrun import coverage_counts
+
+    photo_eans = {EAN, EAN, "9008700145268"}  # duplicate source rows
+    priced_eans = {EAN, "9008700145268", "9008700999999"}
+    assert coverage_counts(photo_eans, priced_eans) == (2, 3)
+
+
+def test_coverage_line_zero_priced_reports_no_division_error():
+    """Edge case (guide): zero priced EANs reports 0/0 without a
+    ZeroDivisionError."""
+    from scripts.photo_store_dryrun import coverage_line
+
+    assert coverage_line(0, 0).startswith("0/0")
+
+
+def test_top1000_ranking_sql_matches_binding_decision():
+    """The DECISION (parent, Claude 16.12) pins the top-1000 metric: EANs
+    ordered by the number of distinct chains with a price observation in
+    the last 30 days (window ends at the run date), ties broken by the most
+    recent observation, then the lower EAN. The dry run's ranking SQL must
+    express exactly that (LIMIT-parameterised, pure SELECT)."""
+    from scripts.photo_store_dryrun import TOP1000_EANS_SQL
+
+    sql = " ".join(TOP1000_EANS_SQL.split()).lower()
+    assert "count(distinct cp.chain_id)" in sql
+    assert "max(p.price_date)" in sql
+    assert "current_date - 30" in sql  # window ends at the run date
+    assert "order by chain_count desc, last_seen desc, ean asc" in sql
+    assert "limit $1" in sql
+
+
+def test_dryrun_incomplete_run_returns_nonzero(monkeypatch, tmp_path):
+    """The guide: the dry run returns NONZERO when fewer than the requested
+    photos (default 50) are stored. An empty CSV stores 0 — exit 1, not 0."""
+    rc = _main_rc(monkeypatch, tmp_path, "/mnt/e/cjena/photos-lane306-test")
+    assert rc == 1
