@@ -1,0 +1,248 @@
+"""cr#632 (ENRICH-WEB 5): OFF exact-barcode load — freshness quarantine,
+allergen age rule, attribution, photo queue.
+
+Proving command: .venv/bin/python -B -m pytest -s -p no:cacheprovider
+--basetemp=.pytest-off-632 -q tests/test_off_import.py
+"""
+
+from __future__ import annotations
+
+import json
+
+import scripts.off_import as off
+
+
+HEADER = "code\tlast_modified_t\tbrands\tingredients_text\tallergens\timage_front_url"
+ROW = "07613287379306\t1794787200\tTest\tMilk\ten:milk\thttps://images.openfoodfacts.org/a.jpg"
+DUMP_DATE = "2026-12-16"
+ALLOWLIST_EAN = "7613287379306"
+
+
+def _summary(out: str) -> dict:
+    """The import prints an allowlist line before the JSON summary; the
+    summary is the first JSON object on stdout (multi-line, indent=2)."""
+    start = out.find("{")
+    assert start >= 0, f"no JSON summary in output: {out!r}"
+    return json.loads(out[start:])
+
+
+def _write_tsv(tmp_path, row: str) -> str:
+    p = tmp_path / "off.tsv"
+    p.write_text(HEADER + "\n" + row + "\n", encoding="utf-8")
+    return str(p)
+
+
+def _write_allowlist(tmp_path) -> str:
+    p = tmp_path / "allow.txt"
+    p.write_text(ALLOWLIST_EAN + "\n", encoding="utf-8")
+    return str(p)
+
+
+def _run(
+    tmp_path, row: str, queue_name: str = "queue.jsonl"
+) -> tuple[dict, list[dict]]:
+    import io
+    import contextlib
+
+    csv_path = _write_tsv(tmp_path, row)
+    allow = _write_allowlist(tmp_path)
+    queue = tmp_path / queue_name
+    buf = io.StringIO()
+    with contextlib.redirect_stdout(buf):
+        rc = off.main(
+            [
+                "--csv",
+                csv_path,
+                "--dsn",
+                "postgresql://unused",
+                "--dump-date",
+                DUMP_DATE,
+                "--ean-allowlist",
+                allow,
+                "--photo-queue",
+                str(queue),
+                "--dry-run",
+            ]
+        )
+    assert rc == 0
+    summary = _summary(buf.getvalue())
+    entries = (
+        [json.loads(line) for line in queue.read_text().splitlines() if line.strip()]
+        if queue.exists()
+        else []
+    )
+    return summary, entries
+
+
+def test_off_exact_match_quarantine_and_allergens(tmp_path):
+    """The guide's fixture: one eligible row imports with normalised EAN,
+    displayed allergens, check_pack and one queued image; +1 s timestamp
+    quarantines the record entirely."""
+    # Eligible: last_modified exactly 30 days before the dump midnight
+    # (1794787200 = 2026-11-16T00:00:00Z = dump midnight - 30d) -> qualifies.
+    summary, entries = _run(tmp_path, ROW)
+    assert summary["facts_written"] == 1, summary
+    assert summary["queued_images"] == 1, summary
+    assert summary["quarantined_freshness"] == 0, summary
+    assert entries == [
+        {
+            "source": "off",
+            "ean": ALLOWLIST_EAN,
+            "image_url": "https://images.openfoodfacts.org/a.jpg",
+        }
+    ]
+
+    # +1 second: within the 30-day freshness window -> quarantined, zero
+    # imports, zero queued images.
+    row_later = ROW.replace("1794787200", "1794787201")
+    summary2, entries2 = _run(tmp_path, row_later, queue_name="queue2.jsonl")
+    assert summary2["facts_written"] == 0, summary2
+    assert summary2["queued_images"] == 0, summary2
+    assert summary2["quarantined_freshness"] == 1, summary2
+    assert entries2 == []
+
+
+def test_extract_facts_fields_and_provenance(tmp_path):
+    """One row maps to the expected product_info tuple: canonical EAN,
+    brand, ingredients, displayed allergens (locale tag normalised),
+    ODbL provenance + dump date + check_pack."""
+    fields = dict(
+        zip(
+            HEADER.split("\t"),
+            ROW.split("\t"),
+        )
+    )
+    get = lambda name: fields.get(name, "")  # noqa: E731
+    tup = off.extract_facts(get, ALLOWLIST_EAN, "https://dump", DUMP_DATE)
+    # COPY_COLUMNS order: ean, brand, net_qty, ingredients, allergens,
+    # nutrition, storage, origin, producer, image_url, image_license,
+    # sources, categories_tags
+    (
+        ean,
+        brand,
+        _qty,
+        ingredients,
+        allergens_pg,
+        _nut,
+        _st,
+        _or,
+        _pr,
+        image_url,
+        img_lic,
+        sources_json,
+        _cats,
+    ) = tup
+    assert ean == ALLOWLIST_EAN
+    assert brand == "Test"
+    assert ingredients == "Milk"
+    assert allergens_pg == "{milk}"
+    assert image_url == "https://images.openfoodfacts.org/a.jpg"
+    assert img_lic == off.IMAGE_LICENSE
+    assert sources_json is not None
+    sources = json.loads(sources_json)
+    assert sources["source"] == "openfoodfacts"
+    assert sources["dump_date"] == DUMP_DATE
+    assert sources["database_license"] == "ODbL 1.1"
+    assert sources["check_pack"] is True
+
+
+def test_allergen_age_three_years_suppresses_only_allergens(tmp_path):
+    """Exactly three calendar years old: allergens suppressed, the rest of
+    the record still loads (no check_pack)."""
+    # 2023-12-16T00:00:00Z = exactly 3 calendar years before the dump.
+    old_ts = "1702684800"
+    row = ROW.replace("1794787200", old_ts)
+    fields = dict(zip(HEADER.split("\t"), row.split("\t")))
+    get = lambda name: fields.get(name, "")  # noqa: E731
+    tup = off.extract_facts(get, ALLOWLIST_EAN, "https://dump", DUMP_DATE)
+    (
+        _ean,
+        _brand,
+        _qty,
+        _ing,
+        allergens_pg,
+        _nut,
+        _st,
+        _or,
+        _pr,
+        _img,
+        _lic,
+        sources_json,
+        _cats,
+    ) = tup
+    assert allergens_pg is None
+    assert sources_json is not None
+    sources = json.loads(sources_json)
+    assert "check_pack" not in sources
+    # And the record still imports (not quarantined: 3 years old is fine for
+    # freshness; only allergens are suppressed).
+    summary, entries = _run(tmp_path, row)
+    assert summary["facts_written"] == 1, summary
+    assert summary["queued_images"] == 1
+
+
+def test_missing_and_future_timestamps_fail_closed(tmp_path):
+    for ts in ("", "not-a-number", "9999999999"):
+        row = ROW.replace("1794787200", ts)
+        summary, entries = _run(tmp_path, row, queue_name=f"q-{ts or 'empty'}.jsonl")
+        assert summary["facts_written"] == 0, (ts, summary)
+        assert summary["queued_images"] == 0
+        assert entries == []
+
+
+def test_restricted_and_unmatched_codes_never_load(tmp_path):
+    """A GS1 restricted circulation number and a code outside the allowlist
+    never load, even with a fresh timestamp."""
+    # Restricted prefix 20-29 with valid check digit: 2012345000001 (EAN-13).
+    restricted_row = "2012345000001\t1794787200\tTest\tMilk\ten:milk\thttps://images.openfoodfacts.org/b.jpg"
+    summary, entries = _run(tmp_path, restricted_row)
+    assert summary["facts_written"] == 0, summary
+    assert summary["invalid_or_non_ean_skipped"] >= 1
+
+    # Valid EAN not in the allowlist.
+    other_row = "4006381333931\t1794787200\tTest\tMilk\ten:milk\thttps://images.openfoodfacts.org/c.jpg"
+    summary2, entries2 = _run(tmp_path, other_row, queue_name="q2.jsonl")
+    assert summary2["facts_written"] == 0, summary2
+    assert summary2["skipped_not_in_allowlist"] == 1
+
+
+def test_quarantined_duplicate_cannot_suppress_eligible_row(tmp_path):
+    """Two rows with the same code: the first quarantined (fresh), the
+    second eligible -> the eligible row still loads (seen is only marked on
+    load)."""
+    row_fresh = "07613287379306\t1794787201\tTest\tMilk\ten:milk\thttps://images.openfoodfacts.org/a.jpg"
+    row_eligible = "07613287379306\t1794787200\tTest\tMilk\ten:milk\thttps://images.openfoodfacts.org/a.jpg"
+    p = tmp_path / "off2.tsv"
+    p.write_text(
+        HEADER + "\n" + row_fresh + "\n" + row_eligible + "\n", encoding="utf-8"
+    )
+    allow = _write_allowlist(tmp_path)
+    import io
+    import contextlib
+
+    buf = io.StringIO()
+    with contextlib.redirect_stdout(buf):
+        rc = off.main(
+            [
+                "--csv",
+                str(p),
+                "--dsn",
+                "postgresql://unused",
+                "--dump-date",
+                DUMP_DATE,
+                "--ean-allowlist",
+                allow,
+                "--dry-run",
+            ]
+        )
+    assert rc == 0
+    summary = _summary(buf.getvalue())
+    assert summary["facts_written"] == 1, summary
+    assert summary["quarantined_freshness"] == 1, summary
+
+
+def test_dump_date_required(tmp_path, capsys):
+    csv_path = _write_tsv(tmp_path, ROW)
+    rc = off.main(["--csv", csv_path, "--dsn", "postgresql://unused", "--dry-run"])
+    assert rc == 2
+    assert "--dump-date" in capsys.readouterr().err

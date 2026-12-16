@@ -113,6 +113,16 @@ CANONICAL_NUTRIENT_KEYS = (
 #: Canonical ``per`` value; Open Food Facts "100g/100ml" normalises to this.
 CANONICAL_PER = "100 g/ml"
 
+# cr#632: OFF attribution + ODbL share-alike note (parent DECISION on
+# cr#632, binding Croatian wording). Shipped with every OFF-sourced record
+# for display; the API exposes them alongside the facts.
+OFF_ATTRIBUTION_HR = "Izvor: Open Food Facts (www.openfoodfacts.org), licenca ODbL"
+OFF_ODBL_NOTE_HR = (
+    "Baza podataka preuzeta je iz Open Food Facts pod licencom Open Database "
+    "License (ODbL). Ako se ovaj dio baze dijeli ili prerađuje, Derivirana baza "
+    "mora se objaviti pod istom licencom ODbL (share-alike)."
+)
+
 
 def canonical_ean(ean: str | None) -> str | None:
     """The canonical product_info key for ``ean``, or None if not a real EAN.
@@ -379,6 +389,30 @@ def merge_product_info(
 
     if not record.keys() - {"ean"}:
         return None  # no fact at all for this EAN
+
+    # --- cr#632: OFF attribution, licence and check_pack ---------------------
+    # Shipped with every OFF-contributing record: attribution + ODbL note for
+    # display, and the check_pack flag when OFF allergens are present (they
+    # always carry it). filter_for_display exposes them after clearance.
+    off_blob = off.get("sources") if off else None
+    if isinstance(off_blob, str):
+        try:
+            off_blob = json.loads(off_blob)
+        except (ValueError, TypeError):
+            off_blob = None
+    off_contributed = any(
+        isinstance(v, dict) and v.get("source") == "off" for v in sources.values()
+    ) or any(f in record for f in _IMAGE_FIELDS)
+    if off_contributed:
+        record["attribution"] = OFF_ATTRIBUTION_HR
+        record["database_license"] = "ODbL 1.1"
+        if (
+            isinstance(off_blob, dict)
+            and off_blob.get("check_pack")
+            and record.get("allergens")
+        ):
+            record["check_pack"] = True
+
     record["sources"] = sources
     return record
 
@@ -525,6 +559,11 @@ def filter_for_display(
         return None
     sources = record.get("sources") or {}
     out: dict[str, Any] = {"ean": record["ean"]}
+    # cr#632: attribution, database licence and check_pack are OFF-sourced
+    # (public right) — exposed unconditionally when present.
+    for field in ("attribution", "database_license", "check_pack"):
+        if field in record:
+            out[field] = record[field]
     for field in _LABEL_FIELDS:
         if field not in record:
             continue

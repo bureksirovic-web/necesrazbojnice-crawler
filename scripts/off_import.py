@@ -28,13 +28,17 @@ Exit codes: 0 ok, 2 bad arguments/IO, 3 DB error.
 from __future__ import annotations
 
 import argparse
+import calendar
 import csv
+import datetime as dt
 import gzip
 import json
 import subprocess
 import sys
 import time
 from collections.abc import Callable
+
+from common.barcodes import is_restricted, is_valid_ean, normalize_barcode
 
 # --------------------------------------------------------------------------
 # EAN validation (GS1 check digit, mod-10)
@@ -58,6 +62,65 @@ def ean_check_digit_ok(code: str) -> bool:
     for i, d in enumerate(digits[:-1]):
         total += d * (3 if (len(digits) - 2 - i) % 2 == 0 else 1)
     return (10 - total % 10) % 10 == digits[-1]
+
+
+# --------------------------------------------------------------------------
+# cr#632: freshness quarantine + allergen age (OFF dump rules)
+# --------------------------------------------------------------------------
+
+
+def dump_midnight_epoch(dump_date: str) -> int:
+    """UTC midnight epoch of the dump date (``YYYY-MM-DD``)."""
+    d = dt.date.fromisoformat(dump_date.strip())
+    return calendar.timegm(
+        dt.datetime(d.year, d.month, d.day, tzinfo=dt.timezone.utc).timetuple()
+    )
+
+
+def _three_years_before(dump_date: str) -> int:
+    """Epoch midnight of the dump date minus three CALENDAR years
+    (Feb 29 clamps to Feb 28)."""
+    d = dt.date.fromisoformat(dump_date.strip())
+    try:
+        past = d.replace(year=d.year - 3)
+    except ValueError:  # Feb 29 -> Feb 28
+        past = d.replace(year=d.year - 3, day=28)
+    return calendar.timegm(
+        dt.datetime(past.year, past.month, past.day, tzinfo=dt.timezone.utc).timetuple()
+    )
+
+
+def parse_last_modified(get: Callable[[str], str]) -> int | None:
+    """``last_modified_t`` as epoch seconds, or None when missing/malformed
+    (fail closed)."""
+    raw = (get("last_modified_t") or "").strip()
+    if not raw:
+        return None
+    try:
+        return int(raw)
+    except ValueError:
+        return None
+
+
+def freshness_quarantine(ts: int | None, dump_midnight: int) -> bool:
+    """True when the record must NOT load: missing/malformed timestamp,
+    a FUTURE timestamp, or a record edited within the last 30 days of the
+    dump (crowd-edited source). Exactly 30 days old (ts == midnight - 30d)
+    QUALIFIES (the guide's edge case)."""
+    if ts is None:
+        return True
+    if ts > dump_midnight:
+        return True  # future relative to the dump
+    return ts > dump_midnight - 30 * 86400
+
+
+def allergens_too_old(ts: int | None, dump_date: str) -> bool:
+    """True when the record is three or more calendar years old — allergens
+    are suppressed for such records (they always ship with check_pack when
+    displayed). Exactly three calendar years suppresses."""
+    if ts is None:
+        return True
+    return ts <= _three_years_before(dump_date)
 
 
 # --------------------------------------------------------------------------
@@ -188,7 +251,10 @@ def extract_facts(
     get: Callable[[str], str], code: str, dump_url: str, dump_date: str
 ) -> tuple[str | None, ...]:
     """Map one OFF CSV row (via a column getter) to a product_info COPY
-    tuple. The EAN was already validated by the caller."""
+    tuple. The EAN was already validated by the caller. cr#632: allergens
+    only from records under three calendar years old, and always flagged
+    ``check_pack`` when displayed; every row carries source, source date
+    and licence (ODbL) in ``sources``."""
     brand = (get("brands") or "").strip() or None
     if brand:
         # OFF `brands` can hold several comma-separated brands; the first
@@ -199,11 +265,27 @@ def extract_facts(
     nutrition = build_nutrition(get)
 
     raw_allergens = (get("allergens") or "").strip()
+    # OFF allergen tags carry a locale prefix ("en:milk"); the displayed
+    # allergens are the normalised tag (cr#632 fixture: en:milk -> milk).
     allergens = (
-        [p.strip() for p in raw_allergens.split(",") if p.strip()]
+        [
+            p.split(":")[-1].strip().lower()
+            for p in raw_allergens.split(",")
+            if p.strip()
+        ]
         if raw_allergens
         else None
     )
+    ts = parse_last_modified(get)
+    check_pack = False
+    if allergens:
+        if allergens_too_old(ts, dump_date):
+            # Three+ calendar years: the declaration is stale — suppress the
+            # allergen list (the rest of the record still loads).
+            allergens = None
+        else:
+            # cr#632: allergens ALWAYS carry the check-pack flag when shown.
+            check_pack = True
 
     storage = (get("conservation_conditions") or "").strip() or None
     origin = (get("origins") or "").strip() or None
@@ -225,6 +307,8 @@ def extract_facts(
         "database_license": "ODbL 1.1",
         "image_license": IMAGE_LICENSE,
     }
+    if check_pack:
+        sources["check_pack"] = True
 
     return (
         code,
@@ -311,6 +395,40 @@ def copy_rows(dsn: str, tuples: list[tuple]) -> None:
         raise RuntimeError("COPY FROM STDIN failed")
 
 
+def upsert_rows(dsn: str, tuples: list[tuple]) -> None:
+    """Idempotent batch write (cr#632): COPY into a session temp table,
+    then INSERT ... ON CONFLICT (ean) DO UPDATE. Reruns never duplicate a
+    row and never delete other-source facts (the update overwrites only the
+    OFF-written columns of the SAME ean)."""
+    out = bytearray()
+    for t in tuples:
+        fields = []
+        for v in t:
+            if v is None:
+                fields.append(b"\\N")
+            else:
+                fields.append(_sanitize_field(str(v).encode("utf-8")))
+        out += b"\t".join(fields) + b"\n"
+    cols = ", ".join(COPY_COLUMNS)
+    sql = (
+        f"CREATE TEMP TABLE _off_stg (LIKE product_info INCLUDING DEFAULTS) "
+        f"ON COMMIT DROP; "
+        f"COPY _off_stg ({cols}) FROM STDIN WITH (FORMAT text, NULL '\\N'); "
+        f"INSERT INTO product_info ({cols}) SELECT {cols} FROM _off_stg "
+        f"ON CONFLICT (ean) DO UPDATE SET "
+        + ", ".join(f"{c} = EXCLUDED.{c}" for c in COPY_COLUMNS if c != "ean")
+        + ", updated_at = now();"
+    )
+    proc = subprocess.run(
+        ["psql", dsn, "-v", "ON_ERROR_STOP=1", "-q", "-c", sql],
+        input=bytes(out),
+        capture_output=True,
+    )
+    if proc.returncode != 0:
+        sys.stderr.write(proc.stderr.decode("utf-8", "replace"))
+        raise RuntimeError("upsert COPY failed")
+
+
 # --------------------------------------------------------------------------
 # Main streaming import
 # --------------------------------------------------------------------------
@@ -330,6 +448,12 @@ def main(argv: list[str] | None = None) -> int:
         "--dump-date", default="", help="dump date stamp recorded in sources"
     )
     ap.add_argument(
+        "--photo-queue",
+        default="",
+        help="JSONL photo queue file; one deduplicated line per "
+        "(source, ean, image_url) for the photo fetchers (cr#632)",
+    )
+    ap.add_argument(
         "--limit", type=int, default=0, help="stop after N scanned rows (sampling)"
     )
     ap.add_argument(
@@ -346,8 +470,26 @@ def main(argv: list[str] | None = None) -> int:
     allowlist: set[str] | None = None
     if args.ean_allowlist:
         with open(args.ean_allowlist, encoding="utf-8") as fh:
-            allowlist = {line.strip() for line in fh if line.strip()}
+            allowlist = set()
+            for line in fh:
+                line = line.strip()
+                if not line:
+                    continue
+                key = normalize_barcode(line)
+                allowlist.add(key if key else line)
         print(f"allowlist loaded: {len(allowlist)} EANs", flush=True)
+
+    # cr#632: the dump date is REQUIRED — the freshness quarantine (records
+    # edited within 30 days of the dump) and the allergen age rule both need
+    # it. Fail closed on a missing/invalid date.
+    if not args.dump_date.strip():
+        sys.stderr.write("--dump-date is required (YYYY-MM-DD): cr#632 rules\n")
+        return 2
+    try:
+        dump_midnight = dump_midnight_epoch(args.dump_date)
+    except ValueError:
+        sys.stderr.write(f"invalid --dump-date {args.dump_date!r}\n")
+        return 2
 
     if not args.dry_run:
         try:
@@ -379,8 +521,11 @@ def main(argv: list[str] | None = None) -> int:
     invalid_ean = 0
     not_in_allowlist = 0
     dup = 0
+    quarantined = 0
     inserted = 0
+    queued_images = 0
     seen: set[str] = set()
+    queued_urls: set[tuple[str, str]] = set()
     batch: list[tuple] = []
     field_counts: dict[str, int] = {}
     code_i = col["code"]
@@ -397,29 +542,70 @@ def main(argv: list[str] | None = None) -> int:
                 invalid_ean += 1
                 continue
             code = fields[code_i].strip()
-            if not ean_check_digit_ok(code):
+            # cr#632: exact normalised barcode match — validate the code AS
+            # PUBLISHED, canonicalise (leading zeros stripped, GTIN-14 ->
+            # base), and reject restricted circulation numbers.
+            if not ean_check_digit_ok(code) or not is_valid_ean(code):
                 invalid_ean += 1
                 continue
+            if is_restricted(code):
+                invalid_ean += 1
+                continue
+            key = normalize_barcode(code)
+            if key is None:
+                invalid_ean += 1
+                continue
+            code = key
             if allowlist is not None and code not in allowlist:
                 not_in_allowlist += 1
                 continue
             if code in seen:
                 dup += 1
                 continue
-            seen.add(code)
 
             def get(name: str, _f=fields) -> str:
                 i = col.get(name)
                 return _f[i] if i is not None and i < len(_f) else ""
+
+            # cr#632 freshness quarantine: missing/malformed/future
+            # timestamps and records edited within 30 days of the dump do
+            # NOT load. A quarantined duplicate code cannot suppress a later
+            # eligible row for the same code (seen is only marked on load).
+            ts = parse_last_modified(get)
+            if freshness_quarantine(ts, dump_midnight):
+                quarantined += 1
+                continue
+            seen.add(code)
 
             tup = extract_facts(get, code, args.dump_url, args.dump_date)
             for i, name in enumerate(COPY_COLUMNS):
                 if tup[i] is not None:
                     field_counts[name] = field_counts.get(name, 0) + 1
             batch.append(tup)
+            # cr#632: image URLs go to the photo queue with source `off`,
+            # deduplicated by (source, ean, image_url).
+            image_url = (get("image_front_url") or "").strip() or (
+                get("image_url") or ""
+            ).strip()
+            if image_url and (code, image_url) not in queued_urls:
+                queued_urls.add((code, image_url))
+                queued_images += 1
+                if args.photo_queue:
+                    with open(args.photo_queue, "a", encoding="utf-8") as qfh:
+                        qfh.write(
+                            json.dumps(
+                                {
+                                    "source": "off",
+                                    "ean": code,
+                                    "image_url": image_url,
+                                },
+                                ensure_ascii=False,
+                            )
+                            + "\n"
+                        )
             if len(batch) >= args.batch:
                 if not args.dry_run:
-                    copy_rows(args.dsn, batch)
+                    upsert_rows(args.dsn, batch)
                 inserted += len(batch)
                 batch = []
                 print(
@@ -427,8 +613,9 @@ def main(argv: list[str] | None = None) -> int:
                     f"({time.time() - t0:.0f}s)",
                     flush=True,
                 )
-    if batch and not args.dry_run:
-        copy_rows(args.dsn, batch)
+    if batch:
+        if not args.dry_run:
+            upsert_rows(args.dsn, batch)
         inserted += len(batch)
 
     elapsed = time.time() - t0
@@ -437,7 +624,9 @@ def main(argv: list[str] | None = None) -> int:
         "invalid_or_non_ean_skipped": invalid_ean,
         "skipped_not_in_allowlist": not_in_allowlist,
         "duplicate_codes": dup,
+        "quarantined_freshness": quarantined,
         "facts_written": inserted,
+        "queued_images": queued_images,
         "field_non_null_counts": field_counts,
         "elapsed_seconds": round(elapsed, 1),
         "dry_run": args.dry_run,
