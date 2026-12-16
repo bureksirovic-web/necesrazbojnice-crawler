@@ -28,13 +28,9 @@ from __future__ import annotations
 import datetime as dt
 import importlib.util
 import json
-import os
-import sys
 import zipfile
 from decimal import Decimal
 from pathlib import Path
-
-import pytest
 
 FIXTURE = Path(__file__).parent / "fixtures" / "stage2_exact_carts.json"
 ORACLE = Path("stage2-oracle.json")
