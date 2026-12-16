@@ -1,0 +1,18 @@
+# Nightly enrichment refresh (crawler#636, ENRICH-WEB 7): terminal arrival
+# outcomes for new products + the coverage scoreboard. Runs after the crawl
+# (fresh catalogue) and inside the 00:00-06:00 enrichment window; a failed
+# pass exits 1 and the timer retries on the next boot (Persistent).
+# Luna r2: the unit must write enrich_outcome, so it takes the WRITER DSN
+# from the operator-managed env file (the audit-env fallback is read-only
+# and cannot create the table). off_import takes --dsn as an argument and
+# never reads $CREDENTIALS_DIRECTORY, so no LoadCredential here.
+[Unit]
+Description=Cjena nightly enrichment outcomes + scoreboard
+After=cjena-crawl.service
+
+[Service]
+Type=oneshot
+WorkingDirectory=/home/tomi/cjena-crawler
+EnvironmentFile=/etc/cjena/enrich-refresh.env
+ExecStart=/home/tomi/.local/bin/uv run python -m scripts.enrich nightly --dsn ${ENRICH_REFRESH_DSN}
+User=tomi
