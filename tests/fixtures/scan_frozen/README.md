@@ -26,67 +26,18 @@ and unknowns are deliberate probes. The crawler receives digits or qualified
 keys. Raw UPC-E scans deliberately miss the API. The web resolver expands
 them when the scanner sends `format=upc_e`.
 
-## Staging rollout
-
-Keep `SCAN_ALIAS=0` until the staging schema owner has run
-`python scripts/rollout_scan_alias.py --db cjena_stage_scan`. This defaults
-to the same staging database and rejects names outside `cjena_stage_*`.
-It requires the base schema, product facts migration, and permission to
-switch to the existing reader role. It installs the migration, checks
-existing pairs, grants SELECT and probes both columns as `cjena_ro` in
-one transaction. Only then enable `SCAN_ALIAS=1`. The API checks the
-publication trigger and reader privilege on startup. Roll back by setting
-the flag to zero and restarting the staging API.
-
-Pairs require individual review and matching catalogue and listing names,
-brands and packs. Missing listing quantities and disagreements in active
-facts, label ingredients, nutrition, allergens or reviewed packs block
-publication. The reader repeats those checks before using a link. Rerun
-the staging rollout after upgrading to install the shared validation function.
-
-## Supplemental tests
-
-The frozen schema digest includes the original #652 table definition in
-`product_equiv_v1.sql` at crawler revision `97a6cf75`. The replay applies
-the real rollout to that baseline before switching to the reader. A second
-private snapshot adds `positive.sql` for all 13 qualified scans and the two
-Boso promotions, a third Boso with no low and a nearby Lidl offer.
-Pytest compares its alias responses with `web/alias.jsonl`,
-the same input Vitest reads. These additions never enter regeneration.
-
-## Offline PR replay
-
-The web source is pinned to `bureksirovic-web/necesrazbojnice` revision
-`1e32f663990f4743c891f84315beab09df99c20e`. `web.patch` applies from that
-repository's root. The local `web/` contains the unpatched resolver, relevant
-mapper and type excerpts, GTIN helpers, and the original Vitest config.
-CI applies the patch before Vitest. Use a disposable copy for local runs.
-The offline adapter uses the standard JSON response factory and limits
-transport and product metadata to the recorded requests. The price and
-promotion paths run through the patched mapper and route.
-
-Run from the crawler root with Node 22.18+ and npm. The workflow needs only
-the PR checkout and public packages pinned by the lockfile.
+CI pins the web commit in the `scan-resolver` job in `.github/workflows/ci.yml`.
+Run the resolver test from this repository with `WEB` set to the absolute
+path of a local web checkout's `web` directory with dependencies installed.
+It feeds the Đakovo responses to the real route and API mapper offline.
+`03810806` covers the double-zero prefix. `11234511` checks each store's
+price and date, including two Boso branches with different prices and dates.
+The merge check requires success from both the job and its Vitest step.
 
 ```sh
-(
-  set -eu
-  export TMPDIR="$(mktemp -d /tmp/scan-replay.XXXXXXXX)"
-  cp -R tests/fixtures/scan_frozen/. "$TMPDIR/"
-  cd "$TMPDIR"
-  git apply web.patch
-  npm ci --prefix web --ignore-scripts --no-audit --no-fund
-  web/node_modules/.bin/vitest run --config web/vitest.config.ts \
-    --configLoader native --no-cache --no-fsModuleCache resolve.test.ts
-)
+"$WEB/node_modules/.bin/vitest" run --config "$WEB/vitest.config.ts" \
+  --configLoader native --no-cache --no-fsModuleCache tests/fixtures/scan_frozen/resolve.test.ts
 ```
-
-For a pin update, apply the patch to an isolated web checkout. Copy
-`resolve.test.ts`, `inputs.json`, `djakovo.jsonl` and `web/alias.jsonl` there
-at the same relative paths and repeat the Vitest command from its root.
-Refresh the unpatched excerpts and lockfile together.
-
-## Regeneration
 
 Each town file has one GET per line. Every product lookup, including a miss,
 has a one-item basket request. Replay compares the HTTP status and the entire JSON

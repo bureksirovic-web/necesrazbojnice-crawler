@@ -206,10 +206,10 @@ def scratch(database, *, supplemental=False):
 
 
 @asynccontextmanager
-async def client_for(database, *, supplemental=False):
+async def client_for(database, *, supplemental=False, scan_alias="0"):
     # Set the switch before importing the router as well as during requests.
     with (
-        patch.dict(os.environ, SCAN_ALIAS="0"),
+        patch.dict(os.environ, SCAN_ALIAS=scan_alias),
         scratch(database, supplemental=supplemental) as db,
     ):
         from service.db.ro import ReadOnlyDatabase

@@ -82,12 +82,29 @@ EXPECTED: dict[str, tuple[int, int, int]] = {
     "jadranka_trgovina": (19, 33_552, 165_771),
     "gavranovic": (179, 16_048, 1_779_616),
     "branka": (2, 16_757, 29_076),
+    # Djelo (bureksirovic-web/necesrazbojnice-crawler#657). ~39 store
+    # tokens at probe 2026-12-16 (589 published files, rolling ~15-day
+    # archive); the Čista Velika capture (fixture) carries 5203 rows.
+    # Lower bound only; hand-update after the first full run (#23/#643).
+    "djelo": (1, 5203, 5203),
     "djelo_vodice": (37, 20_373, 474_433),
     "bure": (3, 15_845, 28_406),
     "dukat": (6, 415, 4_797),
     "stanic": (31, 2_613, 50_714),
     "stridon": (41, 31_945, 148_412),
     "pivac": (186, 9_543, 1_774_998),
+    # Mesnice Ravlić (bureksirovic-web/necesrazbojnice-crawler#659).
+    # 30 store tokens at probe 2026-12-16 (780 published _robe_ files,
+    # rolling archive); the Gajev trg capture (fixture) carries 1047
+    # rows. Lower bound only; hand-update after the first full run.
+    "ravlic": (1, 1047, 1047),
+    # Travel FREE (bureksirovic-web/necesrazbojnice-crawler#663). All
+    # 4 stores publish (probe 2026-12-16: Gruda 5558, Novi Varoš 6008,
+    # Vinjani Donji 5851, Županja 3636 = 21053 products at the fixed
+    # 01:40:27 publication); the Gruda capture (fixture) carries 5764
+    # rows, 5505 keepable. Lower bound only; hand-update after the first
+    # full run.
+    "travelfree": (1, 21_053, 21_053),
     "bipa": (153, 25_458, 3_895_074),
     "zoocity": (66, 8_202, 316_453),
     "petcentar": (28, 17_269, 483_532),
@@ -411,6 +428,12 @@ EXPECTED: dict[str, tuple[int, int, int]] = {
     # webshop store. Hand-update after the first full run (#23, #643
     # pattern); the entry is a documented lower bound.
     "biobio": (1, 3046, 3046),
+    # Slavonija-Bošković (bureksirovic-web/necesrazbojnice-crawler#651).
+    # 145 distinct PJ store tokens in the directory index at probe
+    # 2026-12-16 (1445 published files); per-store counts vary — the
+    # PJ03 Vinkovci capture (fixture) carries 4903 rows. Lower bound
+    # only; hand-update after the first full run (#23/#643 pattern).
+    "boskovic": (1, 4903, 4903),
     # Ljekarne Diabpharm (bureksirovic-web/necesrazbojnice-crawler#452).
     # Measured on the live site 2026-12-12
     # (evidence/diabpharm/live-measurement.txt): the one shared CSV

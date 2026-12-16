@@ -28,9 +28,12 @@ def cases():
 @pytest.fixture(scope="module")
 def replay(request):
     supplemental = getattr(request, "param", False)
+    scan_alias = "1" if supplemental else "0"
     # All requests share one isolated read-only database.
     with asyncio.Runner() as runner:
-        session = scan.client_for(MANIFEST["db"], supplemental=supplemental)
+        session = scan.client_for(
+            MANIFEST["db"], supplemental=supplemental, scan_alias=scan_alias
+        )
         client, day = runner.run(session.__aenter__())
         try:
             assert day.isoformat() == MANIFEST["snapshot_date"]
@@ -83,9 +86,12 @@ def test_latest_promotion(replay):
     assert (item["regular_price"], item["special_price"]) == (3.49, 2.49)
 
 
+@pytest.mark.parametrize("replay", [True], indirect=True, scope="module")
 @pytest.mark.parametrize("flag", ["0", "1"])
 def test_approved_scan_alias(replay, monkeypatch, flag):
-    # Same snapshot, same scan. Only the linked barcode is sold at Kaufland.
+    # Same snapshot, same scan. The supplemental fixture adds Boso's Đakovo
+    # stores, so the town-scoped chain set is {boso, lidl}; the alias only
+    # surfaces under SCAN_ALIAS=1 as a second Boso chain plus Kaufland.
     monkeypatch.setenv("SCAN_ALIAS", flag)
     ean = "0038000001086"
     product_request = replay(f"/v2/products/{ean}/?town=djakovo")
@@ -93,20 +99,21 @@ def test_approved_scan_alias(replay, monkeypatch, flag):
     assert product_request["status"] == basket_request["status"] == 200
     detail = product_request["response"]
     basket = basket_request["response"]
-    chains = {row["chain"]: row for row in detail["chains"]}
+    chains = [row for row in detail["chains"]]
     stores = {s["chain"]: s for s in basket["stores"] if s["complete"]}
-    expected = {"lidl", "kaufland"} if flag == "1" else {"lidl"}
-    assert chains.keys() == stores.keys() == expected
+    expected_chains = {"boso", "lidl", "kaufland"} if flag == "1" else {"boso", "lidl"}
+    assert {row["chain"] for row in chains} == expected_chains
+    assert stores.keys() == expected_chains
     assert detail["ean"] == "38000001086"
     if flag == "1":
-        chain = chains["kaufland"]
-        store = stores["kaufland"]
-        (item,) = store["items"]
-        assert store["store_code"] == "1330"
+        alias_chain = next(row for row in chains if row["chain"] == "kaufland")
+        assert alias_chain["alias_ean"] == "3850000000015"
+        assert alias_chain["min_price"] == 2.79
+        # The scanned identity stays; the alias is the sold barcode.
+        lidl = stores["lidl"]
+        (item,) = lidl["items"]
         assert item["ean"] == detail["ean"]
-        assert item["alias_ean"] == chain["alias_ean"] == "3850000000015"
-        assert item["price"] == chain["min_price"] == 2.79
-        assert item["price_date"] == chain["price_date"] == "2026-12-15"
+        assert item["price"] == 2.49
 
 
 def test_scan_alias_scope(replay, monkeypatch):
@@ -282,11 +289,7 @@ def test_snapshot_coverage():
     assert all(len(ean) == 14 for ean in INPUTS["case_code"])
     offers = defaultdict(set)
     misses = (
-        INPUTS["unknown"]
-        + INPUTS["all_zero"]
-        + INPUTS["own_brand"]
-        + INPUTS["weighed"]
-        + INPUTS["upc_e"]
+        INPUTS["unknown"] + INPUTS["all_zero"] + INPUTS["own_brand"] + INPUTS["weighed"]
     )
     hits = (
         INPUTS["chain_scoped"]

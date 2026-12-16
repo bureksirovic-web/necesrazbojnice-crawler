@@ -62,13 +62,17 @@ TRUNCATE
     public.users
 RESTART IDENTITY CASCADE;
 
--- chains (SERIAL ids; never pin ids — fold_visibility inserts more chains)
-INSERT INTO public.chains (code) VALUES
-    ('lidl'), ('konzum'), ('ntl'), ('studenac'), ('tommy'), ('boso');
+-- chains (SERIAL ids; never pin ids — fold_visibility inserts more chains).
+-- The crawler#645 stage-2 cart seed (cjena_seed_stage2.sql) offsets its own
+-- chains to ids >= 100000 and re-points these six codes at those offsets, so
+-- the base seed's low chain ids must not collide with the offset range.
+INSERT INTO public.chains (id, code) VALUES
+    (1, 'lidl'), (2, 'konzum'), (3, 'ntl'), (4, 'studenac'), (5, 'tommy'), (6, 'boso');
+SELECT setval(pg_get_serial_sequence('public.chains', 'id'), 6);
 
 -- stores (earth_point GENERATED from lat/lon; every store geocoded)
-INSERT INTO public.stores (chain_id, code, city, zipcode, lat, lon)
-SELECT c.id, v.code, v.city, v.zipcode, v.lat, v.lon
+INSERT INTO public.stores (id, chain_id, code, city, zipcode, lat, lon)
+SELECT row_number() OVER (ORDER BY c.code, v.code) + 1000, c.id, v.code, v.city, v.zipcode, v.lat, v.lon
 FROM (VALUES
     ('lidl', 'L1', 45.8115, 15.9594, 'Zagreb', '10000'),
     ('lidl', 'L2', 45.8255, 15.9639, 'Zagreb', '10000'),

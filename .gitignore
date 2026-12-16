@@ -23,3 +23,7 @@ output/
 
 # Configuration
 .env
+node_modules/
+
+# pytest --basetemp scratch dirs
+.pytest-*/

@@ -41,11 +41,15 @@ CHAIN_CATEGORIES: dict[str, str] = {
     "bipa": "drugstore",
     # Bio& bio: organic grocery chain (hr#902 coverage sweep #884).
     "biobio": "grocery",
+    # Slavonija-Bošković: grocery chain, 150+ stores (hr#903).
+    "boskovic": "grocery",
     "boso": "grocery",
     "branka": "grocery",
     "brodokomerc": "grocery",
     "bure": "grocery",
     "dm": "drugstore",
+    # Djelo: Šibenik-hinterland grocery chain (hr#916).
+    "djelo": "grocery",
     "djelo_vodice": "grocery",
     "dukat": "grocery",
     "eurospin": "grocery",
@@ -64,6 +68,10 @@ CHAIN_CATEGORIES: dict[str, str] = {
     "petcentar": "grocery",
     "petrol": "grocery",
     "pivac": "grocery",
+    # Mesnice Ravlić: butcher chain (hr#912).
+    "ravlic": "grocery",
+    # Travel FREE: duty-free/travel shops (hr#905).
+    "travelfree": "grocery",
     "plodine": "grocery",
     "ribola": "grocery",
     "roto": "grocery",

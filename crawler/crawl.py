@@ -12,6 +12,7 @@ from crawler.store.boso import BosoCrawler
 from crawler.store.branka import BrankaCrawler
 from crawler.store.brodokomerc import BrodokomercCrawler
 from crawler.store.bure import BureCrawler
+from crawler.store.djelo import DjeloCrawler
 from crawler.store.djelo_vodice import DjeloVodiceCrawler
 from crawler.store.dm import DmCrawler
 from crawler.store.dubrovnik import DubrovnikCrawler
@@ -34,6 +35,8 @@ from crawler.store.ntl import NtlCrawler
 from crawler.store.output import ChainWriter, copy_archive_info, create_archive
 from crawler.store.petcentar import PetCentarCrawler
 from crawler.store.pivac import PivacCrawler
+from crawler.store.ravlic import RavlicCrawler
+from crawler.store.travelfree import TravelfreeCrawler
 from crawler.store.plodine import PlodineCrawler
 from crawler.store.ribola import RibolaCrawler
 from crawler.store.roto import RotoCrawler
@@ -87,6 +90,7 @@ from crawler.store.krapina import KrapinaCrawler
 from crawler.store.krizevci import KrizevciCrawler
 from crawler.store.aromatica import AromaticaCrawler
 from crawler.store.biobio import BiobioCrawler
+from crawler.store.boskovic import BoskovicCrawler
 from crawler.store.links import LinksCrawler
 from crawler.store.lepes import LepesCrawler
 from crawler.store.ljekarna_rijeka import LjekarnaRijekaCrawler
@@ -307,6 +311,28 @@ CRAWLERS = {
     # one daily webshop CSV, no EANs on the feed (0/3046 measured
     # 2026-12-15); registered with the adapter file in the same change.
     BiobioCrawler.CHAIN: BiobioCrawler,
+    # Slavonija-Bošković (slavonija-boskovic.hr) grocery price-list
+    # adapter (bureksirovic-web/necesrazbojnice-crawler#651, mirrors
+    # hr#903): per-store daily CSVs from the cjenici directory index;
+    # registered with the adapter file in the same change.
+    BoskovicCrawler.CHAIN: BoskovicCrawler,
+    # Mesnice Ravlić (ravlic.com) butcher price-list adapter
+    # (bureksirovic-web/necesrazbojnice-crawler#659, mirrors hr#912):
+    # per-store daily CSVs from the /cjenici index, _robe_ files only,
+    # OIB pinned; registered with the adapter file in the same change.
+    RavlicCrawler.CHAIN: RavlicCrawler,
+    # Travel FREE (travelfree.hr) duty-free price-list adapter
+    # (bureksirovic-web/necesrazbojnice-crawler#663, mirrors hr#905):
+    # homepage shop-list stores, fixed-time (01:40:27) daily CSV probe
+    # with 30-day backscan; cjenik index pages render empty (broken module
+    # scan); registered with the adapter file in the same change.
+    TravelfreeCrawler.CHAIN: TravelfreeCrawler,
+    # Djelo (djelo.hr, OIB 62613135937) Šibenik-hinterland grocery
+    # price-list adapter (bureksirovic-web/necesrazbojnice-crawler#657,
+    # mirrors hr#916): per-store daily CSVs from the cjenik.djelo.hr
+    # directory index; distinct OIB from djelo_vodice, both load; registered
+    # with the adapter file in the same change.
+    DjeloCrawler.CHAIN: DjeloCrawler,
     # Ljekarne Diabpharm price-list adapter
     # all retail units; registered per the chain census of 2026-12-11
     # with the adapter file, the two verified store rows in

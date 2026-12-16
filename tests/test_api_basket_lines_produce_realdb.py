@@ -160,11 +160,11 @@ def test_owner_eight_line_basket_kaufland_djakovo(client, dbq, monkeypatch):
     # listings (0.2 kg vs 0.33 kg) is broken by the existing cheapest-pack
     # ranking, which lands on 0.2 kg.
     mode_rows = dbq(
-        """
+        f"""
         SELECT cp.quantity::text AS qty, count(DISTINCT cp.id) AS n
         FROM public.chain_products cp
         JOIN public.prices pr ON pr.chain_product_id = cp.id
-        WHERE pr.store_id = 2459 AND pr.price_date <= '2026-12-11'
+        WHERE pr.store_id = {store["store_id"]} AND pr.price_date <= '2026-12-11'
           AND (cp.name ILIKE '%čokolino%' OR cp.name ILIKE '%cokolino%')
         GROUP BY cp.quantity::text
         """,
