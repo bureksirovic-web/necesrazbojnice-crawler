@@ -303,3 +303,56 @@ def test_registered_everywhere():
     assert "ravlic" in EXPECTED
     assert CHAIN_CATEGORIES["ravlic"] == "grocery"
     assert CHAIN_DISPLAY_NAMES["ravlic"] == "Mesnice Ravlić"
+
+
+def test_fixture_byte_integrity():
+    # Luna FIX round 1 (PR #660): the fixture IS the recorded capture —
+    # pin its sha256 so any drift from the byte-for-byte capture fails.
+    import hashlib
+
+    digest = hashlib.sha256(open(SAMPLE, "rb").read()).hexdigest()
+    assert digest == "c96944b3c707abaf55d710de9717efb97a24cdf09b5bb0cd3fe997cc3925b1fa"
+
+
+def test_index_tiebreaks_same_time_by_file_id():
+    # Luna FIX round 1 (PR #660): date AND time equal — the higher file id
+    # wins deterministically, never the first index link.
+    crawler = RavlicCrawler()
+    low_id = "https://ravlic.com/cjenici/" + fname(
+        "38495941444", "Ive-Tijardovica-4a-OSIJEK", "006", "000027", "20261210", "0400"
+    )
+    high_id = "https://ravlic.com/cjenici/" + fname(
+        "38495941444", "Ive-Tijardovica-4a-OSIJEK", "006", "000099", "20261210", "0400"
+    )
+    # Low-id link listed FIRST: the file-id tie-break must still pick high.
+    entries = crawler.get_index_page(
+        index_html([low_id, high_id]), datetime.date(2026, 12, 15)
+    )
+    assert entries == [
+        (
+            high_id,
+            "38495941444_mesnica_Ive-Tijardovica-4a-OSIJEK_006_robe_000099_20261210_0400.csv",
+        )
+    ]
+
+
+def test_index_rejects_foreign_host_with_matching_path():
+    # Luna FIX round 1 (PR #660): a scheme-relative foreign-host link whose
+    # path matches the published shape is refused by the host check before
+    # selection.
+    crawler = RavlicCrawler()
+    foreign = "//evil.example.com/cjenici/" + fname(
+        "38495941444", "Ive-Tijardovica-4a-OSIJEK", "006", "000027", "20261210", "0400"
+    )
+    own = "https://ravlic.com/cjenici/" + fname(
+        "38495941444", "Ive-Tijardovica-4a-OSIJEK", "006", "000027", "20261210", "0400"
+    )
+    entries = crawler.get_index_page(
+        index_html([foreign, own]), datetime.date(2026, 12, 15)
+    )
+    assert entries == [
+        (
+            own,
+            "38495941444_mesnica_Ive-Tijardovica-4a-OSIJEK_006_robe_000027_20261210_0400.csv",
+        )
+    ]

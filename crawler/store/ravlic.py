@@ -246,7 +246,7 @@ class RavlicCrawler(BaseCrawler):
         wanted date, tie-breaking same-day files by the filename timestamp
         (#658 r1 pattern)."""
         soup = BeautifulSoup(html, "html.parser")
-        best: dict[str, tuple[datetime.datetime, str, str]] = {}
+        best: dict[str, tuple[tuple[datetime.datetime, int], str, str]] = {}
         for link in soup.select("a[href]"):
             href = str(link["href"]).strip()
             if not href:
@@ -255,6 +255,11 @@ class RavlicCrawler(BaseCrawler):
                 logger.debug(f"Skipping index link with path traversal: {href}")
                 continue
             url = urljoin(self.INDEX_URL + "/", href)
+            # Luna FIX round 1 (PR #660): host validated FIRST (scheme,
+            # exact allowlisted host, no credentials, default port), then
+            # the exact /cjenici/ path shape, then the file name and OIB —
+            # a foreign-host link with a matching path never reaches
+            # selection.
             if not self._is_chain_url(url):
                 continue
             parts = urlsplit(url)
@@ -291,10 +296,14 @@ class RavlicCrawler(BaseCrawler):
                 continue
             if published.date() > date:
                 continue
+            # Luna FIX round 1 (PR #660): deterministic tie-break — when
+            # date AND time are equal, the higher file id wins (never the
+            # first index link).
             key = m.group("store_id")
+            stamp = (published, int(m.group("fileid")))
             current = best.get(key)
-            if current is None or published > current[0]:
-                best[key] = (published, url, file_name)
+            if current is None or stamp > current[0]:
+                best[key] = (stamp, url, file_name)
         if not best:
             raise ValueError(
                 f"{self.CHAIN}: no price-list files on or before {date} in {self.INDEX_URL}"
