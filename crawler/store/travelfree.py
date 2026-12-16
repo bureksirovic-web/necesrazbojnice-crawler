@@ -325,10 +325,10 @@ class TravelfreeCrawler(BaseCrawler):
         of the observed 01:38:00-01:48:59 band (660 HEADs) — verified
         2026-12-16 the four stores publish at 01:40:27/01:42:35/01:44:01/
         01:44:28, so the band covers every observed second; (3) the
-        fixed-time backscan over prior days up to the retention window
-        (<=30 HEADs, before the expensive sweep); (4) a second-granular
-        sweep of the full 01:00-02:00 hour (3600 HEADs, ~10 min on the
-        pool), only when the band AND the backscan missed.
+        fixed-time backscan over prior days (<=30 HEADs), remembered not
+        returned — today's file is newer; (4) a second-granular sweep of the
+        full 01:00-02:00 hour (3600 HEADs, ~10 min on the pool) when the band
+        missed; today's hit wins, else the remembered prior-day file.
         Returns (url, file_name) or None when no
         file resolves (stores without a published price list are skipped).
         """
@@ -376,19 +376,22 @@ class TravelfreeCrawler(BaseCrawler):
         found = _best(band_stamps)
         if found is not None:
             return found
-        # (3) Fixed-time backscan over prior days (newest-on-or-before), BEFORE
-        # the expensive hour sweep (Luna #664 r4): a store that published on a
-        # prior day resolves in <=30 HEADs without the 3600-HEAD hour sweep.
+        # (3) Fixed-time backscan over prior days. Remembered, not returned
+        # yet (Luna #664 r5): today's file — even one published outside the
+        # observed band — is newer than any prior day, so the hour sweep below
+        # must run before we fall back to a prior-day file.
+        prior: tuple[str, str] | None = None
         for back in range(1, RETENTION_DAYS):
             day = date - datetime.timedelta(days=back)
             res = _hit(day.strftime("%d%m%Y") + FIXED_TIME)
             if res is not None:
                 url = res[1]
-                return url, url.rsplit("/", 1)[-1]
+                prior = (url, url.rsplit("/", 1)[-1])
+                break
         # (4) Full-hour SECOND sweep (3600 HEADs, ~10 min on the pool), only
-        # when the band AND the prior-day backscan missed: catches drift to any
-        # second of 01:00-02:00 (Luna #664 r3: a :00-only minute sweep would
-        # miss 01:20:35).
+        # when the band missed: catches drift to any second of 01:00-02:00
+        # (Luna #664 r3: a :00-only minute sweep would miss 01:20:35). Today's
+        # hit wins over the remembered prior-day file (newest-on-or-before).
         hour_stamps = [
             f"{day0}{h:02d}{m:02d}{s:02d}"
             for h in FALLBACK_HOURS
@@ -398,7 +401,7 @@ class TravelfreeCrawler(BaseCrawler):
         found = _best(hour_stamps)
         if found is not None:
             return found
-        return None
+        return prior
 
     def parse_store_from_name(self, store_name: str) -> Store:
         return Store(
