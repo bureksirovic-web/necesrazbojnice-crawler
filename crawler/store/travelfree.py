@@ -24,8 +24,8 @@ Selection per store: probe ``<Store>_<date>014027.csv`` for the wanted
 date and go back day by day up to 30 days (the module's stated retention),
   newest-on-or-before wins; if the fixed time misses on the wanted date, a
   bounded fallback catches drift: a second-granular sweep of the observed
-  01:38:00-01:48:59 publication band, then a minute-granular sweep of the
-  full 01:00:00-02:00:00 hour (Luna #664 r1 finding 1).
+  01:40:00-01:44:59 publication band, then a second-granular sweep of the
+  full 01:00:00-02:00:00 hour (Luna #664 r1/r3 findings).
 
 File schema (measured byte-for-byte on the Gruda 2026-12-16 capture,
 tests/fixtures/travelfree/sample.csv): UTF-8 WITH BOM, quoted, ","
@@ -246,8 +246,11 @@ class TravelfreeCrawler(BaseCrawler):
         # CSVs are the NN 132/2026 public price lists. So the exact
         # published CSV prefix is allowed; everything outside it stays
         # strict fail-closed robots.
-        prefix = "/modules/vtanchorprice/output/"
-        if urlsplit(url).path.startswith(prefix):
+        # Only the exact published CSV path shape is allowed without the
+        # parser; every other URL under the prefix (and everything else) goes
+        # through the strict fail-closed parser.
+        path = urlsplit(url).path
+        if self.PATH_PATTERN.match(path):
             return True
         parser = self._robots.get(urlsplit(url).netloc)
         if parser is None:
@@ -322,7 +325,7 @@ class TravelfreeCrawler(BaseCrawler):
 
         Ordered cheapest-first on the wanted date (Luna #664 r2): (1) the
         fixed publication time 01:40:27 (1 HEAD); (2) a second-granular sweep
-        of the observed 01:38:00-01:48:59 band (660 HEADs) — verified
+        of the observed 01:40:00-01:44:59 band (300 HEADs) — verified
         2026-12-16 the four stores publish at 01:40:27/01:42:35/01:44:01/
         01:44:28, so the band covers every observed second; (3) the
         fixed-time backscan over prior days (<=30 HEADs), remembered not
@@ -345,7 +348,7 @@ class TravelfreeCrawler(BaseCrawler):
             return None
 
         def _best(stamps: list[str]) -> tuple[str, str] | None:
-            # The sweeps are the expensive part (660 band HEADs); run them on
+            # The sweeps are the expensive part (300 band HEADs); run them on
             # a small pool so wall-clock is ~1/12 of serial. _with_retry's
             # per-call throttle still paces each request.
             best: tuple[datetime.datetime, str] | None = None
@@ -370,7 +373,7 @@ class TravelfreeCrawler(BaseCrawler):
         band_stamps = [
             f"{day0}{h:02d}{m:02d}{s:02d}"
             for h in FALLBACK_HOURS
-            for m in range(38, 49)
+            for m in range(40, 45)
             for s in range(60)
         ]
         found = _best(band_stamps)
