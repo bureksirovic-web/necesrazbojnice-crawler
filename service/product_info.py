@@ -113,6 +113,16 @@ CANONICAL_NUTRIENT_KEYS = (
 #: Canonical ``per`` value; Open Food Facts "100g/100ml" normalises to this.
 CANONICAL_PER = "100 g/ml"
 
+# cr#632: OFF attribution + ODbL share-alike note (parent DECISION on
+# cr#632, binding Croatian wording). Shipped with every OFF-sourced record
+# for display; the API exposes them alongside the facts.
+OFF_ATTRIBUTION_HR = "Izvor: Open Food Facts (www.openfoodfacts.org), licenca ODbL"
+OFF_ODBL_NOTE_HR = (
+    "Baza podataka preuzeta je iz Open Food Facts pod licencom Open Database "
+    "License (ODbL). Ako se ovaj dio baze dijeli ili prerađuje, Derivirana baza "
+    "mora se objaviti pod istom licencom ODbL (share-alike)."
+)
+
 
 def canonical_ean(ean: str | None) -> str | None:
     """The canonical product_info key for ``ean``, or None if not a real EAN.
@@ -379,6 +389,42 @@ def merge_product_info(
 
     if not record.keys() - {"ean"}:
         return None  # no fact at all for this EAN
+
+    # --- cr#632: OFF attribution, licence and check_pack ---------------------
+    # Shipped with every OFF-contributing record: attribution + ODbL note for
+    # display, and the check_pack flag when OFF allergens are present (they
+    # always carry it). filter_for_display exposes them after clearance.
+    off_blob = off.get("sources") if off else None
+    if isinstance(off_blob, str):
+        try:
+            off_blob = json.loads(off_blob)
+        except (ValueError, TypeError):
+            off_blob = None
+    off_contributed = any(
+        (isinstance(v, dict) and v.get("source") == "off")
+        # cr#632 Luna r4: nutrition provenance is nested —
+        # sources["nutrition"][nutrient]["source"] == "off" counts too.
+        or (
+            field == "nutrition"
+            and isinstance(v, dict)
+            and any(
+                isinstance(nut, dict) and nut.get("source") == "off"
+                for nut in v.values()
+            )
+        )
+        for field, v in sources.items()
+    ) or any(f in record for f in _IMAGE_FIELDS)
+    if off_contributed:
+        record["attribution"] = OFF_ATTRIBUTION_HR
+        record["database_license"] = "ODbL 1.1"
+        record["database_license_note"] = OFF_ODBL_NOTE_HR
+        if (
+            isinstance(off_blob, dict)
+            and off_blob.get("check_pack")
+            and record.get("allergens")
+        ):
+            record["check_pack"] = True
+
     record["sources"] = sources
     return record
 
@@ -445,6 +491,20 @@ async def fetch_product_info(pool: Any, ean: str | None) -> dict[str, Any] | Non
                 data[key] = None
     if data.get("updated_at") is not None:
         data["updated_at"] = data["updated_at"].isoformat()
+    # cr#632 Luna r6: the direct importer->display path stores the OFF
+    # attribution / ODbL licence / share-alike note / check_pack inside the
+    # sources blob (product_info has no dedicated columns). Lift them to the
+    # record top level so filter_for_display exposes them like the merge path.
+    src_blob = data.get("sources")
+    if isinstance(src_blob, dict):
+        for key in (
+            "attribution",
+            "database_license",
+            "database_license_note",
+            "check_pack",
+        ):
+            if key in src_blob and key not in data:
+                data[key] = src_blob[key]
     return data
 
 
@@ -525,6 +585,20 @@ def filter_for_display(
         return None
     sources = record.get("sources") or {}
     out: dict[str, Any] = {"ean": record["ean"]}
+    # cr#632: attribution, database licence and check_pack are OFF-sourced
+    # (public right) — exposed unconditionally when present. They may sit at
+    # the record top level (merge path) or inside the sources blob (the
+    # direct importer path, before fetch_product_info lifts them).
+    for field in (
+        "attribution",
+        "database_license",
+        "database_license_note",
+        "check_pack",
+    ):
+        if field in record:
+            out[field] = record[field]
+        elif isinstance(sources, dict) and field in sources:
+            out[field] = sources[field]
     for field in _LABEL_FIELDS:
         if field not in record:
             continue
