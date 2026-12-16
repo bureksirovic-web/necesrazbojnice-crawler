@@ -64,8 +64,14 @@ from crawler.store.photo_store import (  # noqa: E402
     PHOTO_UPSERT_SQL,
     PhotoStore,
     PhotoStoreError,
+    _VALID_EXTENSIONS,
+    _file_sha256,
+    _is_valid_image,
     is_valid_ean,
+    is_valid_source,
     off_licence_from_metadata,
+    original_path,
+    thumb_path,
     validate_photo_root,
 )
 
@@ -112,15 +118,22 @@ def coverage_counts(photo_eans: set[str], priced_eans: set[str]) -> tuple[int, i
     return (len(photo_eans & priced_eans), len(priced_eans))
 
 
-def stored_progress_eans(root: Path) -> set[str]:
-    """EANs the photo store has already indexed in ``<root>/progress.jsonl``.
+def _stored_pair_is_valid(path: Path, thumb: Path, sha256: str) -> bool:
+    """A cache hit can still have a readable header but truncated pixels."""
+    try:
+        return (
+            _file_sha256(path) == sha256
+            and _is_valid_image(path)
+            and _is_valid_image(thumb)
+        )
+    except OSError:
+        return False
 
-    Luna FIX (PR #669): coverage must count photos stored by EARLIER runs
-    too — the store is resumable and appends one progress line per successful
-    fetch, so the staged photo index is the union of this run's records and
-    the log. A missing/unreadable log yields the empty set (fresh root).
-    """
-    log = Path(root) / "progress.jsonl"
+
+def stored_progress_eans(root: Path) -> set[str]:
+    """Logged EANs with an intact original and thumbnail from the same source."""
+    root = root.resolve()
+    log = root / "progress.jsonl"
     eans: set[str] = set()
     try:
         with open(log, encoding="utf-8") as fh:
@@ -132,8 +145,22 @@ def stored_progress_eans(root: Path) -> set[str]:
                     record = json.loads(line)
                 except json.JSONDecodeError:
                     continue
-                ean = record.get("ean")
-                if isinstance(ean, str) and ean:
+                if not isinstance(record, dict) or not all(
+                    isinstance(record.get(key), str)
+                    for key in ("ean", "source", "path", "thumb", "sha256")
+                ):
+                    continue
+                ean, source = record["ean"], record["source"]
+                if ean in eans or not is_valid_ean(ean) or not is_valid_source(source):
+                    continue
+                # Only read the store's own paths, never arbitrary log targets.
+                path, thumb = Path(record["path"]), Path(record["thumb"])
+                if (
+                    path.suffix in _VALID_EXTENSIONS
+                    and path == original_path(root, source, ean, path.suffix)
+                    and thumb == thumb_path(root, ean, source)
+                    and _stored_pair_is_valid(path, thumb, record["sha256"])
+                ):
                     eans.add(ean)
     except OSError:
         return set()
@@ -357,6 +384,9 @@ def main() -> int:
                 rec = store.fetch(ean, OFF_SOURCE, image_url, licence=licence)
             except Exception as exc:  # noqa: BLE001 - dry run reports, never aborts
                 print(f"  {ean}: store failed ({exc})", file=sys.stderr)
+                continue
+            if not _stored_pair_is_valid(rec.path, rec.thumb_path, rec.sha256):
+                print(f"  {ean}: invalid stored photo or thumbnail", file=sys.stderr)
                 continue
             records.append(rec)
             if len(records) >= args.limit:

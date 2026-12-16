@@ -16,8 +16,10 @@ import sys
 from pathlib import Path
 
 import httpx
+import pytest
 
 from crawler.store.locator import LocatorHttp
+from tests.test_photo_store import _mock_transport, _png_bytes, _store
 
 EAN = "9008700124195"
 OFF_PAGE_URL = f"https://world.openfoodfacts.org/product/{EAN}"
@@ -216,19 +218,58 @@ def test_coverage_counts_multiple_sources_once_per_priced_ean():
     assert coverage_counts(photo_eans, priced_eans) == (2, 3)
 
 
-def test_stored_progress_eans_counts_earlier_runs(tmp_path):
-    """Luna FIX (PR #669): the coverage numerator must include photos stored
-    by EARLIER runs — the staged photo index is <root>/progress.jsonl, so an
-    EAN fetched in a previous run (not in this run's records) still counts."""
+@pytest.fixture
+def stored_photo(tmp_path):
+    url = "https://off388.example/a.png"
+    with _store(
+        tmp_path, _mock_transport({url: _png_bytes()}), min_interval=0
+    ) as store:
+        return store.fetch(EAN, "off", url)
+
+
+def test_stored_progress_eans_counts_earlier_runs(tmp_path, stored_photo):
+    """A real earlier fetch counts, but a log entry alone is insufficient."""
     from scripts.photo_store_dryrun import stored_progress_eans
 
-    (tmp_path / "progress.jsonl").write_text(
-        '{"ean": "1111111111111", "source": "off", "cached": true}\n'
-        '{"ean": "2222222222222", "source": "off", "cached": false}\n'
-        "not-json\n",
-        encoding="utf-8",
-    )
-    assert stored_progress_eans(tmp_path) == {"1111111111111", "2222222222222"}
+    with (tmp_path / "progress.jsonl").open("a", encoding="utf-8") as log:
+        log.write('not-json\n{"ean": "1111111111111", "source": "off"}\n')
+    assert stored_progress_eans(tmp_path) == {EAN}
+
+
+@pytest.mark.parametrize("field", ["path", "thumb_path"])
+@pytest.mark.parametrize("damage", ["deleted", "corrupt"])
+def test_stored_progress_eans_requires_both_files(
+    tmp_path, stored_photo, field, damage
+):
+    from scripts.photo_store_dryrun import stored_progress_eans
+
+    path = getattr(stored_photo, field)
+    if damage == "deleted":
+        path.unlink()
+    else:
+        path.write_bytes(b"broken image")
+    assert stored_progress_eans(tmp_path) == set()
+
+
+def test_stored_progress_eans_requires_matching_original(tmp_path, stored_photo):
+    from scripts.photo_store_dryrun import stored_progress_eans
+
+    stored_photo.path.write_bytes(_png_bytes(40, 30))
+    assert stored_progress_eans(tmp_path) == set()
+
+
+def test_stored_progress_eans_requires_one_intact_source(tmp_path, stored_photo):
+    from scripts.photo_store_dryrun import stored_progress_eans
+
+    url = "https://chain388.example/b.png"
+    with _store(
+        tmp_path, _mock_transport({url: _png_bytes()}), min_interval=0
+    ) as store:
+        chain = store.fetch(EAN, "konzum", url)
+    stored_photo.path.unlink()
+    assert stored_progress_eans(tmp_path) == {EAN}
+    chain.thumb_path.unlink()
+    assert stored_progress_eans(tmp_path) == set()
 
 
 def test_stored_progress_eans_missing_log_is_empty(tmp_path):
@@ -290,6 +331,32 @@ def _main_rc_with_dsn(monkeypatch, tmp_path: Path, root: str, dsn: str) -> int:
         ],
     )
     return dryrun.main()
+
+
+def test_coverage_excludes_truncated_cache_hit(
+    monkeypatch, tmp_path, stored_photo, capsys
+):
+    """The cached PNG header still opens, but its pixels cannot be loaded."""
+    from scripts import photo_store_dryrun as dryrun
+
+    stored_photo.path.write_bytes(stored_photo.path.read_bytes()[:50])
+    store = _store(tmp_path, _mock_transport({}))
+    monkeypatch.setattr(dryrun, "validate_photo_root", lambda root: tmp_path)
+    monkeypatch.setattr(dryrun, "PhotoStore", lambda **kwargs: store)
+    monkeypatch.setattr(dryrun, "read_eans", lambda *args: [EAN])
+    monkeypatch.setattr(
+        dryrun, "resolve_off_metadata", lambda *args: (stored_photo.source_url, None)
+    )
+
+    async def coverage_sets(dsn):
+        return {EAN}, {EAN}
+
+    monkeypatch.setattr(dryrun, "fetch_coverage_sets", coverage_sets)
+    _main_rc_with_dsn(monkeypatch, tmp_path, str(tmp_path), "mock")
+    output = capsys.readouterr()
+    assert "invalid stored photo or thumbnail" in output.err
+    assert "0 photos stored" in output.out
+    assert "overall 0/1 (0.0%); top-1000 0/1 (0.0%)" in output.out
 
 
 def test_dryrun_no_dsn_coverage_mandatory_fails(monkeypatch, tmp_path):
