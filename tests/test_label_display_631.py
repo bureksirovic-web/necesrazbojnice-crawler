@@ -121,9 +121,32 @@ def test_nutrition_filtered_per_nutrient(client):
     nut = r.json()["product_info"]["nutrition"]
     assert nut["energy"] == "200 kJ"  # OFF: public
     assert "fat" not in nut  # konzum: family, anonymous
+    # ``per`` has no provenance entry in RECORD -> withheld (Luna r1 fix).
+    assert "per" not in nut
     r = client.get(f"/v2/products/{EAN}", headers=FAMILY)
     nut = r.json()["product_info"]["nutrition"]
     assert nut["fat"] == "5 g"
+    assert "per" not in nut
+
+
+def test_per_rides_with_its_own_provenance(client):
+    """``per`` is included only when its OWN provenance is present."""
+    from service.product_info import filter_for_display
+    from service.content_display import DisplayPolicy
+
+    rec = {
+        "ean": EAN,
+        "nutrition": {"per": "100 g", "fat": "5 g"},
+        "sources": {
+            "nutrition": {
+                "per": {"source": "off"},
+                "fat": {"source": "off"},
+            }
+        },
+    }
+    out = filter_for_display(rec, DisplayPolicy(), False)
+    assert out is not None
+    assert out["nutrition"]["per"] == "100 g"
 
 
 def test_all_nutrients_denied_omits_key(client):

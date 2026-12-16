@@ -72,3 +72,14 @@ Prove: `.venv/bin/python -B -m pytest --noconftest -q tests/test_content_display
 
 `git revert` — the route reverts to glob+row-licence serving; the migration
 is additive (drop columns if needed).
+## Luna r1 fixes (VERDICT: FIX -> addressed)
+
+1. **P1 fall-through**: selection now picks exactly ONE row (OFF first, then
+   canonical order) and authorises only that row; a denied selection 404s
+   without trying another source's bytes.
+2. **P2 `per` provenance**: `per` is gated like any nutrient — included only
+   when its OWN provenance entry is present and permitted; missing/ambiguous
+   withholds it.
+3. **P2 denial cache**: every photo-route denial (invalid EAN, no rows,
+   denied right, missing asset, hash mismatch) now sends
+   `Cache-Control: private, no-store`.

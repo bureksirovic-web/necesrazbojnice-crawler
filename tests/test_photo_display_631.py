@@ -207,6 +207,34 @@ def test_invalid_session_is_anonymous(client, monkeypatch, tmp_path):
         assert r.status_code == 404
 
 
+def test_denials_are_private_no_store(client, monkeypatch, tmp_path):
+    """Gated and denied responses (including 404s) are private, no-store
+    (Luna r1 finding 3)."""
+    c, root = client
+    _seed(root, "konzum")
+    _db(monkeypatch, root, [SHOP_ROW])
+    r = c.get(f"/v2/products/{EAN}/photo", params={"size": "full"})
+    assert r.status_code == 404
+    assert r.headers["cache-control"] == "private, no-store"
+    # no rows at all -> also denied-cache
+    _db(monkeypatch, root, [])
+    r = c.get(f"/v2/products/{EAN}/photo", params={"size": "full"})
+    assert r.status_code == 404
+    assert r.headers["cache-control"] == "private, no-store"
+
+
+def test_single_row_selection_no_fallthrough(client, monkeypatch, tmp_path):
+    """The SELECTED row is the only authority: OFF row selected, its file
+    missing -> 404 even though the shop row has bytes (Luna r1 finding 1)."""
+    c, root = client
+    _seed(root, "konzum")
+    _db(monkeypatch, root, [OFF_ROW, SHOP_ROW])
+    # No OFF file on disk -> selected OFF row has no asset -> 404.
+    r = c.get(f"/v2/products/{EAN}/photo", params={"size": "full"})
+    assert r.status_code == 404
+    assert r.headers["cache-control"] == "private, no-store"
+
+
 def test_wildcard_ean_rejected(client, monkeypatch, tmp_path):
     c, root = client
     _seed(root, "off")

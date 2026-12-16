@@ -538,15 +538,14 @@ def filter_for_display(
     if isinstance(nutrition, dict):
         nut_prov = sources.get("nutrition") or {}
         kept: dict[str, Any] = {}
+        # ``per`` is gated like any other nutrient: it rides along only when
+        # ITS OWN provenance is present and permitted (Luna r1 finding 2);
+        # missing/ambiguous provenance withholds it.
         for nutrient, value in nutrition.items():
-            if nutrient == "per":
-                continue
             prov = nut_prov.get(nutrient)
             src = prov.get("source") if isinstance(prov, dict) else None
             if src and policy.decide(src, "show_text", family_authenticated).allowed:
                 kept[nutrient] = value
         if kept:
-            if "per" in nutrition:
-                kept["per"] = nutrition["per"]
             out["nutrition"] = kept
     return out

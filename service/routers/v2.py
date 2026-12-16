@@ -5265,9 +5265,15 @@ async def product_photo(
     # finding 1): a wildcard/invalid EAN must never glob- or path-match
     # another product's photo. Both branches reject it identically (404).
     if not is_valid_ean(key):
-        raise HTTPException(status_code=404, detail=f"No photo stored for EAN {ean}")
+        raise HTTPException(
+            status_code=404,
+            detail=f"No photo stored for EAN {ean}",
+            headers={"Cache-Control": "private, no-store"},
+        )
     policy = DisplayPolicy()
     family = is_family_authenticated(request.headers)
+    # Every denial on this route is private, no-store (Luna r1 finding 3).
+    DENIED = {"Cache-Control": "private, no-store"}
     try:
         rows = await _v2db().fetch(
             "SELECT source, sha256, thumb_sha256, licence "
@@ -5276,54 +5282,63 @@ async def product_photo(
         )
     except Exception:  # noqa: BLE001 - no confirmed rows, no serve
         rows = []
-    # Deterministic selection: OFF first, then canonical source order; the
-    # pick is independent of size (cr#631).
+    # Deterministic SELECTION first: OFF first, then canonical source order,
+    # independent of size (cr#631). Exactly ONE row is selected; a denied
+    # selection 404s and never authorises another row's bytes (Luna r1
+    # finding 1).
     ordered = sorted(
         rows, key=lambda r: (0 if r["source"] == "off" else 1, r["source"])
     )
+    if not ordered:
+        raise HTTPException(
+            status_code=404, detail=f"No photo stored for EAN {ean}", headers=DENIED
+        )
+    row = ordered[0]
+    source = row["source"]
+    decision = policy.decide(source, "show_image", family)
+    if not decision.allowed:
+        raise HTTPException(
+            status_code=404, detail=f"No photo stored for EAN {ean}", headers=DENIED
+        )
     root = Path(settings.photo_root)
-    for row in ordered:
-        source = row["source"]
-        decision = policy.decide(source, "show_image", family)
-        if not decision.allowed:
-            continue
-        if size == "thumb":
-            path = resolve_thumb(root, source, key)
-            want = row["thumb_sha256"]
-            if not want:
-                # cr#631: missing thumbnail metadata fails closed until the
-                # controlled staging backfill populates thumb_sha256.
-                raise HTTPException(
-                    status_code=404, detail=f"No indexed photo for EAN {ean}"
-                )
-        else:
-            path = resolve_original(root, source, key)
-            want = row["sha256"]
-        if path is None:
-            # Missing asset for the AUTHORISED row: 404, never switch sources.
+    if size == "thumb":
+        path = resolve_thumb(root, source, key)
+        want = row["thumb_sha256"]
+        if not want:
+            # cr#631: missing thumbnail metadata fails closed until the
+            # controlled staging backfill populates thumb_sha256.
             raise HTTPException(
-                status_code=404, detail=f"No photo stored for EAN {ean}"
+                status_code=404,
+                detail=f"No indexed photo for EAN {ean}",
+                headers=DENIED,
             )
-        data = path.read_bytes()
-        if hashlib.sha256(data).hexdigest() != want:
-            # Corruption or replacement during serving: the bytes are not the
-            # indexed provenance.
-            raise HTTPException(
-                status_code=404, detail=f"No indexed photo for EAN {ean}"
-            )
-        media_type = _PHOTO_MEDIA_TYPES.get(
-            path.suffix.lower(), "application/octet-stream"
+    else:
+        path = resolve_original(root, source, key)
+        want = row["sha256"]
+    if path is None:
+        # Missing asset for the SELECTED row: 404, never switch sources.
+        raise HTTPException(
+            status_code=404, detail=f"No photo stored for EAN {ean}", headers=DENIED
         )
-        licence = row["licence"] or license_for(source)
-        return Response(
-            content=data,
-            media_type=media_type,
-            headers={
-                "Cache-Control": policy.cache_control(source),
-                "X-Photo-Licence": licence,
-            },
+    data = path.read_bytes()
+    if hashlib.sha256(data).hexdigest() != want:
+        # Corruption or replacement during serving: the bytes are not the
+        # indexed provenance.
+        raise HTTPException(
+            status_code=404,
+            detail=f"No indexed photo for EAN {ean}",
+            headers=DENIED,
         )
-    raise HTTPException(status_code=404, detail=f"No photo stored for EAN {ean}")
+    media_type = _PHOTO_MEDIA_TYPES.get(path.suffix.lower(), "application/octet-stream")
+    licence = row["licence"] or license_for(source)
+    return Response(
+        content=data,
+        media_type=media_type,
+        headers={
+            "Cache-Control": policy.cache_control(source),
+            "X-Photo-Licence": licence,
+        },
+    )
 
 
 @router.get(
