@@ -372,6 +372,21 @@ async def lifespan(app: FastAPI):
             if not settings.skip_create_tables:
                 await db.create_tables()
         await v2_db.connect()
+        if os.getenv("SCAN_ALIAS") == "1":
+            # Use the serving pool. An old, unvalidated #652 table or missing
+            # SELECT grant must stop activation before the first request.
+            ready = await v2_db.fetchrow("""
+                SELECT 1 AS ready
+                FROM pg_catalog.pg_trigger t
+                WHERE t.tgrelid = 'cjena.product_equiv'::regclass
+                  AND t.tgname = 'product_equiv_publication'
+                  AND t.tgenabled IN ('O', 'A')
+                  AND has_table_privilege(t.tgrelid, 'SELECT')
+            """)
+            if ready is None:
+                raise RuntimeError(
+                    "Run the scan alias rollout before enabling SCAN_ALIAS"
+                )
         await _warn_if_search_index_missing()
         if settings.reg_db_dsn.strip():
             await reg_db.connect()

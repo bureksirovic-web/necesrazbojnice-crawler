@@ -1,0 +1,147 @@
+diff --git a/web/app/scan/resolve/route.ts b/web/app/scan/resolve/route.ts
+index 031bc3c..2fedf02 100644
+--- a/web/app/scan/resolve/route.ts
++++ b/web/app/scan/resolve/route.ts
+@@ -294,15 +294,15 @@ export async function GET(request: Request) {
+   const basket = await getBasketPrices(town, [{ ean: matchedEan, qty: 1 }]);
+   if (basket.mockMode || basket.error) return outageResponse();
+
+-  // hr#1788 (SCAN S8): the chain-published 30-day low joins by chainCode
+-  // (detail.perChain[].akcija?.best_price_30). Observed history NEVER
+-  // substitutes for the chain-published low; a chain that published none
+-  // stays absent.
+-  const publishedLowByChain = new Map<string, number>();
++  // A chain can sell both codes. A missing published low stays missing.
++  const offerKey = (chain: string, alias?: string) =>
++    JSON.stringify([chain, alias ?? matchedEan]);
++  const publishedLows = new Map<string, number>();
+   for (const chain of detail.perChain ?? []) {
+     const low = chain.akcija?.best_price_30;
+-    if (low != null && Number.isFinite(low) && !publishedLowByChain.has(chain.chainCode)) {
+-      publishedLowByChain.set(chain.chainCode, low);
++    const key = offerKey(chain.chainCode, chain.alias_ean);
++    if (low != null && Number.isFinite(low) && !publishedLows.has(key)) {
++      publishedLows.set(key, low);
+     }
+   }
+
+@@ -313,12 +313,13 @@ export async function GET(request: Request) {
+     const cell = row.cells.find((c) => eanIdentity(c.ean) === eanIdentity(matchedEan));
+     const price = cell?.price;
+     if (price == null || !Number.isFinite(price) || row.latestDate == null) return [];
+-    const low = publishedLowByChain.get(row.chainCode);
++    const low = publishedLows.get(offerKey(row.chainCode, cell?.alias_ean));
+     return [{
+       id: row.store.id,
+       // hr#1789 (SCAN S10): the offering store's key, explicit so the scan
+       // oracle pins this row to one archive row (price, date, store).
+       storeId: row.store.id,
++      ...(cell?.alias_ean ? { alias_ean: cell.alias_ean } : {}),
+       chainCode: row.chainCode,
+       name: row.store.name,
+       price,
+@@ -343,9 +344,10 @@ export async function GET(request: Request) {
+       // stays out; when nothing qualifies the panel shows the unavailable
+       // state (empty rows), never an undated price.
+       if (!Number.isFinite(chain.min) || chain.latestDate == null) continue;
+-      const low = publishedLowByChain.get(chain.chainCode);
++      const low = publishedLows.get(offerKey(chain.chainCode, chain.alias_ean));
+       rows.push({
+-        id: `chain:${chain.chainCode}`,
++        id: chain.alias_ean ? `chain:${chain.chainCode}:${chain.alias_ean}` : `chain:${chain.chainCode}`,
++        ...(chain.alias_ean ? { alias_ean: chain.alias_ean } : {}),
+         chainCode: chain.chainCode,
+         // hr#1788 Luna FIX 3: the chain's DISPLAY name from the detail data;
+         // absent when the API served none — never the raw chainCode.
+diff --git a/web/lib/api.ts b/web/lib/api.ts
+index 9b763b3..a81b19e 100644
+--- a/web/lib/api.ts
++++ b/web/lib/api.ts
+@@ -1413,6 +1413,7 @@ export interface V2CanonicalPackWire {
+ }
+
+ interface V2ChainRow {
++  alias_ean?: string;
+   chain: string;
+   brand?: string | null;
+   chain_name: string | null;
+@@ -1586,6 +1587,7 @@ interface V2History {
+ }
+
+ interface V2BasketItem {
++  alias_ean?: string;
+   ean: string;
+   price: number | null;
+   unit_price: number | null;
+@@ -3486,6 +3488,7 @@ async function getProductDetailUncached(
+               const facts = canonicalOfferFacts(r);
+               return {
+                 chainCode: r.chain,
++                ...(r.alias_ean ? { alias_ean: r.alias_ean } : {}),
+                 // hr#1788 Luna FIX 3: the wire's chain display name.
+                 chainName: r.chain_name ?? null,
+                 min,
+@@ -3524,6 +3527,7 @@ async function getProductDetailUncached(
+               : null;
+             return {
+               chainCode: r.chain,
++              ...(r.alias_ean ? { alias_ean: r.alias_ean } : {}),
+               // hr#1788 Luna FIX 3: the wire's chain display name.
+               chainName: r.chain_name ?? null,
+               min,
+@@ -3976,10 +3980,13 @@ export async function getBasketPrices(
+         // hr#1784: match by normalised identity so a padded UPC-A and its
+         // stripped wire form are the same item.
+         const found = (s.items ?? []).find(
+-          (x) => eanIdentity(x.ean) === eanIdentity(it.ean),
++          (x) => eanIdentity(x.ean) === eanIdentity(it.ean) ||
++            // Storage strips every leading zero, including both UPC-E zeros.
++            (/^[0-9]{8,13}$/.test(x.ean) && x.ean === it.ean.replace(/^0+/, "")),
+         );
+         return {
+           ean: it.ean,
++          ...(found?.alias_ean ? { alias_ean: found.alias_ean } : {}),
+           price: found?.price != null ? round2(found.price * it.qty) : null,
+           // #1333 (RC3-T5b): the basket consumer takes the SAME bypass —
+           // when the item answered `canonical_pack` (key present, even as
+diff --git a/web/lib/scan-prices.ts b/web/lib/scan-prices.ts
+index b49930f..9852654 100644
+--- a/web/lib/scan-prices.ts
++++ b/web/lib/scan-prices.ts
+@@ -3,6 +3,7 @@ import type { StorePrefs } from "./my-stores";
+ import type { RadiusCoverage } from "./types";
+
+ export interface ScanOffer {
++  alias_ean?: string;
+   id: string;
+   chainCode: string;
+   /**
+@@ -36,7 +37,7 @@ export interface ScanOffer {
+   townName?: string;
+   /**
+    * hr#1788: the chain-published 30-day low (detail.perChain[].akcija
+-   * .best_price_30, joined by chainCode). ABSENT when the chain published
++   * .best_price_30, joined by chainCode and source barcode). ABSENT when the chain published
+    * none — observed history NEVER substitutes for it.
+    */
+   publishedLow?: number | null;
+diff --git a/web/lib/types.ts b/web/lib/types.ts
+index 58aea9e..6aca413 100644
+--- a/web/lib/types.ts
++++ b/web/lib/types.ts
+@@ -323,6 +323,7 @@ export interface AkcijaFlag {
+ }
+
+ export interface ChainTownPrices {
++  alias_ean?: string;
+   chainCode: string;
+   /** hr#1841: the chain feed's OWN label for this row, verbatim — the
+    *  retailer product name, the priced sales-pack quantity string and the
+@@ -503,6 +504,7 @@ export interface PriceHistory {
+ export type StoreTypeCategory = "benzinska_postaja" | "kiosk" | "pet";
+
+ export interface BasketCell {
++  alias_ean?: string;
+   ean: string;
+   /** Effective price for `qty` units at this store, or null when unavailable. */
+   price: number | null;

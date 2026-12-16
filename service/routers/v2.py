@@ -5302,6 +5302,24 @@ async def product_photo(
     )
 
 
+async def _scan_aliases(product_id: int, ean: str) -> dict[int, dict[str, Any]]:
+    """Direct approved pairs only. Flag-off readers need no alias table."""
+    if os.getenv("SCAN_ALIAS") != "1" or not global_ean_key(ean):
+        return {}
+    rows = await _v2db().fetch(
+        """
+        SELECT p.id, p.ean, p.name
+        FROM cjena.product_equiv link
+        JOIN public.products p ON p.id = CASE WHEN link.product_id_a = $1
+            THEN link.product_id_b ELSE link.product_id_a END
+        WHERE link.product_id_a = $1 OR link.product_id_b = $1
+        ORDER BY p.id
+        """,
+        product_id,
+    )
+    return {r["id"]: dict(r) for r in rows if global_ean_key(r["ean"])}
+
+
 @router.get(
     "/products/{ean}/",
     summary="Product detail with town-scoped per-chain prices (public)",
@@ -5361,8 +5379,9 @@ async def product_detail(
     # a town is given (same additive keys as GET /v2/basket/).
     store_meta: dict[str, Any] = {}
     chain_codes = _parse_chain_param(chains)
+    aliases = await _scan_aliases(product["id"], key)
     products = await _build_products_response(
-        [product["id"]],
+        [product["id"], *aliases],
         effective_date,
         town,
         chain_codes,
@@ -5376,6 +5395,18 @@ async def product_detail(
             detail=f"No priced product information found for EAN {ean}",
         )
     payload = products[0]
+    if aliases:
+        # A chain filter can leave only the linked listing. Keep the scanned
+        # identity and label every offer sourced from another barcode.
+        if payload["ean"] != key:
+            payload = _product_payload(dict(product), [])
+        for linked in products:
+            if linked["ean"] != key:
+                payload["chains"].extend(
+                    dict(row, alias_ean=linked["ean"]) for row in linked["chains"]
+                )
+        if town is not None:
+            payload["has_town_offer"] = any(p["has_town_offer"] for p in products)
     if town is not None:
         payload.update(store_meta)
         if not any((row["min_price"] or 0) > 0 for row in payload["chains"]):
@@ -6031,6 +6062,14 @@ async def basket(
     unknown_eans = [e for e in ean_list if e not in found_eans]
     product_name_by_ean = {r["ean"]: r.get("name") for r in prod_rows}
 
+    # Only expand a scan's one-item basket, never a multi-item list.
+    aliases: dict[int, dict[str, Any]] = {}
+    if len(ean_list) == 1 and prod_rows:
+        aliases = await _scan_aliases(prod_rows[0]["id"], ean_list[0])
+        for pid, alias in aliases.items():
+            ean_by_product[pid] = alias["ean"]
+            product_name_by_ean[alias["ean"]] = alias["name"]
+
     cp_rows = await _v2db().fetch(
         """
         SELECT id, chain_id, product_id, name, quantity, unit
@@ -6039,7 +6078,12 @@ async def basket(
         """,
         list(ean_by_product.keys()),
     )
-    ean_by_cp = {r["id"]: ean_by_product.get(r["product_id"]) for r in cp_rows}
+    source_by_cp = {r["id"]: ean_by_product.get(r["product_id"]) for r in cp_rows}
+    # Collapse aliases only for coverage and choosing a store winner.
+    # Pack parity and product metadata always use the physical source.
+    ean_by_cp: dict[int, str | None] = (
+        {cp_id: ean_list[0] for cp_id in source_by_cp} if aliases else source_by_cp
+    )
     cp_by_id = {r["id"]: r for r in cp_rows}
 
     today = dt.date.today()
@@ -6128,7 +6172,7 @@ async def basket(
             eff = grow["eff_price"]
             if eff is None or eff <= 0:
                 continue
-            ean = ean_by_cp.get(grow["chain_product_id"])
+            ean = source_by_cp.get(grow["chain_product_id"])
             cp = cp_by_id.get(grow["chain_product_id"])
             if not ean or cp is None:
                 continue
@@ -6177,10 +6221,12 @@ async def basket(
                 # priced row for this chain/EAN, the item's own row is the
                 # quote: the fields stay non-null, but they then mirror
                 # search only if search itself quoted this store's row.
-                quote_row = chain_min_by_key.get((sr["chain_code"], ean), row)
+                source = source_by_cp[row["chain_product_id"]] or ean
+                quote_row = chain_min_by_key.get((sr["chain_code"], source), row)
                 items.append(
                     {
                         "ean": ean,
+                        **({"alias_ean": source} if source != ean else {}),
                         "price": _f(eff),
                         "unit_price": _f(row["unit_price"]),
                         "regular_price": _f(row["regular_price"]),
@@ -6190,7 +6236,7 @@ async def basket(
                             cp_by_id.get(quote_row["chain_product_id"]),
                             chain_code=sr["chain_code"],
                             price_row=quote_row,
-                            product_name=product_name_by_ean.get(ean),
+                            product_name=product_name_by_ean.get(source),
                             pack=packs_by_cp.get(quote_row["chain_product_id"]),
                         ),
                         **_offer_location(

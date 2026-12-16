@@ -30,9 +30,8 @@ name: Build
 # added, mirroring cjena-hr's ci.yml patterns.
 #
 # WHAT RUNS: ruff, ruff format --check, ty, pytest (with a live database),
-# gitleaks, pip-audit. No secrets required anywhere: the service-container
-# password and the role passwords are per-run throwaways for an ephemeral
-# container; nothing credential-bearing is written to this file.
+# gitleaks, pip-audit, grocery scope and offline scan resolver replay. Only
+# live grocery parity uses the private web token.
 
 on:
   push:
@@ -120,7 +119,7 @@ jobs:
         # a clean python:3.13-slim + libhunspell-dev builds hunspell==0.5.5.
         run: |
           sudo apt-get update -qq
-          sudo apt-get install -y -qq libhunspell-dev
+          sudo apt-get install -y -qq libhunspell-dev postgresql-16 postgresql-contrib
           uv sync --dev
 
       - name: Lint with ruff
@@ -396,6 +395,43 @@ jobs:
           # locally (2.10.1); pyproject.toml declares the same floor as a dev
           # dependency (issue #42).
           uvx pip-audit==2.10.1 -r requirements-audit.txt --strict
+
+  scan-resolver:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    outputs:
+      replay: ${{ steps.replay.outcome }}
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      # Pinned web resolver and mapper excerpts, including the #655 patch.
+      # No private checkout or secret is available on fork pull requests.
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: npm ci --ignore-scripts --no-audit --no-fund
+        working-directory: tests/fixtures/scan_frozen/web
+      - name: Replay UPC-E and same-chain aliases through the web resolver
+        id: replay
+        run: >-
+          tests/fixtures/scan_frozen/web/node_modules/.bin/vitest run
+          --config tests/fixtures/scan_frozen/web/vitest.config.ts
+          --configLoader native --no-cache --no-fsModuleCache
+          tests/fixtures/scan_frozen/resolve.test.ts
+
+  # A skipped check can otherwise count as green at merge.
+  scan-resolver-required:
+    needs: scan-resolver
+    if: always()
+    runs-on: ubuntu-24.04
+    permissions: {}
+    steps:
+      - run: >-
+          test "${{ needs.scan-resolver.result }}" = success &&
+          test "${{ needs.scan-resolver.outputs.replay }}" = success
 
   grocery-scope:
     name: grocery-scope (crawler YAML == web grocery_chains.json)
