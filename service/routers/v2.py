@@ -59,6 +59,7 @@ from collections import OrderedDict
 from collections.abc import Mapping, Sequence
 from ipaddress import IPv4Address, IPv6Address, ip_address
 import unicodedata
+from contextlib import nullcontext
 from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 from pathlib import Path
 from typing import Annotated, Any, Literal
@@ -1594,6 +1595,7 @@ def _aggregate_chains(
             continue
         by_chain.setdefault(cp["chain_id"], []).append(dict(row))
 
+    scan_detail = history_by_cp is not None and os.getenv("SCAN_ALIAS") == "1"
     out: dict[str, list[dict[str, Any]]] = {}
     for chain_id, rows in by_chain.items():
         code = chain_id_to_code.get(chain_id, "unknown")
@@ -1618,7 +1620,15 @@ def _aggregate_chains(
         )
         effs = [row["eff_price"] for row in priced]
         min_price = cheapest["eff_price"] if cheapest is not None else None
-        dates = [r["price_date"] for r in rows if r["price_date"] is not None]
+        # Scan fallback quotes one store, even when a nearer store reported later.
+        price_date = (
+            cheapest["price_date"]
+            if scan_detail and cheapest is not None
+            else max(
+                (r["price_date"] for r in rows if r["price_date"] is not None),
+                default=None,
+            )
+        )
         stores = {r["store_id"] for r in rows}
         # reference_price (demand 4): the sidrena/bazna cijena — the anchor of
         # the most recent anchor_price_date seen among the stores.
@@ -1767,7 +1777,7 @@ def _aggregate_chains(
             "max_price": _f(max(effs)) if effs else None,
             "avg_price": (_f(sum(effs) / len(effs)) if effs else None),
             "unit_price_min": _f(unit_price_value),
-            "price_date": max(dates).isoformat() if dates else None,
+            "price_date": price_date.isoformat() if price_date else None,
             "n_stores": len(stores),
             "reference_price": _f(ref_price),
             "reference_price_date": ref_date.isoformat() if ref_date else None,
@@ -1794,7 +1804,9 @@ def _aggregate_chains(
             nearby_priced = [
                 r for r in priced if locations.get(r["store_id"], {}).get("nearby")
             ]
-            if nearby_priced:
+            if scan_detail and cheapest is not None:
+                representative = cheapest
+            elif nearby_priced:
                 representative = min(
                     nearby_priced,
                     key=lambda r: (
@@ -1817,6 +1829,11 @@ def _aggregate_chains(
             row.update(_offer_location(locations.get(representative["store_id"], {})))
         if history_by_cp is not None:
             row["akcija"] = _chain_akcija(rows, history_by_cp)
+            if scan_detail:
+                # The promotion verdict may refer to a different store.
+                row["best_price_30"] = (
+                    _f(cheapest.get("best_price_30")) if cheapest else None
+                )
         out.setdefault(code, []).append(row)
     return out
 
@@ -5146,6 +5163,7 @@ async def _product_price_fallback(
     chain_codes: list[str] | None,
     radius_km: float,
     include_unavailable: bool,
+    aliases: dict[int, dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
     """Product-only fallback kept separate from local chain prices.
 
@@ -5163,7 +5181,8 @@ async def _product_price_fallback(
             for cid, code in (await _chain_id_to_code()).items()
             if code in chain_codes
         ]
-    listings = await _chain_products_ids([product_id], chain_ids)
+    aliases = aliases or {}
+    listings = await _chain_products_ids([product_id, *aliases], chain_ids)
     fallback: dict[str, Any] = {"nearby_offer": None, "national_price_range": None}
     if not listings:
         return fallback
@@ -5175,7 +5194,7 @@ async def _product_price_fallback(
         price = _EFF.format(a="p")
         nearby = await _v2db().fetchrow(
             f"""
-            SELECT c.code AS chain, s.city, s.address, {price} AS price,
+            SELECT cp.product_id, c.code AS chain, s.city, s.address, {price} AS price,
                    p.price_date, earth_distance(s.earth_point, center.point) AS distance_m
             FROM public.stores s
             JOIN public.chains c ON c.id = s.chain_id
@@ -5198,8 +5217,11 @@ async def _product_price_fallback(
             include_unavailable,
         )
         if nearby is not None:
+            offer = dict(nearby)
+            source = aliases.get(offer.pop("product_id"))
             fallback["nearby_offer"] = {
-                **dict(nearby),
+                **offer,
+                **({"alias_ean": source["ean"]} if source else {}),
                 "price": _f(nearby["price"]),
                 "price_date": nearby["price_date"].isoformat(),
             }
@@ -5208,9 +5230,17 @@ async def _product_price_fallback(
     latest = _LATEST_PRICES_SQL.format(eff=_EFF.format(a="p"))
     bounds = await _v2db().fetchrow(
         f"""
-        SELECT min(eff_price) AS min, max(eff_price) AS max
-        FROM ({latest}) national
-        WHERE eff_price > 0
+        WITH national AS (
+            SELECT cp.product_id, min(eff_price) AS low, max(eff_price) AS high
+            FROM ({latest}) prices
+            JOIN public.chain_products cp ON cp.id = prices.chain_product_id
+            WHERE eff_price > 0
+            GROUP BY cp.product_id
+        )
+        SELECT lo.low AS min, lo.product_id AS min_id,
+               hi.high AS max, hi.product_id AS max_id
+        FROM (SELECT * FROM national ORDER BY low, product_id LIMIT 1) lo
+        CROSS JOIN (SELECT * FROM national ORDER BY high DESC, product_id LIMIT 1) hi
         """,
         listings,
         date,
@@ -5222,6 +5252,9 @@ async def _product_price_fallback(
             "min": _f(bounds["min"]),
             "max": _f(bounds["max"]),
         }
+        for bound in ("min", "max"):
+            if source := aliases.get(bounds[f"{bound}_id"]):
+                fallback["national_price_range"][f"{bound}_alias_ean"] = source["ean"]
     return fallback
 
 
@@ -5411,22 +5444,23 @@ def _scan_key_candidates(ean: str, format: str | None = None) -> list[str]:
     return candidates
 
 
-async def _scan_aliases(product_id: int, ean: str) -> dict[int, str]:
+async def _scan_aliases(product_id: int, ean: str) -> dict[int, dict[str, Any]]:
     """Direct approved pairs only. Flag-off readers need no alias table."""
     if os.getenv("SCAN_ALIAS") != "1" or not global_ean_key(ean):
         return {}
     rows = await _v2db().fetch(
         """
-        SELECT p.id, p.ean
+        SELECT p.id, p.ean, p.name
         FROM cjena.product_equiv link
         JOIN public.products p ON p.id = CASE WHEN link.product_id_a = $1
             THEN link.product_id_b ELSE link.product_id_a END
-        WHERE link.product_id_a = $1 OR link.product_id_b = $1
+        WHERE (link.product_id_a = $1 OR link.product_id_b = $1)
+          AND cjena.product_equiv_valid(link.product_id_a, link.product_id_b)
         ORDER BY p.id
         """,
         product_id,
     )
-    return {r["id"]: r["ean"] for r in rows if global_ean_key(r["ean"])}
+    return {r["id"]: dict(r) for r in rows if global_ean_key(r["ean"])}
 
 
 @router.get(
@@ -5481,6 +5515,23 @@ async def product_detail(
     # or database access, with the existing detail format.
     if is_degenerate_ean(ean):
         raise HTTPException(status_code=404, detail=f"Product with EAN {ean} not found")
+    scan = os.getenv("SCAN_ALIAS") == "1"
+    async with _v2db().snapshot() if scan else nullcontext():
+        return await _product_detail(
+            ean, town, chains, date, include_unavailable, format, radius_km, request
+        )
+
+
+async def _product_detail(
+    ean: str,
+    town: str | None,
+    chains: str | None,
+    date: dt.date | None,
+    include_unavailable: bool,
+    format: str | None,
+    radius_km: float,
+    request: Request,
+) -> dict[str, Any]:
     effective_date = date or dt.date.today()
     # cr#652 (Luna r14 finding 1): try the raw key first, then the UPC-E
     # expansion (the web resolver's candidate order).
@@ -5539,6 +5590,7 @@ async def product_detail(
                     chain_codes,
                     radius_km,
                     include_unavailable,
+                    aliases,
                 )
             )
     # issue #178: additive label-facts field. None when the product has no
@@ -6118,6 +6170,21 @@ async def basket(
     ean_list = _parse_eans(eans)
     if not ean_list:
         raise HTTPException(status_code=400, detail="At least one EAN is required")
+    scan = len(ean_list) == 1 and os.getenv("SCAN_ALIAS") == "1"
+    async with _v2db().snapshot() if scan else nullcontext():
+        return await _basket_prices(
+            town, ean_list, chains, include_unavailable, scan, format
+        )
+
+
+async def _basket_prices(
+    town: str,
+    ean_list: list[str],
+    chains: str | None,
+    include_unavailable: bool,
+    scan: bool,
+    format: str | None,
+) -> dict[str, Any]:
     # cr#652 (Luna r14 finding 1): resolve each scanned code against its raw
     # key first and its UPC-E expansion as fallback (the web resolver's
     # candidate order). Unmatched codes keep their raw key for the item list
@@ -6222,10 +6289,12 @@ async def basket(
     product_name_by_ean = {r["ean"]: r.get("name") for r in prod_rows}
 
     # Only expand a scan's one-item basket, never a multi-item list.
-    aliases: dict[int, str] = {}
-    if len(ean_list) == 1 and prod_rows:
+    aliases: dict[int, dict[str, Any]] = {}
+    if scan and prod_rows:
         aliases = await _scan_aliases(prod_rows[0]["id"], ean_list[0])
-        ean_by_product.update(dict.fromkeys(aliases, ean_list[0]))
+        for pid, alias in aliases.items():
+            ean_by_product[pid] = alias["ean"]
+            product_name_by_ean[alias["ean"]] = alias["name"]
 
     cp_rows = await _v2db().fetch(
         """
@@ -6235,7 +6304,12 @@ async def basket(
         """,
         list(ean_by_product.keys()),
     )
-    ean_by_cp = {r["id"]: ean_by_product.get(r["product_id"]) for r in cp_rows}
+    source_by_cp = {r["id"]: ean_by_product.get(r["product_id"]) for r in cp_rows}
+    # Collapse aliases for coverage and the basket item lookup (the scanned
+    # key). Pack parity and product metadata use the physical source.
+    ean_by_cp: dict[int, str | None] = (
+        {cp_id: ean_list[0] for cp_id in source_by_cp} if aliases else source_by_cp
+    )
     cp_by_id = {r["id"]: r for r in cp_rows}
 
     today = dt.date.today()
@@ -6324,7 +6398,7 @@ async def basket(
             eff = grow["eff_price"]
             if eff is None or eff <= 0:
                 continue
-            ean = ean_by_cp.get(grow["chain_product_id"])
+            ean = source_by_cp.get(grow["chain_product_id"])
             cp = cp_by_id.get(grow["chain_product_id"])
             if not ean or cp is None:
                 continue
@@ -6373,31 +6447,44 @@ async def basket(
                 # priced row for this chain/EAN, the item's own row is the
                 # quote: the fields stay non-null, but they then mirror
                 # search only if search itself quoted this store's row.
-                quote_row = chain_min_by_key.get((sr["chain_code"], ean), row)
+                source = source_by_cp.get(row["chain_product_id"]) or ean
+                quote_row = chain_min_by_key.get((sr["chain_code"], source), row)
+                parity = _pack_parity_fields(
+                    cp_by_id.get(quote_row["chain_product_id"]),
+                    chain_code=sr["chain_code"],
+                    price_row=quote_row,
+                    product_name=product_name_by_ean.get(source),
+                    pack=packs_by_cp.get(quote_row["chain_product_id"]),
+                )
+                if scan:
+                    store_pack = (
+                        parity
+                        if row is quote_row
+                        else _pack_parity_fields(
+                            cp_by_id.get(row["chain_product_id"]),
+                            chain_code=sr["chain_code"],
+                            price_row=row,
+                            product_name=product_name_by_ean.get(source),
+                            pack=packs_by_cp.get(row["chain_product_id"]),
+                        )
+                    )
+                    parity["store_unit_price"] = store_pack["unit_price_min"]
+                    parity["best_price_30"] = _f(row.get("best_price_30"))
                 items.append(
                     {
                         "ean": ean,
+                        **({"alias_ean": source} if source != ean else {}),
+                        **parity,
                         "price": _f(eff),
                         "unit_price": _f(row["unit_price"]),
                         "regular_price": _f(row["regular_price"]),
                         "special_price": _f(row["special_price"]),
                         "price_date": row["price_date"].isoformat(),
-                        **_pack_parity_fields(
-                            cp_by_id.get(quote_row["chain_product_id"]),
-                            chain_code=sr["chain_code"],
-                            price_row=quote_row,
-                            product_name=product_name_by_ean.get(ean),
-                            pack=packs_by_cp.get(quote_row["chain_product_id"]),
-                        ),
                         **_offer_location(
                             locations.get(sr["store_id"], {"town_name": t["name"]})
                         ),
                     }
                 )
-                if aliases:
-                    source_id = cp_by_id[row["chain_product_id"]]["product_id"]
-                    if source_id in aliases:
-                        items[-1]["alias_ean"] = aliases[source_id]
         stores_out.append(
             {
                 "chain": sr["chain_code"],

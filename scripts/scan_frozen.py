@@ -30,16 +30,19 @@ from fastapi import FastAPI
 from httpx import ASGITransport, AsyncClient
 
 ROOT = Path(__file__).resolve().parents[1]
+if __name__ == "__main__":
+    sys.path.insert(0, str(ROOT))
+
+from scripts.rollout_scan_alias import DB, STAGE_NAME, rollout_sql  # noqa: E402
+
 FIXTURES = ROOT / "tests/fixtures/scan_frozen"
 SCHEMA = (
     ROOT / "service/db/psql.sql",
     ROOT / "service/db/cjena_schema.sql",
     ROOT / "service/db/migrations/2026-12-10_current_store_prices.sql",
     ROOT / "service/db/migrations/2026-12-13_product_facts.sql",
-    ROOT / "service/db/migrations/2026-12-16_product_equiv.sql",
+    FIXTURES / "product_equiv_v1.sql",
 )
-DB = "cjena_stage_scan"
-STAGE_NAME = re.compile(r"cjena_stage_[a-z0-9_]{1,51}")
 TOWNS = ("djakovo", "zagreb", "gornji-bogicevci")
 
 
@@ -74,6 +77,28 @@ class ScratchDB:
 
     def __init__(self, process):
         self.process = process
+        self.acquired = False
+
+    @asynccontextmanager
+    async def acquire(self):
+        # Model a one-connection pool. A nested checkout would deadlock.
+        if self.acquired:
+            raise RuntimeError("scan escaped its pinned connection")
+        self.acquired = True
+        try:
+            yield self
+        finally:
+            self.acquired = False
+
+    @asynccontextmanager
+    async def transaction(self, *, isolation, readonly):
+        if isolation != "repeatable_read" or not readonly:
+            raise ValueError("expected a read-only repeatable-read scan")
+        self.execute("BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY;")
+        try:
+            yield
+        finally:
+            self.execute("ROLLBACK;")
 
     def execute(self, sql):
         # -j ends a command on semicolon + blank line. COPY emits the marker
@@ -117,7 +142,7 @@ class ScratchDB:
 
 
 @contextmanager
-def scratch(database):
+def scratch(database, *, supplemental=False):
     if not STAGE_NAME.fullmatch(database):
         raise ValueError("expected a cjena_stage_* scratch database name")
     bindir = Path(subprocess.check_output(["pg_config", "--bindir"], text=True).strip())
@@ -166,21 +191,41 @@ def scratch(database):
             db = ScratchDB(process)
             for path in (*SCHEMA, FIXTURES / "seed.sql"):
                 db.execute(path.read_text())
-            db.execute("BEGIN READ ONLY;")
+            if supplemental:
+                db.execute((FIXTURES / "positive.sql").read_text())
+            # Simulate the existing reader grants. Only rollout may grant the
+            # new table, even on an upgrade from the original frozen schema.
+            db.execute("""
+                CREATE ROLE cjena_ro NOLOGIN;
+                GRANT USAGE ON SCHEMA cjena TO cjena_ro;
+                GRANT SELECT ON ALL TABLES IN SCHEMA public, cjena TO cjena_ro;
+                REVOKE SELECT ON cjena.product_equiv FROM cjena_ro;
+            """)
+            db.execute(rollout_sql())
             yield db
-            db.execute("ROLLBACK;")
 
 
 @asynccontextmanager
-async def client_for(database):
+async def client_for(database, *, supplemental=False, scan_alias="0"):
     # Set the switch before importing the router as well as during requests.
-    with patch.dict(os.environ, SCAN_ALIAS="0"), scratch(database) as db:
+    with (
+        patch.dict(os.environ, SCAN_ALIAS=scan_alias),
+        scratch(database, supplemental=supplemental) as db,
+    ):
+        from service.db.ro import ReadOnlyDatabase
         from service.routers import v2
 
+        reader = ReadOnlyDatabase("")
+        db.execute("SET ROLE cjena_ro; SET default_transaction_read_only = on;")
         snapshot = await db.fetchrow(
-            "SELECT current_database() AS db, max(price_date) AS price_date FROM prices"
+            "SELECT current_user AS reader, current_database() AS db, max(price_date) AS price_date FROM prices"
         )
-        if not snapshot or snapshot["db"] != database or not snapshot["price_date"]:
+        if (
+            not snapshot
+            or snapshot["reader"] != "cjena_ro"
+            or snapshot["db"] != database
+            or not snapshot["price_date"]
+        ):
             raise RuntimeError("wrong or empty scratch snapshot")
 
         class FrozenDate(dt.date):
@@ -195,18 +240,24 @@ async def client_for(database):
             pass
 
         app.dependency_overrides[v2.enforce_rate_limit] = unlimited
-        with (
-            patch.object(v2.settings, "get_v2_db", lambda: db),
-            # No external OSM adjacency file belongs to this snapshot.
-            patch.object(v2.osm_municipality, "load_artifact", return_value={}),
-            patch.object(
-                v2, "dt", SimpleNamespace(date=FrozenDate, timedelta=dt.timedelta)
-            ),
-        ):
-            async with AsyncClient(
-                transport=ASGITransport(app=app), base_url="http://scan.test"
-            ) as client:
-                yield client, FrozenDate.today()
+
+        async def frozen_app(scope, receive, send):
+            # Limit overrides to the request. Replacing v2.dt while other
+            # routers are being registered breaks FastAPI's annotation lookup.
+            with (
+                patch.object(reader, "_require_pool", lambda: db),
+                patch.object(v2.settings, "get_v2_db", lambda: reader),
+                patch.object(v2.osm_municipality, "load_artifact", return_value={}),
+                patch.object(
+                    v2, "dt", SimpleNamespace(date=FrozenDate, timedelta=dt.timedelta)
+                ),
+            ):
+                await app(scope, receive, send)
+
+        async with AsyncClient(
+            transport=ASGITransport(app=frozen_app), base_url="http://scan.test"
+        ) as client:
+            yield client, FrozenDate.today()
 
 
 async def lookup(client, request):
@@ -267,5 +318,4 @@ def main(argv=None):
 
 
 if __name__ == "__main__":
-    sys.path.insert(0, str(ROOT))
     main()

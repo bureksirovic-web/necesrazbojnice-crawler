@@ -30,6 +30,8 @@ from __future__ import annotations
 import logging
 import re
 from collections.abc import Sequence
+from contextlib import asynccontextmanager, nullcontext
+from contextvars import ContextVar
 from typing import Any
 
 import asyncpg
@@ -98,6 +100,9 @@ class ReadOnlyDatabase:
         self.max_size = max_size
         self.application_name = application_name
         self._pool: asyncpg.Pool | None = None
+        self._pinned = ContextVar[asyncpg.Connection | None](
+            "v2_snapshot", default=None
+        )
 
     def _server_settings(self) -> dict[str, str]:
         """Per-connection GUCs handed to every pool connection."""
@@ -139,6 +144,21 @@ class ReadOnlyDatabase:
             raise RuntimeError("ReadOnlyDatabase.connect() was not called")
         return self._pool
 
+    def _connection(self):
+        conn = self._pinned.get()
+        return nullcontext(conn) if conn is not None else self._require_pool().acquire()
+
+    @asynccontextmanager
+    async def snapshot(self):
+        """Pin this task's sequential reads, including nested helpers, to one snapshot."""
+        async with self._require_pool().acquire() as conn:
+            async with conn.transaction(isolation="repeatable_read", readonly=True):
+                token = self._pinned.set(conn)
+                try:
+                    yield
+                finally:
+                    self._pinned.reset(token)
+
     async def fetch(
         self,
         query: str,
@@ -158,9 +178,9 @@ class ReadOnlyDatabase:
         transaction).
         """
         if not set_config:
-            async with self._require_pool().acquire() as conn:
+            async with self._connection() as conn:
                 return await conn.fetch(query, *args)
-        async with self._require_pool().acquire() as conn:
+        async with self._connection() as conn:
             txn = conn.transaction()
             await txn.start()
             try:
@@ -182,9 +202,9 @@ class ReadOnlyDatabase:
                     )
 
     async def fetchrow(self, query: str, *args: Any) -> asyncpg.Record | None:
-        async with self._require_pool().acquire() as conn:
+        async with self._connection() as conn:
             return await conn.fetchrow(query, *args)
 
     async def fetchval(self, query: str, *args: Any) -> Any:
-        async with self._require_pool().acquire() as conn:
+        async with self._connection() as conn:
             return await conn.fetchval(query, *args)

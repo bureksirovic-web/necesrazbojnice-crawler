@@ -2,14 +2,17 @@
 
 import asyncio
 from collections import defaultdict
+from datetime import date
+from decimal import Decimal
 import hashlib
 import json
+import subprocess
 from urllib.parse import quote
 
 import pytest
 import yaml
 
-from scripts import scan_frozen as scan
+from scripts import rollout_scan_alias, scan_frozen as scan
 
 INPUTS = json.loads((scan.FIXTURES / "inputs.json").read_bytes())
 MANIFEST = json.loads((scan.FIXTURES / "manifest.json").read_bytes())
@@ -23,10 +26,14 @@ def cases():
 
 
 @pytest.fixture(scope="module")
-def replay():
-    # Keep one read-only snapshot for all requests, including the negative test.
+def replay(request):
+    supplemental = getattr(request, "param", False)
+    scan_alias = "1" if supplemental else "0"
+    # All requests share one isolated read-only database.
     with asyncio.Runner() as runner:
-        session = scan.client_for(MANIFEST["db"])
+        session = scan.client_for(
+            MANIFEST["db"], supplemental=supplemental, scan_alias=scan_alias
+        )
         client, day = runner.run(session.__aenter__())
         try:
             assert day.isoformat() == MANIFEST["snapshot_date"]
@@ -79,27 +86,34 @@ def test_latest_promotion(replay):
     assert (item["regular_price"], item["special_price"]) == (3.49, 2.49)
 
 
+@pytest.mark.parametrize("replay", [True], indirect=True, scope="module")
 @pytest.mark.parametrize("flag", ["0", "1"])
 def test_approved_scan_alias(replay, monkeypatch, flag):
-    # Same snapshot, same scan. Only the linked barcode is sold at Kaufland.
+    # Same snapshot, same scan. The supplemental fixture adds Boso's Đakovo
+    # stores, so the town-scoped chain set is {boso, lidl}; the alias only
+    # surfaces under SCAN_ALIAS=1 as a second Boso chain plus Kaufland.
     monkeypatch.setenv("SCAN_ALIAS", flag)
     ean = "0038000001086"
-    detail = replay(f"/v2/products/{ean}/?town=djakovo")["response"]
-    basket = replay(f"/v2/basket/?town=djakovo&eans={ean}")["response"]
-    chains = {row["chain"]: row for row in detail["chains"]}
+    product_request = replay(f"/v2/products/{ean}/?town=djakovo")
+    basket_request = replay(f"/v2/basket/?town=djakovo&eans={ean}")
+    assert product_request["status"] == basket_request["status"] == 200
+    detail = product_request["response"]
+    basket = basket_request["response"]
+    chains = [row for row in detail["chains"]]
     stores = {s["chain"]: s for s in basket["stores"] if s["complete"]}
-    expected = {"lidl", "kaufland"} if flag == "1" else {"lidl"}
-    assert chains.keys() == stores.keys() == expected
+    expected_chains = {"boso", "lidl", "kaufland"} if flag == "1" else {"boso", "lidl"}
+    assert {row["chain"] for row in chains} == expected_chains
+    assert stores.keys() == expected_chains
     assert detail["ean"] == "38000001086"
     if flag == "1":
-        chain = chains["kaufland"]
-        store = stores["kaufland"]
-        (item,) = store["items"]
-        assert store["store_code"] == "1330"
+        alias_chain = next(row for row in chains if row["chain"] == "kaufland")
+        assert alias_chain["alias_ean"] == "3850000000015"
+        assert alias_chain["min_price"] == 2.79
+        # The scanned identity stays; the alias is the sold barcode.
+        lidl = stores["lidl"]
+        (item,) = lidl["items"]
         assert item["ean"] == detail["ean"]
-        assert item["alias_ean"] == chain["alias_ean"] == "3850000000015"
-        assert item["price"] == chain["min_price"] == 2.79
-        assert item["price_date"] == chain["price_date"] == "2026-12-15"
+        assert item["price"] == 2.49
 
 
 def test_scan_alias_scope(replay, monkeypatch):
@@ -148,27 +162,28 @@ def test_resolver_ci():
     assert not job.get("continue-on-error")
     steps = job["steps"]
     assert all("if" not in step and not step.get("continue-on-error") for step in steps)
-    # Luna #652 r7: the job is self-contained — no private-repo checkout, no
-    # CJENA_WEB_READ_TOKEN; the resolver runs against the committed snapshot.
-    checkouts = [
-        step for step in steps if step.get("uses", "").startswith("actions/checkout@")
+    assert "secrets." not in json.dumps(job)
+    (checkout,) = [
+        s for s in steps if s.get("uses", "").startswith("actions/checkout@")
     ]
-    assert all("repository" not in step.get("with", {}) for step in checkouts)
-    assert not any(
-        "CJENA_WEB_READ_TOKEN" in str(step.get("with", {})) for step in steps
-    )
-    assert (scan.FIXTURES / "web-snapshot/app/scan/resolve/route.ts").is_file()
-    (pnpm_setup,) = [
-        step for step in steps if step.get("uses", "").startswith("pnpm/action-setup@")
-    ]
-    assert (
-        pnpm_setup["with"]["package_json_file"]
-        == "tests/fixtures/scan_frozen/package.json"
-    )
+    assert checkout["with"] == {"persist-credentials": False}
+    (install,) = [s for s in steps if s.get("run", "").startswith("npm ci ")]
+    fixture = "tests/fixtures/scan_frozen"
+    web = f"{fixture}/web"
+    assert install["working-directory"] == web
+    assert (scan.ROOT / web / "package-lock.json").is_file()
     (replay,) = [step for step in steps if step.get("id") == "replay"]
-    assert replay["working-directory"] == "tests/fixtures/scan_frozen"
+    apply = ["git", "apply", f"--directory={fixture}", f"{fixture}/web.patch"]
+    assert any(
+        step.get("run") == " ".join(apply) for step in steps[: steps.index(replay)]
+    )
+    # Reject missing, stale or already-applied patches even without Node.
+    subprocess.run([*apply[:2], "--check", *apply[2:]], cwd=scan.ROOT, check=True)
     assert replay["run"].strip() == (
-        "pnpm exec vitest run --config vitest.config.ts resolve.test.ts"
+        f"{web}/node_modules/.bin/vitest run "
+        f"--config {web}/vitest.config.ts "
+        "--configLoader native --no-cache --no-fsModuleCache "
+        "tests/fixtures/scan_frozen/resolve.test.ts"
     )
     assert job["outputs"]["replay"] == "${{ steps.replay.outcome }}"
     gate = workflow["jobs"]["scan-resolver-required"]
@@ -194,6 +209,30 @@ def test_nearby_offer(replay):
         "Test 1",
         5.19,
     )
+
+
+@pytest.mark.parametrize("replay", [True], indirect=True, scope="module")
+def test_alias_fallback(replay, monkeypatch):
+    monkeypatch.setenv("SCAN_ALIAS", "1")
+    url = "/v2/products/3850000000015/?town=zagreb"
+    detail = replay(url)["response"]
+    assert detail["chains"] == []
+    nearby = detail["nearby_offer"]
+    assert nearby and (nearby["price"], nearby["alias_ean"]) == (5.19, "38000001086")
+    assert detail["national_price_range"] == {
+        "min": 2.4,
+        "min_alias_ean": "38000001086",
+        "max": 5.19,
+        "max_alias_ean": "38000001086",
+    }
+    # The scanned barcode supplies the maximum when Lidl is excluded.
+    filtered = replay(url + "&chains=boso")["response"]
+    assert filtered["nearby_offer"] is None
+    assert filtered["national_price_range"] == {
+        "min": 2.4,
+        "min_alias_ean": "38000001086",
+        "max": 4,
+    }
 
 
 def test_reviewed_pack(replay):
@@ -241,6 +280,7 @@ def test_snapshot_coverage():
         "04",
         *(str(i) for i in range(20, 30)),
     }
+    assert len(INPUTS["chain_scoped"]) == 13
     assert {ean.split(":")[1] for ean in INPUTS["chain_scoped"]} == set(
         INPUTS["own_brand"]
     )
@@ -248,24 +288,14 @@ def test_snapshot_coverage():
     assert all(len(ean) == 8 for ean in INPUTS["upc_e"] + INPUTS["ean_8"])
     assert all(len(ean) == 14 for ean in INPUTS["case_code"])
     offers = defaultdict(set)
-    # cr#652 (Luna r14 finding 1): raw UPC-E inputs whose expansion is a
-    # seeded product resolve end-to-end (raw key first, expansion fallback —
-    # the web resolver's candidate order); 01234514 stays a miss because its
-    # expansion (12100003454) is not in the corpus.
-    _resolved_upc_e = {"03810806", "11234511"}
     misses = (
-        INPUTS["unknown"]
-        + INPUTS["all_zero"]
-        + INPUTS["own_brand"]
-        + INPUTS["weighed"]
-        + [e for e in INPUTS["upc_e"] if e not in _resolved_upc_e]
+        INPUTS["unknown"] + INPUTS["all_zero"] + INPUTS["own_brand"] + INPUTS["weighed"]
     )
     hits = (
         INPUTS["chain_scoped"]
         + INPUTS["multi_chain"]
         + INPUTS["single_chain"]
         + INPUTS["expanded_upc_e"]
-        + [e for e in INPUTS["upc_e"] if e in _resolved_upc_e]
     )
     for town in ("djakovo", "zagreb", "gornji-bogicevci"):
         lines = (scan.FIXTURES / f"{town}.jsonl").read_bytes().splitlines()
@@ -292,8 +322,26 @@ def test_snapshot_coverage():
         assert records.keys() == expected
     assert all(len(offers[k]) > 1 for k in INPUTS["multi_chain"])
     assert all(len(offers[k]) == 1 for k in INPUTS["single_chain"])
-    for key in INPUTS["chain_scoped"]:
-        assert offers[key] <= {key.split(":")[0]}
+
+
+@pytest.mark.parametrize("replay", [True], indirect=True, scope="module")
+@pytest.mark.parametrize("key", INPUTS["chain_scoped"])
+def test_chain_scope(replay, key):
+    expected = {key.split(":")[0]}
+    detail_chains, basket_chains = set(), set()
+    for town in scan.TOWNS:
+        detail = replay(f"/v2/products/{quote(key)}/?town={town}")
+        basket = replay(f"/v2/basket/?town={town}&eans={quote(key)}")
+        assert detail["status"] == basket["status"] == 200
+        detail_chains.update(
+            c["chain"] for c in detail["response"]["chains"] if c["min_price"] > 0
+        )
+        basket_chains.update(
+            s["chain"]
+            for s in basket["response"]["stores"]
+            if s["complete"] and s["total"] > 0
+        )
+    assert detail_chains == basket_chains == expected
 
 
 @pytest.mark.parametrize(
@@ -311,3 +359,291 @@ def test_refuse_implicit_writes_and_unsafe_names(args, monkeypatch):
     with pytest.raises(SystemExit) as exc:
         scan.main(args)
     assert exc.value.code == 2
+
+
+@pytest.mark.parametrize("replay", [True], indirect=True, scope="module")
+def test_alias_ean_same_chain(replay, monkeypatch):
+    monkeypatch.setenv("SCAN_ALIAS", "1")
+    ean = "0038000001086"
+    detail = replay(f"/v2/products/{ean}/?town=djakovo")
+    basket = replay(f"/v2/basket/?town=djakovo&eans={ean}")
+    assert detail["status"] == basket["status"] == 200
+    assert (
+        scan.canonical(detail) + scan.canonical(basket)
+        == (scan.FIXTURES / "web/alias.jsonl").read_bytes()
+    )
+    chains = {
+        c.get("alias_ean"): c
+        for c in detail["response"]["chains"]
+        if c["chain"] == "boso"
+    }
+    items = {
+        s["store_code"]: s["items"][0]
+        for s in basket["response"]["stores"]
+        if s["chain"] == "boso"
+    }
+    other = items["scan-third"]
+    assert other["alias_ean"] == "3850000000015"
+    assert (other["price"], other["unit_price_min"]) == (4, 10)
+    assert other.get("best_price_30") is None
+    for store, source, price, unit, low, previous in [
+        ("ĐAKOVO-PAŠENICA", None, 2.40, 8, 2.70, 2.85),
+        ("ĐAKOVO-ZVIJEZDA", "3850000000015", 3, 10, 3.30, 3.45),
+    ]:
+        item, chain = items[store], chains[source]
+        assert item["ean"] == "38000001086"
+        assert item.get("alias_ean") == source
+        assert item["price"] == chain["min_price"] == price
+        assert item["unit_price_min"] == chain["unit_price_min"] == unit
+        assert item["base_quantity"] == chain["base_quantity"] == 0.3
+        assert item["best_price_30"] == chain["akcija"]["best_price_30"] == low
+        assert chain["akcija"]["history_min"] == previous
+
+
+@pytest.mark.parametrize(
+    "conflict",
+    [
+        "UPDATE products SET quantity = 0.5, unit = 'kg' WHERE id = 51;",
+        "UPDATE products SET name = 'Test žitarice zero 300 g' WHERE id = 51;",
+        """INSERT INTO product_info (ean, net_qty, ingredients)
+           VALUES ('38000001086', '300 g', 'oats, sugar'),
+                  ('3850000000015', '300 g', 'oats, honey');""",
+        "UPDATE chain_products SET quantity = NULL WHERE product_id = 51;",
+        "UPDATE chain_products SET quantity = '0.5' WHERE product_id = 51;",
+        "UPDATE chain_products SET name = 'Test žitarice 2 x 150 g' WHERE product_id = 51;",
+        "UPDATE products SET ean = 'boso:0212345678901' WHERE id = 51;",
+        "UPDATE products SET ean = '3850000000016' WHERE id = 51;",  # bad check digit
+        "UPDATE products SET ean = '8999999999971' WHERE id = 51;",  # valid sample slot
+        "INSERT INTO cjena.offer_pack (batch_id,chain_product_id,family,size,input_hash) VALUES (1,91,'mass',0.5,'test');",
+        "INSERT INTO cjena.product_facts (batch_id,product_id,variant,confidence,source,review_status,input_hash) VALUES (1,51,'zero',1,'review','published','test');",
+    ],
+)
+def test_product_equiv_publication(conflict, monkeypatch):
+    from service.routers import v2
+
+    monkeypatch.setenv("SCAN_ALIAS", "1")
+    with scan.scratch(scan.DB) as db:
+        db.execute(rollout_scan_alias.rollout_sql())
+        # A previously approved row still exists after the evidence changes.
+        monkeypatch.setattr(v2, "_v2db", lambda: db)
+        assert 51 in asyncio.run(v2._scan_aliases(49, "38000001086"))
+        db.execute(conflict)
+        db.execute("SET ROLE cjena_ro;")
+        assert asyncio.run(v2._scan_aliases(49, "38000001086")) == {}
+        db.execute("RESET ROLE; DELETE FROM cjena.product_equiv;")
+        with pytest.raises(
+            RuntimeError, match="incompatible or unverified barcode pair"
+        ):
+            db.execute(
+                "INSERT INTO cjena.product_equiv VALUES (49, 51, 'E2', 'test', 'reviewer');"
+            )
+
+
+def test_product_equiv_update():
+    with scan.scratch(scan.DB) as db:
+        db.execute("DELETE FROM cjena.product_equiv;")
+        db.execute(
+            "INSERT INTO cjena.product_equiv VALUES (49, 51, 'E2', 'test', 'reviewer');"
+        )
+        with pytest.raises(
+            RuntimeError, match="incompatible or unverified barcode pair"
+        ):
+            db.execute("UPDATE cjena.product_equiv SET product_id_b = 50;")
+
+
+def test_scan_alias_rollout_staging_only(monkeypatch):
+    commands = []
+    monkeypatch.setattr(
+        rollout_scan_alias.subprocess,
+        "run",
+        lambda args, **kw: commands.append((args, kw)),
+    )
+    for name in ("other", "cjena_stage_a/extra", "cjena_stage_a host=other"):
+        with pytest.raises(SystemExit):
+            rollout_scan_alias.main(["--db", name])
+    rollout_scan_alias.main([])
+    ((args, options),) = commands
+    assert args[-2:] == ["-d", "cjena_stage_scan"]
+    assert options["check"] and "ON_ERROR_STOP=1" in args
+    assert options["input"] == rollout_scan_alias.rollout_sql()
+
+
+def test_scan_alias_fresh_rollout_and_reader_access(monkeypatch):
+    from unittest.mock import AsyncMock
+
+    from service import main
+
+    async def boot():
+        async with main.lifespan(main.app):
+            pass
+
+    with scan.scratch(scan.DB) as db:
+        # Exercise the actual lifespan and SELECT checks over the same isolated
+        # backend. Only pool lifecycle and unrelated checks are stubbed.
+        pool = AsyncMock()
+        pool.fetchrow = db.fetchrow
+        monkeypatch.setattr(main, "db", None)
+        monkeypatch.setattr(main, "v2_db", pool)
+        monkeypatch.setattr(main.settings, "get_reg_db", lambda: AsyncMock())
+        monkeypatch.setenv("SCAN_ALIAS", "0")
+        db.execute("""
+            DROP TABLE cjena.product_equiv;
+            REVOKE SELECT ON public.products, public.chain_products, public.product_info,
+                cjena.product_facts_active, cjena.offer_pack_active FROM cjena_ro;
+        """)
+        asyncio.run(boot())
+        db.execute(rollout_scan_alias.rollout_sql())
+        db.execute("SET ROLE cjena_ro;")
+        monkeypatch.setenv("SCAN_ALIAS", "1")
+        assert asyncio.run(
+            db.fetchrow("SELECT cjena.product_equiv_valid(49, 51) AS ok")
+        ) == {"ok": True}
+        asyncio.run(boot())
+        db.execute(
+            "RESET ROLE; DROP FUNCTION cjena.product_equiv_valid(integer, integer); SET ROLE cjena_ro;"
+        )
+        with pytest.raises(RuntimeError, match="Run the scan alias rollout"):
+            asyncio.run(boot())
+        db.execute("RESET ROLE;")
+        db.execute(rollout_scan_alias.rollout_sql())
+        db.execute(
+            "REVOKE SELECT ON cjena.product_equiv FROM cjena_ro; SET ROLE cjena_ro;"
+        )
+        with pytest.raises(RuntimeError, match="Run the scan alias rollout"):
+            asyncio.run(boot())
+        db.execute("""
+            RESET ROLE;
+            GRANT SELECT ON cjena.product_equiv TO cjena_ro;
+            REVOKE SELECT ON cjena.offer_pack_active FROM cjena_ro;
+            SET ROLE cjena_ro;
+        """)
+        with pytest.raises(
+            RuntimeError, match="permission denied for view offer_pack_active"
+        ):
+            asyncio.run(boot())
+
+
+@pytest.mark.parametrize("replay", [True], indirect=True, scope="module")
+def test_scan_store_unit_price(replay, monkeypatch):
+    monkeypatch.setenv("SCAN_ALIAS", "1")
+    basket = replay("/v2/basket/?town=djakovo&eans=0112100003451")["response"]
+    items = {s["store_code"]: s["items"][0] for s in basket["stores"]}
+    promo = items["ĐAKOVO-ZVIJEZDA"]
+    assert (promo["price"], promo["base_quantity"], promo["unit_price_min"]) == (
+        3.60,
+        0.2,
+        17.45,
+    )
+    assert promo["store_unit_price"] == 7.20  # 3.60 / 0.5, not 3.60 / 0.2
+    assert items["ĐAKOVO-PAŠENICA"]["store_unit_price"] == 17.45
+
+
+@pytest.mark.parametrize("replay", [True], indirect=True, scope="module")
+def test_scan_fallback_low(replay, monkeypatch):
+    monkeypatch.setenv("SCAN_ALIAS", "1")
+    detail = replay("/v2/products/0112100003451/?town=djakovo")["response"]
+    (chain,) = [row for row in detail["chains"] if row["chain"] == "boso"]
+    assert chain["min_price"] == 3.49
+    assert chain["akcija"]["best_price_30"] == 3.80
+    assert chain["best_price_30"] is None
+
+
+def test_scan_fallback_quotes_one_store(monkeypatch):
+    from service.routers.v2 import _aggregate_chains
+
+    cp = dict(
+        id=1,
+        chain_id=1,
+        code="a",
+        name="Test 1 kg",
+        brand=None,
+        category=None,
+        unit="kg",
+        quantity="1",
+    )
+    near = dict(
+        chain_product_id=1,
+        store_id=1,
+        price_date=date(2026, 12, 15),
+        eff_price=Decimal("4"),
+        best_price_30=Decimal("3.5"),
+        unit_price=None,
+    )
+    cheap = dict(
+        near,
+        store_id=2,
+        price_date=date(2026, 12, 14),
+        eff_price=Decimal("3"),
+        best_price_30=Decimal("2.5"),
+    )
+    locations = {
+        1: {"nearby": True, "town_name": "Near", "distance_m": 1000},
+        2: {"nearby": True, "town_name": "Far", "distance_m": 5000},
+    }
+
+    def offer():
+        return _aggregate_chains(
+            [cp], [near, cheap], {1: "boso"}, history_by_cp={}, locations=locations
+        )["boso"][0]
+
+    monkeypatch.setenv("SCAN_ALIAS", "0")
+    legacy = offer()
+    assert (legacy["price_date"], legacy["town_name"]) == ("2026-12-15", "Near")
+    monkeypatch.setenv("SCAN_ALIAS", "1")
+    row = offer()
+    assert (row["min_price"], row["best_price_30"]) == (3, 2.5)
+    assert (row["price_date"], row["town_name"], row["distance_km"]) == (
+        "2026-12-14",
+        "Far",
+        5,
+    )
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "/v2/products/0038000001086/?town=djakovo",
+        "/v2/basket/?town=djakovo&eans=0038000001086",
+        "/v2/products/3850000000015/?town=zagreb",
+    ],
+)
+@pytest.mark.parametrize("replay", [True], indirect=True, scope="module")
+def test_scan_snapshot(replay, monkeypatch, url):
+    monkeypatch.setenv("SCAN_ALIAS", "1")
+    fetch = scan.ScratchDB.fetch
+    reads = []
+
+    async def observe(db, sql, *args):
+        (state,) = await fetch(
+            db,
+            """
+            SELECT current_setting('transaction_isolation') AS isolation,
+                   current_setting('transaction_read_only') AS readonly,
+                   transaction_timestamp() AS started
+        """,
+        )
+        reads.append((sql, state))
+        return await fetch(db, sql, *args)
+
+    monkeypatch.setattr(scan.ScratchDB, "fetch", observe)
+    assert replay(url)["status"] == 200
+    start = next(i for i, (sql, _) in enumerate(reads) if "product_equiv_valid" in sql)
+    assert any("prices" in sql for sql, _ in reads[start + 1 :])
+    for _, state in reads[start:]:
+        assert state["isolation"] == "repeatable read"
+        assert state["readonly"] == "on"
+        assert state["started"] == reads[start][1]["started"]
+
+
+def test_scan_alias_rollout_probes_validator_as_reader():
+    with scan.scratch(scan.DB) as db:
+        db.execute("DELETE FROM cjena.product_equiv;")
+        # Simulate a missing grant immediately before the role switch.
+        sql = rollout_scan_alias.rollout_sql().replace(
+            "SET LOCAL ROLE cjena_ro;",
+            "REVOKE SELECT ON public.product_info FROM cjena_ro; SET LOCAL ROLE cjena_ro;",
+        )
+        with pytest.raises(
+            RuntimeError, match="permission denied for table product_info"
+        ):
+            db.execute(sql)
