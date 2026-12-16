@@ -129,7 +129,13 @@ def client(v2_dsn):
     main.db = settings.get_db()
     main.v2_db = settings.get_v2_db()
 
+    # CI runners are loaded: a town-scoped basket request can exceed
+    # httpx's 5s default (stage2_exact_carts TimeoutError). TestClient is
+    # an httpx.Client, so raise its timeout on the instance.
+    import httpx
+
     with TestClient(main.app) as c:
+        c.timeout = httpx.Timeout(60.0)
         yield c
 
 
