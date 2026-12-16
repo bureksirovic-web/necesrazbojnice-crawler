@@ -157,7 +157,8 @@ def test_resolver_ci():
     ]
     assert re.fullmatch(r"[0-9a-f]{40}", web["ref"])
     (stage,) = [
-        step for step in steps
+        step
+        for step in steps
         if step.get("name") == "Stage the frozen resolver test into the web checkout"
     ]
     assert "tests/scan_frozen" in stage["run"]
