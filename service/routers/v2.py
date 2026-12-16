@@ -5390,9 +5390,14 @@ def _scan_key_candidates(ean: str, format: str | None = None) -> list[str]:
     resolver's ``format !== "upc_e"`` branch."""
     key = normalize_barcode(ean) or ean
     candidates = [key]
-    # A scanned UPC-E loses its leading zero under normalization (03810806 ->
-    # 3810806), so probe the zero-restored 8-digit form for the expansion.
-    probe = key.zfill(8) if key.isdigit() and len(key) in (7, 8) else None
+    # The web resolver gates the expansion on the RAW input being 8 digits
+    # (ean.length === 8); a 7-digit input is rejected before candidates are
+    # generated (Luna r6 P2). Normalization can strip a leading zero
+    # (03810806 -> 3810806), so restore it for the probe when the raw input
+    # was 8 digits.
+    probe = (
+        key.zfill(8) if len(ean) == 8 and key.isdigit() and len(key) in (7, 8) else None
+    )
     if format == "upc_e" and probe and len(probe) == 8:
         expanded = upce_to_upca(probe)
         if expanded:
