@@ -6,11 +6,11 @@ Proving command: uv run pytest --noconftest tests/test_enrich_gate.py
 from __future__ import annotations
 
 import copy
-
+from typing import Any
 
 from scripts.enrich.gate import Gate, SourceDecision
 
-BASE = {
+BASE: dict[str, Any] = {
     "id": "off",
     "terms_url": "https://example.org/terms",
     "saved_copy_path": "terms/off.md",
