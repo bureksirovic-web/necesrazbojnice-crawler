@@ -4,7 +4,6 @@ import asyncio
 from collections import defaultdict
 import hashlib
 import json
-import re
 from urllib.parse import quote
 
 import pytest
