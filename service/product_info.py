@@ -491,6 +491,20 @@ async def fetch_product_info(pool: Any, ean: str | None) -> dict[str, Any] | Non
                 data[key] = None
     if data.get("updated_at") is not None:
         data["updated_at"] = data["updated_at"].isoformat()
+    # cr#632 Luna r6: the direct importer->display path stores the OFF
+    # attribution / ODbL licence / share-alike note / check_pack inside the
+    # sources blob (product_info has no dedicated columns). Lift them to the
+    # record top level so filter_for_display exposes them like the merge path.
+    src_blob = data.get("sources")
+    if isinstance(src_blob, dict):
+        for key in (
+            "attribution",
+            "database_license",
+            "database_license_note",
+            "check_pack",
+        ):
+            if key in src_blob and key not in data:
+                data[key] = src_blob[key]
     return data
 
 
@@ -572,7 +586,9 @@ def filter_for_display(
     sources = record.get("sources") or {}
     out: dict[str, Any] = {"ean": record["ean"]}
     # cr#632: attribution, database licence and check_pack are OFF-sourced
-    # (public right) — exposed unconditionally when present.
+    # (public right) — exposed unconditionally when present. They may sit at
+    # the record top level (merge path) or inside the sources blob (the
+    # direct importer path, before fetch_product_info lifts them).
     for field in (
         "attribution",
         "database_license",
@@ -581,6 +597,8 @@ def filter_for_display(
     ):
         if field in record:
             out[field] = record[field]
+        elif isinstance(sources, dict) and field in sources:
+            out[field] = sources[field]
     for field in _LABEL_FIELDS:
         if field not in record:
             continue

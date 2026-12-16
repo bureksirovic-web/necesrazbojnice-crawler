@@ -33,13 +33,19 @@ import csv
 import datetime as dt
 import gzip
 import json
+import os
 import subprocess
 import sys
 import time
+import uuid
 from pathlib import Path
 from collections.abc import Callable
 
 from common.barcodes import is_restricted, is_valid_ean, normalize_barcode
+from service.product_info import (
+    OFF_ATTRIBUTION_HR,
+    OFF_ODBL_NOTE_HR,
+)
 
 # --------------------------------------------------------------------------
 # EAN validation (GS1 check digit, mod-10)
@@ -299,22 +305,46 @@ def extract_facts(
         or (get("image_url") or "").strip()
         or None
     )
+    net_qty = (get("quantity") or "").strip() or None
 
+    # cr#632 Luna r6: provenance is stored in the PER-FIELD shape that
+    # filter_for_display reads (sources[field]["source"]), with the OFF
+    # attribution / ODbL licence / share-alike note / check_pack stashed in
+    # the same blob so the direct importer->display path exposes them
+    # (fetch_product_info lifts them to the record top level).
+    retrieved = dump_date
     sources = {
-        "source": "openfoodfacts",
         "dump_url": dump_url,
         "dump_date": dump_date,
         "product_url": f"https://world.openfoodfacts.org/api/v2/product/{code}",
         "database_license": "ODbL 1.1",
-        "image_license": IMAGE_LICENSE,
+        "attribution": OFF_ATTRIBUTION_HR,
+        "database_license_note": OFF_ODBL_NOTE_HR,
     }
+    for field, val in (
+        ("brand", brand),
+        ("net_qty", net_qty),
+        ("ingredients", ingredients),
+        ("allergens", allergens),
+        ("storage", storage),
+        ("origin", origin),
+        ("producer", producer),
+        ("image_url", image_url),
+        ("image_license", image_url and IMAGE_LICENSE),
+    ):
+        if val is not None:
+            sources[field] = {"source": "off", "retrieved": retrieved}
+    if nutrition:
+        sources["nutrition"] = {
+            k: {"source": "off", "retrieved": retrieved} for k in nutrition
+        }
     if check_pack:
         sources["check_pack"] = True
 
     return (
         code,
         brand,
-        (get("quantity") or "").strip() or None,
+        net_qty,
         ingredients,
         pg_array_literal(allergens),
         json.dumps(nutrition, ensure_ascii=False) if nutrition else None,
@@ -396,18 +426,15 @@ def copy_rows(dsn: str, tuples: list[tuple]) -> None:
         raise RuntimeError("COPY FROM STDIN failed")
 
 
-def _staging_setup_sql() -> str:
-    """Create/truncate the persistent OFF staging table (cr#632). A real
+def _staging_setup_sql(table: str) -> str:
+    """Create the run-isolated OFF staging table (cr#632 Luna r6 P2). A real
     table (not TEMP) so the COPY and the upsert can run as separate psql
-    invocations on separate connections."""
-    return (
-        "CREATE TABLE IF NOT EXISTS _off_import_stg "
-        "(LIKE product_info INCLUDING DEFAULTS); "
-        "TRUNCATE _off_import_stg;"
-    )
+    invocations on separate connections; the name is unique per upsert_rows
+    call so concurrent imports never truncate each other's batch."""
+    return f"CREATE TABLE {table} (LIKE product_info INCLUDING DEFAULTS);"
 
 
-def _upsert_sql() -> str:
+def _upsert_sql(table: str) -> str:
     """INSERT ... ON CONFLICT (ean) DO UPDATE from the staging table.
 
     OFF wins where it supplies a value, but NULL in the OFF row never
@@ -422,7 +449,7 @@ def _upsert_sql() -> str:
         if c not in ("ean", "sources")
     )
     return (
-        f"INSERT INTO product_info ({cols}) SELECT {cols} FROM _off_import_stg "
+        f"INSERT INTO product_info ({cols}) SELECT {cols} FROM {table} "
         f"ON CONFLICT (ean) DO UPDATE SET {assignments}, "
         "sources = COALESCE(product_info.sources, '{}'::jsonb) "
         "|| COALESCE(EXCLUDED.sources, '{}'::jsonb), "
@@ -445,13 +472,17 @@ def upsert_rows(dsn: str, tuples: list[tuple]) -> None:
                 fields.append(_sanitize_field(str(v).encode("utf-8")))
         out += b"\t".join(fields) + b"\n"
     cols = ", ".join(COPY_COLUMNS)
+    # cr#632 Luna r6 P2: a run-isolated staging table (unique name) so
+    # concurrent imports never share/truncate one batch.
+    table = f"_off_stg_{os.getpid()}_{uuid.uuid4().hex[:10]}"
     for sql, stdin in (
-        (_staging_setup_sql(), None),
+        (_staging_setup_sql(table), None),
         (
-            f"COPY _off_import_stg ({cols}) FROM STDIN WITH (FORMAT text, NULL '\\N')",
+            f"COPY {table} ({cols}) FROM STDIN WITH (FORMAT text, NULL '\\N')",
             bytes(out),
         ),
-        (_upsert_sql(), None),
+        (_upsert_sql(table), None),
+        (f"DROP TABLE {table};", None),
     ):
         proc = subprocess.run(
             ["psql", dsn, "-v", "ON_ERROR_STOP=1", "-q", "-c", sql],

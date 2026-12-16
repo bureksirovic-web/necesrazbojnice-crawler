@@ -151,10 +151,15 @@ def test_extract_facts_fields_and_provenance(tmp_path):
     assert img_lic == off.IMAGE_LICENSE
     assert sources_json is not None
     sources = json.loads(sources_json)
-    assert sources["source"] == "openfoodfacts"
+    # cr#632 Luna r6: per-field provenance in the shape filter_for_display
+    # reads, plus the stashed OFF attribution / ODbL licence / check_pack.
     assert sources["dump_date"] == DUMP_DATE
     assert sources["database_license"] == "ODbL 1.1"
+    assert sources["attribution"].startswith("Izvor: Open Food Facts")
+    assert sources["database_license_note"].startswith("Baza podataka")
     assert sources["check_pack"] is True
+    for field in ("brand", "ingredients", "allergens", "image_url"):
+        assert sources[field] == {"source": "off", "retrieved": DUMP_DATE}, field
 
 
 def test_allergen_age_three_years_suppresses_only_allergens(tmp_path):
@@ -324,7 +329,7 @@ def test_photo_queue_cross_run_dedup(tmp_path):
 def test_upsert_coalesces_existing_facts():
     """Luna r2: the upsert SQL keeps existing non-OFF facts where the OFF
     row supplies NULL (COALESCE), never overwriting them."""
-    sql = off._upsert_sql()
+    sql = off._upsert_sql("_off_stg_test")
     assert "COALESCE(EXCLUDED.brand, product_info.brand)" in sql
     assert (
         ", sources = COALESCE(product_info.sources, '{}'::jsonb) "
@@ -335,4 +340,56 @@ def test_upsert_coalesces_existing_facts():
     assert "COALESCE(EXCLUDED.ingredients, product_info.ingredients)" in sql
     assert "ON CONFLICT (ean) DO UPDATE" in sql
     assert "INSERT INTO product_info" in sql
-    assert "FROM _off_import_stg" in sql
+    assert "FROM _off_stg_test" in sql
+
+
+def test_imported_row_survives_display_filter():
+    """cr#632 Luna r6 P1: a row written by the direct importer carries
+    per-field OFF provenance, so filter_for_display (public audience) keeps
+    every label field and exposes the attribution / ODbL note / check_pack."""
+    from service.content_display import DisplayPolicy
+    from service.product_info import filter_for_display
+
+    fields = dict(zip(HEADER.split("\t"), ROW.split("\t")))
+    get = lambda name: fields.get(name, "")  # noqa: E731
+    tup = off.extract_facts(get, ALLOWLIST_EAN, "https://dump", DUMP_DATE)
+    (
+        ean,
+        brand,
+        net_qty,
+        ingredients,
+        allergens_pg,
+        nutrition_json,
+        storage,
+        origin,
+        producer,
+        image_url,
+        image_license,
+        sources_json,
+        _cats,
+    ) = tup
+    record = {
+        "ean": ean,
+        "brand": brand,
+        "net_qty": net_qty,
+        "ingredients": ingredients,
+        "allergens": allergens_pg,
+        "nutrition": json.loads(nutrition_json) if nutrition_json else None,
+        "storage": storage,
+        "origin": origin,
+        "producer": producer,
+        "image_url": image_url,
+        "image_license": image_license,
+        "sources": json.loads(sources_json) if sources_json else {},
+    }
+    out = filter_for_display(record, DisplayPolicy(), False)
+    assert out is not None
+    # Every OFF label field survives the public-audience filter.
+    assert out["brand"] == "Test"
+    assert out["ingredients"] == "Milk"
+    assert out["allergens"] == "{milk}"
+    assert out["image_url"] == "https://images.openfoodfacts.org/a.jpg"
+    # Attribution / ODbL note / check_pack are exposed.
+    assert out["attribution"].startswith("Izvor: Open Food Facts")
+    assert out["database_license_note"].startswith("Baza podataka")
+    assert out["check_pack"] is True
