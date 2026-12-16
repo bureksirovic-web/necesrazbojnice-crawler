@@ -93,6 +93,11 @@ EXPECTED: dict[str, tuple[int, int, int]] = {
     "stanic": (31, 2_613, 50_714),
     "stridon": (41, 31_945, 148_412),
     "pivac": (186, 9_543, 1_774_998),
+    # Mesnice Ravlić (bureksirovic-web/necesrazbojnice-crawler#659).
+    # 30 store tokens at probe 2026-12-16 (780 published _robe_ files,
+    # rolling archive); the Gajev trg capture (fixture) carries 1047
+    # rows. Lower bound only; hand-update after the first full run.
+    "ravlic": (1, 1047, 1047),
     "bipa": (153, 25_458, 3_895_074),
     "zoocity": (66, 8_202, 316_453),
     "petcentar": (28, 17_269, 483_532),
