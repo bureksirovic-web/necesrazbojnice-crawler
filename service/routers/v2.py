@@ -48,6 +48,7 @@ from __future__ import annotations
 import asyncio
 import dataclasses
 import datetime as dt
+import hashlib
 import hmac
 import logging
 import math
@@ -68,18 +69,18 @@ from asyncpg import (
     UndefinedTableError,
 )
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
-from fastapi.responses import FileResponse
 from pydantic import BaseModel, BeforeValidator, Field
 
 from common.barcodes import global_ean_key, is_degenerate_ean, normalize_barcode
 from common.pivac_pack import pivac_egg_tray_count
 from crawler.store.photo_store import (
-    find_stored_photo,
-    find_stored_thumb,
     is_valid_ean,
     license_for,
+    resolve_original,
+    resolve_thumb,
 )
 from service import osm_municipality
+from service.content_display import DisplayPolicy, is_family_authenticated
 from service.basket_lines import (
     BasketLinesRequest,
     BasketLinesResponse,
@@ -5221,6 +5222,15 @@ async def _product_price_fallback(
 
 #: Media types for the photo route (issue #388). Keys are lowercased file
 #: suffixes; anything else streams as application/octet-stream.
+def _within(path: Path, root: Path) -> bool:
+    """True when ``path`` stays under ``root`` (rel-path containment)."""
+    try:
+        path.relative_to(root.resolve())
+    except ValueError:
+        return False
+    return True
+
+
 _PHOTO_MEDIA_TYPES = {
     ".webp": "image/webp",
     ".jpg": "image/jpeg",
@@ -5230,88 +5240,134 @@ _PHOTO_MEDIA_TYPES = {
 }
 
 
-async def _photo_licence(ean: str, source: str) -> str | None:
-    """Attribution string for a stored photo, or None when it is not indexed.
-
-    The photo route streams the file from PHOTO_ROOT, but a file on disk is
-    not provenance: product_photo must have a row for (ean, source) — the
-    row is written at fetch time from the image's ACTUAL source metadata
-    (Luna FIX round 8, PR #395 finding 1). No row, or the DB unreachable so
-    provenance cannot be confirmed, returns None and the route 404s. When
-    the row EXISTS but carries no licence, fall back to :func:`license_for`
-    — the unconfirmed base for OFF, never a fabricated CC-BY-SA claim (Luna
-    FIX rounds 5 and 9, PR #395 findings 1).
-    """
-    try:
-        row = await _v2db().fetchrow(
-            "SELECT licence FROM public.product_photo WHERE ean = $1 AND source = $2",
-            ean,
-            source,
-        )
-    except Exception:  # noqa: BLE001 - no confirmed row, no serve
-        return None
-    if row is None:
-        return None
-    return row["licence"] or license_for(source)
-
-
 @router.get(
     "/products/{ean}/photo",
     summary="Product photo for an EAN (public)",
 )
 async def product_photo(
     ean: str,
+    request: Request,
     size: Literal["thumb", "full"] = Query(
         "thumb",
         description="'thumb' = 320 px WebP thumbnail; 'full' = stored original",
     ),
 ) -> Response:
-    """Stream the stored product photo for an EAN (issue #388, epic #306).
+    """Stream ONE indexed row's photo for an EAN (issue #388, epic #306;
+    cr#631 ENRICH-WEB 4 display rights).
 
-    The files under PHOTO_ROOT are the source of truth for the IMAGE. Both
-    sizes prefer the OFF source and never show different product photos by
-    size (Luna FIX round 3, PR #395 finding 1): size=thumb uses
-    crawler.store.photo_store.find_stored_thumb (per-source thumbs, OFF
-    preferred) and size=full uses find_stored_photo (OFF preferred). 404
-    when no photo is stored for the EAN. A file on disk alone is not enough
-    to serve (Luna FIX round 8, PR #395 finding 1): product_photo must have
-    a row for the selected source — the indexed provenance written at fetch
-    time — or the route 404s. The attribution (X-Photo-Licence) is read
-    from that row, so the licence version stored from the image's actual
-    metadata travels with the photo (Luna FIX round 5, PR #395 finding 1).
-    Photos are fetched and indexed by the shared helper
-    (crawler/store/photo_store.py); the web display on cards/search rows is
-    hr#1392.
+    Row-first authorisation (cr#631): the product_photo row for the selected
+    source is the unit of authority — the route authorises exactly one
+    (ean, source) row and serves THAT row's file only, verified against the
+    row's indexed sha256 (full) or thumb_sha256 (thumb). A file on disk is
+    never provenance: no row, no serve; missing/corrupt assets 404 instead
+    of switching sources. The source's display right
+    (data/enrich_sources.yaml: OFF public, shop sources family while the
+    public-display legal check is open) plus the show_image clearance decide
+    who may see it: anonymous callers get family-right content as 404; gated
+    responses (and their denials) send Cache-Control: private, no-store.
+    Selection is deterministic and independent of size (OFF first, then
+    canonical source order). The attribution (X-Photo-Licence) travels with
+    the photo from the row (Luna FIX round 5, PR #395 finding 1).
     """
     key = normalize_barcode(ean) or ean
     # Validate the EAN before touching the filesystem (Luna FIX, PR #395
     # finding 1): a wildcard/invalid EAN must never glob- or path-match
     # another product's photo. Both branches reject it identically (404).
     if not is_valid_ean(key):
-        raise HTTPException(status_code=404, detail=f"No photo stored for EAN {ean}")
+        raise HTTPException(
+            status_code=404,
+            detail=f"No photo stored for EAN {ean}",
+            headers={"Cache-Control": "private, no-store"},
+        )
+    policy = DisplayPolicy()
+    family = is_family_authenticated(request.headers)
+    # Every denial on this route is private, no-store (Luna r1 finding 3).
+    DENIED = {"Cache-Control": "private, no-store"}
+    try:
+        rows = await _v2db().fetch(
+            "SELECT source, sha256, thumb_sha256, licence, "
+            "original_rel, thumb_rel "
+            "FROM public.product_photo WHERE ean = $1",
+            key,
+        )
+    except Exception:  # noqa: BLE001 - no confirmed rows, no serve
+        rows = []
+    # Deterministic SELECTION first: OFF first, then canonical source order,
+    # independent of size (cr#631). Exactly ONE row is selected; a denied
+    # selection 404s and never authorises another row's bytes (Luna r1
+    # finding 1).
+    ordered = sorted(
+        rows, key=lambda r: (0 if r["source"] == "off" else 1, r["source"])
+    )
+    if not ordered:
+        raise HTTPException(
+            status_code=404, detail=f"No photo stored for EAN {ean}", headers=DENIED
+        )
+    row = ordered[0]
+    source = row["source"]
+    decision = policy.decide(source, "show_image", family)
+    if not decision.allowed:
+        raise HTTPException(
+            status_code=404, detail=f"No photo stored for EAN {ean}", headers=DENIED
+        )
     root = Path(settings.photo_root)
+    # Luna r2 finding 1: the row's OWN indexed relative path is the exact
+    # asset — when present it is resolved directly (contained under root);
+    # only legacy rows without rel fall back to the canonical glob. A rel
+    # that points at a missing file is that row's missing asset (404), never
+    # a reason to glob another same-source file.
     if size == "thumb":
-        path: Path | None = find_stored_thumb(root, key)
+        rel = row.get("thumb_rel")
+        if rel:
+            p = (root / rel).resolve()
+            path = p if p.is_file() and _within(p, root) else None
+        else:
+            path = resolve_thumb(root, source, key)
+        want = row["thumb_sha256"]
+        if not want:
+            # cr#631: missing thumbnail metadata fails closed until the
+            # controlled staging backfill populates thumb_sha256.
+            raise HTTPException(
+                status_code=404,
+                detail=f"No indexed photo for EAN {ean}",
+                headers=DENIED,
+            )
     else:
-        path = find_stored_photo(root, key)
+        rel = row.get("original_rel")
+        if rel:
+            p = (root / rel).resolve()
+            path = p if p.is_file() and _within(p, root) else None
+        else:
+            path = resolve_original(root, source, key)
+        want = row["sha256"]
     if path is None:
-        raise HTTPException(status_code=404, detail=f"No photo stored for EAN {ean}")
-    # Per-source layout: <root>/<source>/<ean>.* and <root>/thumb/<source>/
-    # <ean>.webp — so the immediate parent directory name is the source for
-    # BOTH sizes.
-    source = path.parent.name
-    licence = await _photo_licence(key, source)
-    if licence is None:
-        # Luna FIX round 8: file on disk but no product_photo row (or the DB
-        # is unreachable, so the row cannot be confirmed) — not indexed
-        # provenance, do not serve it publicly.
-        raise HTTPException(status_code=404, detail=f"No indexed photo for EAN {ean}")
+        # Missing asset for the SELECTED row: 404, never switch sources.
+        raise HTTPException(
+            status_code=404, detail=f"No photo stored for EAN {ean}", headers=DENIED
+        )
+    try:
+        data = path.read_bytes()
+    except OSError:
+        # Luna r2 finding 2: the file vanished/became unreadable after
+        # resolution — the contract's denial, not a 500.
+        raise HTTPException(
+            status_code=404, detail=f"No photo stored for EAN {ean}", headers=DENIED
+        )
+    if hashlib.sha256(data).hexdigest() != want:
+        # Corruption or replacement during serving: the bytes are not the
+        # indexed provenance.
+        raise HTTPException(
+            status_code=404,
+            detail=f"No indexed photo for EAN {ean}",
+            headers=DENIED,
+        )
     media_type = _PHOTO_MEDIA_TYPES.get(path.suffix.lower(), "application/octet-stream")
-    return FileResponse(
-        path,
+    licence = row["licence"] or license_for(source)
+    return Response(
+        content=data,
         media_type=media_type,
         headers={
-            "Cache-Control": "public, max-age=86400",
+            "Cache-Control": policy.cache_control(source),
             "X-Photo-Licence": licence,
         },
     )
@@ -5324,6 +5380,7 @@ async def product_photo(
 )
 async def product_detail(
     ean: str,
+    request: Request,
     town: str | None = Query(None, description="Town slug; prices scoped to that town"),
     chains: str | None = Query(None, description="Comma-separated chain codes"),
     date: dt.date | None = Query(None, description="Price date, defaults to today"),
@@ -5408,6 +5465,16 @@ async def product_detail(
     # facts or the migration is not applied yet (fetch_product_info degrades
     # gracefully); keyed by the exact valid EAN, never by name.
     payload["product_info"] = await fetch_product_info(_v2db(), canonical_ean(ean))
+    # cr#631 (ENRICH-WEB 4): label text is gated server-side by field
+    # provenance — shop-sourced fields need a valid family session; missing
+    # provenance is withheld. product_detail is the only /v2 endpoint that
+    # returns enrichment label fields (inventory recorded in the PR).
+    from service.content_display import DisplayPolicy as _DP
+    from service.product_info import filter_for_display as _ffd
+
+    payload["product_info"] = _ffd(
+        payload["product_info"], _DP(), is_family_authenticated(request.headers)
+    )
     return payload
 
 

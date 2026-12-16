@@ -918,6 +918,9 @@ async def write_staging_rows(dsn: str, records: list[PhotoRecord]) -> int:
                 rec.width,
                 rec.height,
                 rec.licence,
+                str(rec.path.relative_to(rec.path.parent.parent)),
+                str(rec.thumb_path.relative_to(rec.thumb_path.parent.parent.parent)),
+                rec.thumb_sha256 or None,
             )
     finally:
         await conn.close()
