@@ -245,6 +245,51 @@ def is_valid_ean(barcode: str | None) -> bool:
     return (10 - total % 10) % 10 == int(digits[13])
 
 
+def upce_to_upca(code8: str) -> str | None:
+    """Expand a UPC-E (GTIN-8) to its 12-digit UPC-A, or None.
+
+    cr#652 (Luna r14 finding 1): the crawler API must resolve a raw UPC-E the
+    same way the web resolver does — GS1 zero-suppression expansion keyed by
+    the check digit's position (d[6], the 7th digit of the 8-digit code):
+
+    - d[6] in 0-2: ``e1 e2 e3 | d[6] | 0000 | e4 e5 e6``
+    - d[6] == 3:   ``e1 e2 e3 e4 | 00000 | e5 e6``
+    - d[6] == 4:   ``e1 e2 e3 e4 e5 | 00000 | e6``
+    - d[6] in 5-9: ``e1 e2 e3 e4 e5 e6 | 0000 | d[6]``
+
+    The result is the 11-digit UPC-A payload plus its GS1 check digit
+    (12 digits total); ``None`` for anything that is not a well-formed
+    UPC-E (wrong length, non-digit, all-zero, or a check digit that fails
+    mod-10 on the 8-digit form). Mirrors the pinned web resolver snapshot's
+    ``upceToEan13`` (hr web app/scan/resolve/route.ts) minus the EAN-13
+    padding, which the crawler's storage keys do not use.
+    """
+    if not code8:
+        return None
+    d = code8.strip()
+    if len(d) != 8 or not d.isdigit() or not d.lstrip("0"):
+        return None
+    # Expansion keyed by d[6] (the 7th digit), mirroring the web resolver's
+    # upceToEan13 exactly.
+    s = d[6]
+    if s in "012":
+        upca11 = d[:3] + s + "0000" + d[3:6]
+    elif s == "3":
+        upca11 = d[:4] + "00000" + d[4:6]
+    elif s == "4":
+        upca11 = d[:5] + "00000" + d[5:6]
+    else:
+        upca11 = d[:6] + "0000" + d[6:7]
+    # The expansion carries its OWN validated check digit: the 12-digit UPC-A
+    # check digit must equal d[7] (the web resolver's gate — a raw UPC-E whose
+    # 8th digit disagrees with its expansion is not a supported UPC-E).
+    chk_total = sum(int(c) * (3 if i % 2 == 0 else 1) for i, c in enumerate(upca11))
+    check = (10 - chk_total % 10) % 10
+    if check != int(d[7]):
+        return None
+    return upca11 + str(check)
+
+
 # ---------------------------------------------------------------------------
 # cjena-hr#845 (S2, data): chain-internal test/sample article slots.
 # ---------------------------------------------------------------------------

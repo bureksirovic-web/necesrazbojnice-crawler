@@ -161,7 +161,14 @@ _WIPER = ListingRules(
 )
 _NOTEBOOK = ListingRules(
     anchor="bilj",
-    required_name=r"\b(?:bilj\.(?![a-z])|biljeznic\w*|biljezn\.)",
+    # crawler#212: rev-207's letter-guard dropped real "BILJ.<letter>"
+    # notebooks; the paper-size/subject whitelist keeps them while junk
+    # abbreviations (BILJ.ULJ., BILJ.PRIP., ...) stay out.
+    required_name=(
+        r"\b(?:bilj\.(?![a-z])"
+        r"|bilj\.(?:a[45]\b|matem|geometr|crta|ilij)"
+        r"|biljeznic\w*|biljezn\.)"
+    ),
 )
 _MISSION_RULES = {
     "televizor": _TELEVISION,

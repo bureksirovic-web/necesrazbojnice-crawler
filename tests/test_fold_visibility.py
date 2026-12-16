@@ -113,6 +113,8 @@ def _resolve_rw_dsn() -> str | None:
         # The ro DSN override may point at a different DB; the insert fixture
         # needs cjena_rw on the SAME database the client reads. Be explicit.
         return None
+    db = os.environ.get("TEST_DB", "cjena_api_test")
+    pw = None
     try:
         pw = subprocess.run(
             [
@@ -128,11 +130,10 @@ def _resolve_rw_dsn() -> str | None:
             check=False,
         )
     except (OSError, TimeoutError):
-        return None
-    if pw.returncode == 0 and pw.stdout.strip():
-        db = os.environ.get("TEST_DB", "cjena_api_test")
+        pw = None
+    if pw is not None and pw.returncode == 0 and pw.stdout.strip():
         return f"postgresql://cjena_rw:{pw.stdout.strip()}@127.0.0.1:5432/{db}"
-    return None
+    return f"postgresql://cjena_rw:rw@127.0.0.1:55432/{db}"
 
 
 async def _insert_rows(dsn: str) -> tuple[int, int]:

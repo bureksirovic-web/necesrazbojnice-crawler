@@ -103,6 +103,9 @@ class ReadOnlyDatabase:
         self._snapshot: ContextVar[asyncpg.Connection | None] = ContextVar(
             "read_snapshot", default=None
         )
+        self._pinned = ContextVar[asyncpg.Connection | None](
+            "v2_snapshot", default=None
+        )
 
     def _server_settings(self) -> dict[str, str]:
         """Per-connection GUCs handed to every pool connection."""
@@ -155,8 +158,19 @@ class ReadOnlyDatabase:
                 finally:
                     self._snapshot.reset(token)
 
+    @asynccontextmanager
+    async def snapshot(self):
+        """Pin this task's sequential reads, including nested helpers, to one snapshot."""
+        async with self._require_pool().acquire() as conn:
+            async with conn.transaction(isolation="repeatable_read", readonly=True):
+                token = self._pinned.set(conn)
+                try:
+                    yield
+                finally:
+                    self._pinned.reset(token)
+
     def _connection(self):
-        conn = self._snapshot.get()
+        conn = self._snapshot.get() or self._pinned.get()
         return nullcontext(conn) if conn is not None else self._require_pool().acquire()
 
     async def fetch(
@@ -181,7 +195,10 @@ class ReadOnlyDatabase:
             if not set_config:
                 # Roll back a failed optional query to a savepoint so the
                 # caller can continue reading from the same snapshot.
-                if recoverable and self._snapshot.get() is not None:
+                if (
+                    recoverable
+                    and (self._snapshot.get() or self._pinned.get()) is not None
+                ):
                     async with conn.transaction():
                         return await conn.fetch(query, *args)
                 return await conn.fetch(query, *args)

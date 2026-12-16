@@ -1,0 +1,5 @@
+probe 2026-12-16: stores = 30
+total products = 31265
+  003 Osijek: 1047 products
+  006 Osijek: 1047 products
+  008 Petrijevci: 1022 products
