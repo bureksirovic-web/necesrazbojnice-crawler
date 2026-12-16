@@ -71,7 +71,12 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 from fastapi.responses import FileResponse
 from pydantic import BaseModel, BeforeValidator, Field
 
-from common.barcodes import global_ean_key, is_degenerate_ean, normalize_barcode, upce_to_upca
+from common.barcodes import (
+    global_ean_key,
+    is_degenerate_ean,
+    normalize_barcode,
+    upce_to_upca,
+)
 from common.pivac_pack import pivac_egg_tray_count
 from crawler.store.photo_store import (
     find_stored_photo,
