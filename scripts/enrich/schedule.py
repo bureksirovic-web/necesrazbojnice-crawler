@@ -76,6 +76,7 @@ class Schedule:
 
     allowed: bool
     reason: str
+    slots: tuple = ()
 
     def ok(self) -> bool:
         return self.allowed
@@ -134,4 +135,4 @@ def load_schedule(
             slots.extend(calendar_eval(expr))
         except Exception as exc:  # fail closed per the guide
             return Schedule(False, f"calendar {expr!r} unresolvable: {exc}")
-    return Schedule(True, "slots loaded")
+    return Schedule(True, "slots loaded", slots=tuple(slots))

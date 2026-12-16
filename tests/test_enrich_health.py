@@ -123,7 +123,7 @@ def test_ramp_only_next_publish_after_exposure(tmp_path):
         [
             {
                 "chain": "konzum",
-                "publish_id": "pub-2",
+                "publish_id": "pub-3",
                 "complete": True,
                 "fresh": True,
                 "coverage_ok": True,

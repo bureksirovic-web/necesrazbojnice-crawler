@@ -75,10 +75,9 @@ def ramp_eligible(
     publish for the same chain must exist. Each qualifying publish id is
     consumed once (ramp_evidence column)."""
     evidence = load_publish_evidence(evidence_path)
-    mine = sorted(
-        (e for e in evidence if e.chain == chain and e.qualifies()),
-        key=lambda e: e.publish_id,
-    )
+    # File order is the publish sequence; string-sorting ids would put
+    # "pub-10" before "pub-9" (Luna #666 r1).
+    mine = [e for e in evidence if e.chain == chain and e.qualifies()]
     if not mine:
         return False
     # The ledger stores the consumed exposure per host-night; a ramp is
@@ -90,7 +89,12 @@ def ramp_eligible(
     exposure = row["exposure_id"]
     if row["ramp_evidence"]:
         return False  # consumed once
-    newer = [e for e in mine if exposure and e.publish_id > exposure]
+    # "Newer" is positional in the publish sequence, not a string compare
+    # (Luna #666 r1: "pub-10" < "pub-9" lexicographically).
+    idx = next((i for i, e in enumerate(mine) if e.publish_id == exposure), None)
+    if idx is None:
+        return False  # exposure not in the chain's qualifying sequence
+    newer = mine[idx + 1 :]
     if not newer:
         return False
     ledger._conn.execute(

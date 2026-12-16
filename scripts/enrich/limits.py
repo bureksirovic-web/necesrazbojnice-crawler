@@ -159,17 +159,10 @@ class NightLedger:
         row = self._host_row(host, night)
         if row is None:
             return BASE_CAP
-        # Ramp: floor(previous_cap * 1.5) once, per night, only when the
-        # qualifying publish evidence was consumed (exposure_id set).
-        cap = row["cap"]
-        if row["exposure_id"] and not row["ramp_evidence"]:
-            cap = int(cap * RAMP_FACTOR)
-            self._conn.execute(
-                "UPDATE hosts SET cap = ?, ramp_evidence = ? WHERE host = ? AND night_date = ?",
-                (cap, row["exposure_id"], host, night),
-            )
-            self._conn.commit()
-        return cap
+        # Luna #666 r1: the cap only ever rises through ramp_eligible()
+        # (explicit next-publish evidence, consumed once); admission just
+        # reads the stored cap.
+        return row["cap"]
 
     # -- admission -----------------------------------------------------------
 
@@ -208,22 +201,28 @@ class NightLedger:
             raise AdmissionRefused("ops/enrich.STOP present")
 
         # 2. window + 3. slot exclusions (schedule read fresh every time).
+        slots: list[datetime] = []
         if self._timer is not None:
             sched = self._schedule(self._timer)
             if not sched.ok():
                 raise AdmissionRefused(f"schedule: {sched.reason}")
-        win = admit_time(now, [])
+            slots = list(sched.slots)
+        win = admit_time(now, slots)
         if not win.ok():
             raise AdmissionRefused(f"schedule: {win.reason}")
 
-        # 4. pacing: >= 1 s between request starts, or the retry deadline.
-        if row is not None and row["last_request"] is not None:
-            gap = now.timestamp() - row["last_request"]
-            need = MIN_GAP.total_seconds()
-            if row["retry_deadline"]:
-                need = max(need, row["retry_deadline"] - row["last_request"])
-            if gap < need:
-                raise AdmissionRefused(f"pacing: {need - gap:.2f}s too soon")
+        # 4. pacing: >= 1 s between request starts; the retry deadline is
+        # host-global and survives the night rollover (Luna #666 r1).
+        last = self._conn.execute(
+            "SELECT MAX(last_request) AS lr FROM hosts WHERE host = ?", (host,)
+        ).fetchone()["lr"]
+        if last is not None and now.timestamp() < last + MIN_GAP.total_seconds():
+            raise AdmissionRefused("pacing: too soon after the last request")
+        rd = self._conn.execute(
+            "SELECT MAX(retry_deadline) AS rd FROM hosts WHERE host = ?", (host,)
+        ).fetchone()["rd"]
+        if rd is not None and rd > now.timestamp():
+            raise AdmissionRefused(f"retry deadline not elapsed (until {rd:.0f})")
 
         # 5. cap check + atomic reserve + durable start log.
         cap = self.current_cap(host, night)
@@ -289,7 +288,14 @@ class NightLedger:
         self._conn.commit()
 
     def set_retry_deadline(self, host: str, deadline: datetime) -> None:
+        # Luna #666 r1: never shorten an existing deadline.
         night = self._night(self._clock())
+        self._ensure_host(host, night, BASE_CAP)
+        cur = self._conn.execute(
+            "SELECT MAX(retry_deadline) AS rd FROM hosts WHERE host = ?", (host,)
+        ).fetchone()["rd"]
+        if cur is not None and cur > deadline.timestamp():
+            return
         self._conn.execute(
             "UPDATE hosts SET retry_deadline = ? WHERE host = ? AND night_date = ?",
             (deadline.timestamp(), host, night),
