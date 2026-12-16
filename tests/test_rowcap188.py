@@ -313,7 +313,24 @@ def test_live_stores_pagination_covers_every_row(client, dbq):
             JOIN public.chains c ON c.code::text = st.chain_code
             JOIN public.stores s ON s.chain_id = c.id
                  AND s.code::text = st.store_code
-            WHERE st.town_slug = $1
+            WHERE st.town_slug IN (
+                SELECT slug FROM (
+                    SELECT seat.slug
+                    FROM cjena.towns seat
+                    WHERE seat.slug = $1
+                    UNION ALL
+                    SELECT member.slug
+                    FROM cjena.towns seat
+                    JOIN cjena.towns member ON member.county = seat.county
+                    WHERE seat.slug = $1 AND seat.county <> ''
+                      AND regexp_replace(seat.municipality,
+                          '^(Grad |Općina |Town of |Municipality of )', '', 'i') = seat.name
+                      AND regexp_replace(member.municipality,
+                          '^(Grad |Općina |Town of |Municipality of )', '', 'i')
+                          = regexp_replace(seat.municipality,
+                              '^(Grad |Općina |Town of |Municipality of )', '', 'i')
+                ) scope
+            )
             """,
             town,
         )
@@ -436,7 +453,8 @@ def test_live_total_respects_chain_filter(client, dbq):
     assert chains, f"no chains mapped to {town}"
     one = chains[0]
     # The endpoint's total counts the same join its page query uses
-    # (store_town JOIN chains JOIN stores), not raw mapping rows.
+    # (store_town JOIN chains JOIN stores over the town's settlement scope,
+    # mirroring v2._TOWN_SETTLEMENTS_BY_SLUG), not raw mapping rows.
     expected = dbq(
         """
         SELECT count(*) AS n
@@ -444,7 +462,25 @@ def test_live_total_respects_chain_filter(client, dbq):
         JOIN cjena.towns t ON t.slug = st.town_slug
         JOIN public.chains c ON c.code::text = st.chain_code
         JOIN public.stores s ON s.chain_id = c.id AND s.code::text = st.store_code
-        WHERE st.town_slug = $1 AND st.chain_code = $2
+        WHERE st.chain_code = $2
+          AND st.town_slug IN (
+              SELECT slug FROM (
+                  SELECT seat.slug
+                  FROM cjena.towns seat
+                  WHERE seat.slug = $1
+                  UNION ALL
+                  SELECT member.slug
+                  FROM cjena.towns seat
+                  JOIN cjena.towns member ON member.county = seat.county
+                  WHERE seat.slug = $1 AND seat.county <> ''
+                    AND regexp_replace(seat.municipality,
+                        '^(Grad |Općina |Town of |Municipality of )', '', 'i') = seat.name
+                    AND regexp_replace(member.municipality,
+                        '^(Grad |Općina |Town of |Municipality of )', '', 'i')
+                        = regexp_replace(seat.municipality,
+                            '^(Grad |Općina |Town of |Municipality of )', '', 'i')
+              ) scope
+          )
         """,
         town,
         one,

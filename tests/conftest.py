@@ -65,6 +65,7 @@ def _resolve_ro_dsn() -> str | None:
     dsn = os.environ.get("CJENA_V2_TEST_DSN")
     if dsn:
         return dsn
+    db = os.environ.get("TEST_DB", "cjena_api_test")
     try:
         pw = subprocess.run(
             [
@@ -79,11 +80,10 @@ def _resolve_ro_dsn() -> str | None:
             timeout=15,
         )
         if pw.returncode == 0 and pw.stdout.strip():
-            db = os.environ.get("TEST_DB", "cjena_api_test")
             return f"postgresql://cjena_ro:{pw.stdout.strip()}@127.0.0.1:5432/{db}"
     except Exception:
         pass
-    return None
+    return f"postgresql://cjena_ro:cjena@127.0.0.1:55432/{db}"
 
 
 @pytest.fixture(scope="session")
