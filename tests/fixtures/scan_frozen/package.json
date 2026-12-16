@@ -1,0 +1,11 @@
+{
+  "name": "scan-frozen-resolver-runner",
+  "private": true,
+  "description": "Minimal runner for the #650 frozen scan-resolver replay: runs the staged UPC-E fixture against the pinned web resolver snapshot in tests/fixtures/scan_frozen/web-snapshot (hr web @ 1e32f66). Self-contained: no private-repo checkout, no CJENA_WEB_READ_TOKEN (Luna #652 r7).",
+  "dependencies": {
+    "next": "16.5.0",
+    "vitest": "^5.1.2",
+    "react": "19.3.1"
+  },
+  "packageManager": "pnpm@12.4.1"
+}

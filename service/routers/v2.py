@@ -71,7 +71,12 @@ from asyncpg import (
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 from pydantic import BaseModel, BeforeValidator, Field
 
-from common.barcodes import global_ean_key, is_degenerate_ean, normalize_barcode
+from common.barcodes import (
+    global_ean_key,
+    is_degenerate_ean,
+    normalize_barcode,
+    upce_to_upca,
+)
 from common.pivac_pack import pivac_egg_tray_count
 from crawler.store.photo_store import (
     is_valid_ean,
@@ -5373,6 +5378,57 @@ async def product_photo(
     )
 
 
+def _scan_key_candidates(ean: str, format: str | None = None) -> list[str]:
+    """Candidate storage keys for a scanned code, mirroring the pinned web
+    resolver (app/scan/resolve/route.ts scanCandidates).
+
+    cr#652 (Luna r14 finding 1 + r5 P2): with an explicit ``format=upc_e``
+    detector hint the UPC-A expansion is tried FIRST (web order); with no
+    hint the crawler stays raw-first (#183) with the expansion as fallback —
+    the frozen-corpus behaviour this PR freezes (#650 acceptance). The
+    collision between a raw EAN-8 key and its UPC-A product is handled at
+    the basket level by the selected-ean filter (r1), not by suppressing the
+    expansion."""
+    key = normalize_barcode(ean) or ean
+    candidates = [key]
+    # A scanned UPC-E loses its leading zero under normalization (03810806 ->
+    # 3810806), so probe the zero-restored 8-digit form for the expansion.
+    probe = key.zfill(8) if key.isdigit() and len(key) in (7, 8) else None
+    if probe and len(probe) == 8:
+        expanded = upce_to_upca(probe)
+        if expanded:
+            expanded_key = normalize_barcode(expanded) or expanded
+            if expanded_key != key:
+                if format == "upc_e":
+                    # Explicit detector hint: web order, expansion FIRST.
+                    candidates = [expanded_key, key]
+                else:
+                    # No hint (crawler API default): raw first, expansion as
+                    # fallback — byte-for-byte the frozen-corpus behaviour
+                    # (#650 acceptance), and a genuine EAN-8 resolves on its
+                    # raw key exactly as before (#183).
+                    candidates.append(expanded_key)
+    return candidates
+
+
+async def _scan_aliases(product_id: int, ean: str) -> dict[int, str]:
+    """Direct approved pairs only. Flag-off readers need no alias table."""
+    if os.getenv("SCAN_ALIAS") != "1" or not global_ean_key(ean):
+        return {}
+    rows = await _v2db().fetch(
+        """
+        SELECT p.id, p.ean
+        FROM cjena.product_equiv link
+        JOIN public.products p ON p.id = CASE WHEN link.product_id_a = $1
+            THEN link.product_id_b ELSE link.product_id_a END
+        WHERE link.product_id_a = $1 OR link.product_id_b = $1
+        ORDER BY p.id
+        """,
+        product_id,
+    )
+    return {r["id"]: r["ean"] for r in rows if global_ean_key(r["ean"])}
+
+
 @router.get(
     "/products/{ean}/",
     summary="Product detail with town-scoped per-chain prices (public)",
@@ -5385,6 +5441,10 @@ async def product_detail(
     chains: str | None = Query(None, description="Comma-separated chain codes"),
     date: dt.date | None = Query(None, description="Price date, defaults to today"),
     include_unavailable: bool = Query(False),
+    format: str | None = Query(
+        None,
+        description="Detector format hint; 'upc_e' enables the UPC-A expansion (web resolver parity)",
+    ),
     radius_km: Annotated[
         float,
         Query(
@@ -5422,19 +5482,27 @@ async def product_detail(
     if is_degenerate_ean(ean):
         raise HTTPException(status_code=404, detail=f"Product with EAN {ean} not found")
     effective_date = date or dt.date.today()
-    key = normalize_barcode(ean) or ean
-    product = await _v2db().fetchrow(
-        "SELECT id, ean, brand, name, quantity, unit FROM public.products WHERE ean = $1",
-        key,
-    )
+    # cr#652 (Luna r14 finding 1): try the raw key first, then the UPC-E
+    # expansion (the web resolver's candidate order).
+    product = None
+    key = ean
+    for candidate in _scan_key_candidates(ean, format):
+        product = await _v2db().fetchrow(
+            "SELECT id, ean, brand, name, quantity, unit FROM public.products WHERE ean = $1",
+            candidate,
+        )
+        if product is not None:
+            key = candidate
+            break
     if product is None:
         raise HTTPException(status_code=404, detail=f"Product with EAN {ean} not found")
     # cjena-hr#607: the fallback provenance keys ride on the payload when
     # a town is given (same additive keys as GET /v2/basket/).
     store_meta: dict[str, Any] = {}
     chain_codes = _parse_chain_param(chains)
+    aliases = await _scan_aliases(product["id"], key)
     products = await _build_products_response(
-        [product["id"]],
+        [product["id"], *aliases],
         effective_date,
         town,
         chain_codes,
@@ -5448,6 +5516,18 @@ async def product_detail(
             detail=f"No priced product information found for EAN {ean}",
         )
     payload = products[0]
+    if aliases:
+        # A chain filter can leave only the linked listing. Keep the scanned
+        # identity and label every offer sourced from another barcode.
+        if payload["ean"] != key:
+            payload = _product_payload(dict(product), [])
+        for linked in products:
+            if linked["ean"] != key:
+                payload["chains"].extend(
+                    dict(row, alias_ean=linked["ean"]) for row in linked["chains"]
+                )
+        if town is not None:
+            payload["has_town_offer"] = any(p["has_town_offer"] for p in products)
     if town is not None:
         payload.update(store_meta)
         if not any((row["min_price"] or 0) > 0 for row in payload["chains"]):
@@ -6015,6 +6095,10 @@ async def basket(
     eans: str = Query(..., description="Comma-separated EAN barcodes"),
     chains: str | None = Query(None, description="Comma-separated chain codes"),
     include_unavailable: bool = Query(False),
+    format: str | None = Query(
+        None,
+        description="Detector format hint applied to every item; 'upc_e' enables the UPC-A expansion (web resolver parity)",
+    ),
 ) -> dict[str, Any]:
     """Basket prices per store in one town.
 
@@ -6034,6 +6118,12 @@ async def basket(
     ean_list = _parse_eans(eans)
     if not ean_list:
         raise HTTPException(status_code=400, detail="At least one EAN is required")
+    # cr#652 (Luna r14 finding 1): resolve each scanned code against its raw
+    # key first and its UPC-E expansion as fallback (the web resolver's
+    # candidate order). Unmatched codes keep their raw key for the item list
+    # and the unknown_eans report, exactly as before the expansion existed.
+    cand_by_ean = {e: _scan_key_candidates(e, format) for e in ean_list}
+    all_candidates = list(dict.fromkeys(c for cs in cand_by_ean.values() for c in cs))
     if len(ean_list) > MAX_BASKET_ITEMS:
         raise HTTPException(
             status_code=400,
@@ -6106,12 +6196,36 @@ async def basket(
     # listing (parity rule, issue #285).
     prod_rows = await _v2db().fetch(
         "SELECT id, ean, name FROM public.products WHERE ean = ANY($1::text[])",
-        ean_list,
+        all_candidates,
     )
     ean_by_product = {r["id"]: r["ean"] for r in prod_rows}
     found_eans = {r["ean"] for r in prod_rows}
-    unknown_eans = [e for e in ean_list if e not in found_eans]
+    unknown_eans = []
+    resolved_list: list[str] = []
+    for e in ean_list:
+        hit = next((c for c in cand_by_ean[e] if c in found_eans), None)
+        if hit is None:
+            unknown_eans.append(e)
+            resolved_list.append(e)  # raw key keeps the item visible, price null
+        else:
+            resolved_list.append(hit)
+    # Luna #652 r4 P2: equivalent scans ("03810806" and "0038000001086")
+    # resolve to the same barcode — deduplicate while preserving order so
+    # one product is never priced/counted twice in one basket.
+    ean_list = list(dict.fromkeys(resolved_list))
+    # Luna #652 r1 P1: keep only the SELECTED product row per scan — a
+    # raw/expanded UPC-E collision (both the EAN-8 and its UPC-A product
+    # existing) must not put offers for both candidates in one basket.
+    selected_eans = {e for e in ean_list if e in found_eans}
+    prod_rows = [r for r in prod_rows if r["ean"] in selected_eans]
+    ean_by_product = {r["id"]: r["ean"] for r in prod_rows}
     product_name_by_ean = {r["ean"]: r.get("name") for r in prod_rows}
+
+    # Only expand a scan's one-item basket, never a multi-item list.
+    aliases: dict[int, str] = {}
+    if len(ean_list) == 1 and prod_rows:
+        aliases = await _scan_aliases(prod_rows[0]["id"], ean_list[0])
+        ean_by_product.update(dict.fromkeys(aliases, ean_list[0]))
 
     cp_rows = await _v2db().fetch(
         """
@@ -6280,6 +6394,10 @@ async def basket(
                         ),
                     }
                 )
+                if aliases:
+                    source_id = cp_by_id[row["chain_product_id"]]["product_id"]
+                    if source_id in aliases:
+                        items[-1]["alias_ean"] = aliases[source_id]
         stores_out.append(
             {
                 "chain": sr["chain_code"],
