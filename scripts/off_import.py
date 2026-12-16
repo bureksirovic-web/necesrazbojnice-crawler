@@ -443,16 +443,28 @@ def _upsert_sql(table: str) -> str:
     the JSONB concat keeps every existing key and lets the OFF blob
     override only the keys it carries."""
     cols = ", ".join(COPY_COLUMNS)
+    # Scalar/text columns: OFF wins where it supplies a value, NULL never
+    # erases an existing fact. nutrition is JSONB and merges PER NUTRIENT
+    # (Luna r7): the || operator keeps existing nutrients OFF does not
+    # supply and lets OFF override the ones it does.
     assignments = ", ".join(
         f"{c} = COALESCE(EXCLUDED.{c}, product_info.{c})"
         for c in COPY_COLUMNS
-        if c not in ("ean", "sources")
+        if c not in ("ean", "sources", "nutrition")
     )
     return (
         f"INSERT INTO product_info ({cols}) SELECT {cols} FROM {table} "
         f"ON CONFLICT (ean) DO UPDATE SET {assignments}, "
-        "sources = COALESCE(product_info.sources, '{}'::jsonb) "
-        "|| COALESCE(EXCLUDED.sources, '{}'::jsonb), "
+        "nutrition = COALESCE(product_info.nutrition, '{}'::jsonb) "
+        "|| COALESCE(EXCLUDED.nutrition, '{}'::jsonb), "
+        # sources merges top-level AND per nutrient: the final || re-merges
+        # sources["nutrition"] nutrient-by-nutrient so retained nutrients
+        # keep their provenance instead of being replaced wholesale.
+        "sources = (COALESCE(product_info.sources, '{}'::jsonb) "
+        "|| COALESCE(EXCLUDED.sources, '{}'::jsonb)) "
+        "|| jsonb_build_object("
+        "'nutrition', COALESCE(product_info.sources->'nutrition', '{}'::jsonb) "
+        "|| COALESCE(EXCLUDED.sources->'nutrition', '{}'::jsonb)), "
         "updated_at = now();"
     )
 

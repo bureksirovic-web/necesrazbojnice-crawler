@@ -332,11 +332,21 @@ def test_upsert_coalesces_existing_facts():
     sql = off._upsert_sql("_off_stg_test")
     assert "COALESCE(EXCLUDED.brand, product_info.brand)" in sql
     assert (
-        ", sources = COALESCE(product_info.sources, '{}'::jsonb) "
-        "|| COALESCE(EXCLUDED.sources, '{}'::jsonb)" in sql
+        "sources = (COALESCE(product_info.sources, '{}'::jsonb) "
+        "|| COALESCE(EXCLUDED.sources, '{}'::jsonb)) "
+        "|| jsonb_build_object(" in sql
     )
-    # Luna r5: the comma separating the joined assignments from sources.
-    assert "product_info.categories_tags), sources" in sql
+    # Luna r5/r7: the comma separating the joined assignments from the
+    # JSONB nutrition merge (nutrition now follows the scalar assignments).
+    assert "product_info.categories_tags), nutrition = COALESCE" in sql
+    # Luna r7: nutrition merges per nutrient (JSONB ||), and sources merges
+    # per nutrient too (nested jsonb_build_object re-merge).
+    assert (
+        "nutrition = COALESCE(product_info.nutrition, '{}'::jsonb) || COALESCE(EXCLUDED.nutrition, '{}'::jsonb)"
+        in sql
+    )
+    assert "product_info.sources->'nutrition'" in sql
+    assert "EXCLUDED.sources->'nutrition'" in sql
     assert "COALESCE(EXCLUDED.ingredients, product_info.ingredients)" in sql
     assert "ON CONFLICT (ean) DO UPDATE" in sql
     assert "INSERT INTO product_info" in sql
@@ -393,3 +403,75 @@ def test_imported_row_survives_display_filter():
     assert out["attribution"].startswith("Izvor: Open Food Facts")
     assert out["database_license_note"].startswith("Baza podataka")
     assert out["check_pack"] is True
+
+
+def test_upsert_merges_nutrition_per_nutrient():
+    """Luna r7 mixed-source case: an OFF row supplying only some nutrients
+    keeps the existing other-source nutrients AND their provenance."""
+    import importlib
+    import subprocess
+
+    # Earlier tests in this module stub the module's DB calls; reload so the
+    # real upsert_rows/psql_run are back for this live-DB test.
+    importlib.reload(off)
+
+    dsn = "postgresql:///ai0_336_scratch"
+    subprocess.run(
+        ["psql", dsn, "-c", "DROP TABLE IF EXISTS product_info;"], capture_output=True
+    )
+    subprocess.run(["psql", dsn, "-c", off.PRODUCT_INFO_DDL], capture_output=True)
+    subprocess.run(
+        [
+            "psql",
+            dsn,
+            "-c",
+            "ALTER TABLE product_info ADD COLUMN IF NOT EXISTS categories_tags TEXT",
+        ],
+        capture_output=True,
+    )
+    subprocess.run(
+        [
+            "psql",
+            dsn,
+            "-c",
+            """INSERT INTO product_info (ean, brand, nutrition, sources) VALUES
+         ('7613287379306','Konzum','{"per":"100 g/ml","protein_g":9}',
+          '{"nutrition":{"protein_g":{"source":"konzum"}},"brand":{"source":"konzum"}}'::jsonb)""",
+        ],
+        capture_output=True,
+    )
+    tup = (
+        "7613287379306",
+        "Test",
+        None,
+        None,
+        None,
+        '{"per":"100 g/ml","energy_kcal":64}',
+        None,
+        None,
+        None,
+        None,
+        None,
+        '{"nutrition":{"energy_kcal":{"source":"off"}},"brand":{"source":"off"}}',
+        None,
+    )
+    off.upsert_rows(dsn, [tup])
+    r = subprocess.run(
+        [
+            "psql",
+            dsn,
+            "-tAc",
+            "SELECT nutrition, sources FROM product_info WHERE ean='7613287379306'",
+        ],
+        capture_output=True,
+        text=True,
+    )
+    nut, src = r.stdout.split("|", 1)
+    nutrition = json.loads(nut)
+    sources = json.loads(src)
+    # existing chain nutrient kept, OFF nutrient added
+    assert nutrition["protein_g"] == 9
+    assert nutrition["energy_kcal"] == 64
+    # provenance kept per nutrient
+    assert sources["nutrition"]["protein_g"]["source"] == "konzum"
+    assert sources["nutrition"]["energy_kcal"]["source"] == "off"
