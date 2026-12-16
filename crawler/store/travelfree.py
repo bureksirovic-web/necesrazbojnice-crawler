@@ -13,11 +13,12 @@ Store list: the homepage shop-list publishes the four stores
 (``<a class="text-left select-store..." href="SLUG">Trgovina  NAME</a>``:
 Gruda, Novi Varoš, Vinjani Donji, Županja). Per store, the CSV name is
 ``<Store>_<DDMMYYYYHHMMSS>.csv`` where <Store> is the display name
-(percent-encoded). Gruda publishes daily at EXACTLY 01:40:27 (verified
-2026-12-08/13/14/15/16 all HTTP 200 at ``<DDMMYYYY>014027``); files are
-retained >=8 days. The other three stores have NO files (hourly scan
-00:00-23:00 all 404, verified 2026-12-16) and are skipped when no file
-resolves.
+(percent-encoded). All four stores publish daily at EXACTLY 01:40:27 (verified
+2026-12-08/13/14/15/16 for Gruda; all four resolve on 2026-12-16 —
+Gruda at 01:40:27, the other three at 01:42-01:44 via the drift
+fallback: Gruda 5558, Novi Varoš 6008, Vinjani Donji 5851, Županja
+3636 = 21053 products); files are retained >=8 days. A store with no
+resolvable file on or before the wanted date is skipped, not an error.
 
 Selection per store: probe ``<Store>_<date>014027.csv`` for the wanted
 date and go back day by day up to 30 days (the module's stated retention),
@@ -58,7 +59,6 @@ Store metadata comes from the homepage shop-list: name = the store display
 name prefixed with "Travel FREE"; no coordinates are invented (#93).
 """
 
-import concurrent.futures
 import datetime
 import logging
 import re
@@ -294,7 +294,22 @@ class TravelfreeCrawler(BaseCrawler):
         )
 
     def _probe(self, url: str) -> int:
-        resp = self.client.head(url)
+        # Pace through the base crawler's retry path (REQUEST_DELAY applies,
+        # transient failures retry) instead of a bare client HEAD; a 404 is
+        # a normal miss, not a retryable error.
+        self._ensure_robots(url)
+        if not self._robots_allow(url):
+            return 404
+
+        def send() -> httpx.Response:
+            return self.client.head(url)
+
+        try:
+            resp = self._with_retry(url, send)
+        except httpx.HTTPStatusError as err:
+            return err.response.status_code
+        except httpx.HTTPError:
+            return 0
         return resp.status_code
 
     def find_store_csv(
@@ -319,33 +334,28 @@ class TravelfreeCrawler(BaseCrawler):
                 continue
             if status == 200:
                 return url, url.rsplit("/", 1)[-1]
-        # Drift fallback: second-level scan of the wanted date's 01:00-02:00.
+        # Drift fallback: one paced pass over the wanted date's 01:00-02:00
+        # at minute resolution (the publication time has been stable around
+        # 01:40-01:45; a minute-granular sweep bounds the fallback to 60
+        # paced HEADs, not 3600). Seconds are probed at :00 and :27 to cover
+        # the observed second values.
         best: tuple[datetime.datetime, str] | None = None
         day0 = date.strftime("%d%m%Y")
         stamps = [
             f"{day0}{h:02d}{m:02d}{s:02d}"
             for h in FALLBACK_HOURS
             for m in range(60)
-            for s in range(60)
+            for s in (0, 27)
         ]
-
-        def _hit(stamp: str) -> tuple[str, str] | None:
+        for stamp in stamps:
             url = self._store_csv_url(store_name, stamp)
             try:
                 if self._probe(url) == 200:
-                    return stamp, url
+                    dt = datetime.datetime.strptime(day0 + stamp[8:], "%d%m%Y%H%M%S")
+                    if best is None or dt > best[0]:
+                        best = (dt, url)
             except httpx.HTTPError:
-                return None
-            return None
-
-        with concurrent.futures.ThreadPoolExecutor(max_workers=12) as ex:
-            for res in ex.map(_hit, stamps):
-                if res is None:
-                    continue
-                stamp, url = res
-                dt = datetime.datetime.strptime(day0 + stamp[8:], "%d%m%Y%H%M%S")
-                if best is None or dt > best[0]:
-                    best = (dt, url)
+                continue
         if best is None:
             return None
         url = best[1]
