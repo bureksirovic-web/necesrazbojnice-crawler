@@ -113,3 +113,19 @@ def test_nested_directories_removed_fully(tmp_path):
     assert res["removed_files"] == 1
     assert res["errors"] == []
     assert not (root / "text" / "off").exists()
+
+
+def test_unremovable_directory_is_reported_not_swallowed(tmp_path):
+    # Luna #665 r2: a directory that cannot be removed (here: no write
+    # permission, so unlink and rmdir fail) makes the purge report errors.
+    import os
+
+    root = tmp_path / "store7"
+    locked = root / "text" / "off" / "locked"
+    locked.mkdir(parents=True)
+    (locked / "file.txt").write_text("x")
+    os.chmod(locked, 0o555)
+    tomb = tmp_path / "t7.yaml"
+    res = purge_source("off", roots=[root], tombstones=tomb)
+    assert res["errors"], res
+    os.chmod(locked, 0o755)

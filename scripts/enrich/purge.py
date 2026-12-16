@@ -46,24 +46,31 @@ def write_tombstone(source_id: str, path: Path) -> None:
         path.write_text(yaml.safe_dump({"tombstones": ids}, sort_keys=False))
 
 
-def _remove_tree(p: Path) -> int:
+def _remove_tree(p: Path) -> tuple[int, list[str]]:
+    # Luna #665 r2: directory-removal failures are recorded, not swallowed —
+    # a directory left behind (permissions, unexpected entry) makes the purge
+    # report incomplete deletion.
     if not p.exists():
-        return 0
+        return 0, []
     n = 0
+    errors: list[str] = []
     for child in sorted(p.rglob("*"), reverse=True):
         if child.is_file():
-            child.unlink()
-            n += 1
+            try:
+                child.unlink()
+                n += 1
+            except OSError as exc:
+                errors.append(f"{child}: {exc}")
         elif child.is_dir():
             try:
                 child.rmdir()  # Luna #665 r1: nested dirs are removed too
-            except OSError:
-                pass
+            except OSError as exc:
+                errors.append(f"{child}: {exc}")
     try:
         p.rmdir()
-    except OSError:
-        pass
-    return n
+    except OSError as exc:
+        errors.append(f"{p}: {exc}")
+    return n, errors
 
 
 def purge_source(source_id: str, roots: list[Path], tombstones: Path) -> dict[str, Any]:
@@ -77,7 +84,9 @@ def purge_source(source_id: str, roots: list[Path], tombstones: Path) -> dict[st
         for sub in SUBDIRS:
             d = root / sub / source_id
             try:
-                removed += _remove_tree(d)
+                n, errs = _remove_tree(d)
+                removed += n
+                errors.extend(errs)
             except OSError as exc:
                 errors.append(f"{d}: {exc}")
         # search-document entries: <root>/search/<source>.jsonl (and .json)
