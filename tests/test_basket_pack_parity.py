@@ -25,7 +25,7 @@ diverge from search, and a chain minimum outside the town scope does not
 leak into the basket.
 
 Fixture: the ``tests/test_eggunit_253.py`` FakeDB rows (Konzum egg EAN
-``konzum:02000043``, "JAJA K PLUS M 10/1 GASTRO", quantity "1.00 ko",
+``konzum:02000043``, retail variant "JAJA K PLUS M 10/1", quantity "1.00 ko",
 unit_price == regular_price == 0.14 — the #45 per-piece fallback signature).
 
 No database, no network, no clock.
@@ -148,7 +148,7 @@ class BasketDB(FakeDB):
 
 
 def _egg_db(unit_price=RAW_PRICE, *, quantity="1.00 ko", regular=RAW_PRICE) -> BasketDB:
-    """The measured Konzum egg listing rows (same as the eggunit fixture)."""
+    """The retail egg listing rows (same as the eggunit fixture)."""
     product = dict(PRODUCT, id=105777, ean=EAN)
     cp_rows = [
         {
@@ -440,7 +440,7 @@ def _multi_listing_db() -> BasketDB:
             "chain_id": 28,
             "product_id": 105777,
             "code": "02000043",
-            "name": NAME,  # "JAJA K PLUS M 10/1 GASTRO" (per-piece)
+            "name": NAME,  # per-piece
             "brand": None,
             "category": None,
             "unit": "ko",
@@ -451,7 +451,7 @@ def _multi_listing_db() -> BasketDB:
             "chain_id": 28,
             "product_id": 105777,
             "code": "02000099",
-            "name": "JAJA K PLUS M 6/1 GASTRO",
+            "name": "JAJA K PLUS M 6/1",
             "brand": None,
             "category": None,
             "unit": "kom",

@@ -42,7 +42,7 @@ CLAIM_DATE = dt.date(2026, 12, 8)  # synthetic "checked day", pinned clock
 
 # The measured row (evidence/fix-1254-eggunit/wire-basket-branch-rows.json).
 EAN = "konzum:02000043"
-NAME = "JAJA K PLUS M 10/1 GASTRO"
+NAME = "JAJA K PLUS M 10/1"  # Retail variant for the pack arithmetic tests.
 RAW_PRICE = Decimal("0.14")  # == unit_price: the #45 per-piece fallback
 
 
@@ -123,7 +123,7 @@ def client_factory(monkeypatch):
 
 
 def _egg_db(unit_price, *, quantity="1.00 ko", regular=RAW_PRICE, eff=None):
-    """The measured Konzum egg row, with a configurable unit_price."""
+    """Retail version of the Konzum egg row with a configurable unit_price."""
     product = dict(PRODUCT, id=105777, ean=EAN)
     cp_rows = [
         {
@@ -162,6 +162,12 @@ def _detail(client, ean: str):
 # ---------------------------------------------------------------------------
 # THE measured case: no 10x division, feed quantity published.
 # ---------------------------------------------------------------------------
+
+
+def test_gastro_egg_listing_is_not_a_retail_quote(client_factory):
+    db = _egg_db(unit_price=RAW_PRICE)
+    db.cp_rows[0]["name"] = "JAJA K PLUS M 10/1 GASTRO"
+    assert _detail(client_factory(db), EAN)["chains"] == []
 
 
 def test_konzum_egg_row_publishes_raw_price_not_tenfold_division(client_factory):

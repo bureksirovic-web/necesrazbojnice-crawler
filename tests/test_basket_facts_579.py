@@ -134,7 +134,7 @@ def _make_client(
     monkeypatch.setattr(v2mod, "_search_matched_product_ids", fake_matched)
     monkeypatch.setattr(v2mod, "_latest_prices", fake_latest)
     monkeypatch.setattr(bl, "facts_for", fake_facts)
-    monkeypatch.setattr(bl, "pack_for", fake_packs)
+    monkeypatch.setattr(v2mod, "pack_for", fake_packs)
     monkeypatch.setattr("service.lemma_lookup.ensure_loaded", fake_lemma_lookup)
     monkeypatch.setattr(
         v2mod, "_limiter", SlidingWindowRateLimiter(settings.v2_rate_limit_per_min)

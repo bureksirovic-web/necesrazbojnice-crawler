@@ -103,6 +103,51 @@ def test_cheapest_excluded(offers):
     assert _lines(client)["total"] == 6
 
 
+def test_town_search_and_basket_share_eligible_minimum(offers, monkeypatch):
+    client, _ = offers
+    monkeypatch.setattr(v2._lemma_lookup, "ensure_loaded", AsyncMock(return_value={}))
+    monkeypatch.setattr(
+        v2, "_town_store_rows", AsyncMock(return_value=[{"store_id": 7}])
+    )
+    monkeypatch.setattr(
+        v2, "_search_matched_product_ids", AsyncMock(return_value=[(501, 0.9)])
+    )
+    search = client.get(
+        "/v2/search/", params={"town": "zagreb", "q": "brasno", "limit": 1}
+    ).json()
+    basket = client.get("/v2/basket/", params={"town": "zagreb", "eans": EAN}).json()
+    (chain,) = search["products"][0]["chains"]
+    item = basket["stores"][0]["items"][0]
+    assert chain["min_price"] == item["price"] == 3
+    assert chain["unit_price_min"] == item["unit_price_min"] == 6
+
+
+def test_query_bulk_rejects_reviewed_cases_without_facts(monkeypatch):
+    monkeypatch.delenv("BASKET_FACTS", raising=False)
+    client = _make_client(
+        monkeypatch,
+        {"id": 1, "slug": "zagreb", "name": "Zagreb"},
+        [{"store_id": 1, "chain_code": "lidl"}],
+        [{"id": 10, "ean": EAN}, {"id": 20, "ean": "222"}],
+        [
+            {"id": 101, "product_id": 10, "name": "BRAŠNO 500 g"},
+            {"id": 202, "product_id": 10, "name": "BRAŠNO 500 g"},
+            {"id": 303, "product_id": 20, "name": "RIŽA 1 kg"},
+        ],
+        {101: {1: Decimal("3")}, 202: {1: Decimal("1")}, 303: {1: Decimal("2")}},
+        {"brasno": [(10, 0.9)], "riza": [(20, 0.9)]},
+    )
+    case = OfferPack(202, "mass", 0.5, 6, 3, True, "rule", False, None, "test")
+    packs = AsyncMock(return_value=[None, case, None])
+    monkeypatch.setattr(v2, "pack_for", packs)
+    body = client.post(
+        "/v2/basket/lines",
+        json={"town": "zagreb", "lines": [{"query": "brasno"}, {"query": "riza"}]},
+    ).json()
+    assert body["ranking"] == [{"store_id": 1, "total": 5}]
+    packs.assert_awaited_once_with([101, 202, 303])
+
+
 def test_unopposed_is_missing(offers):
     client, rows = offers
     rows.pop()

@@ -12,10 +12,9 @@ basket-lines response (single-item mode included — the shape hr
   keyed by the request's chain ids, null when the probe fails
   (/health/info probe-failure pattern, service/main.py).
 
-The selection logic itself ships in the hr companion lane (the
-``web/lib/scan-prices.ts`` age check); this file pins the DATA contract:
-given the rows below, the ordinary payable price wins the "cheapest"
-selection in all five cases, with real field names and exact values.
+Check both the API ranking and the scan consumer's payable selection.
+An ineligible offer must never enter the ranking, even when it is the
+only quote at its store.
 
 Offline by construction: the same fake-DB pattern as
 tests/test_basket_lines.py (``_v2db`` + ``_search_matched_product_ids`` +
@@ -347,17 +346,12 @@ def test_payable_wins_each_case(monkeypatch, case):
         # The decoy never wins the payable selection.
         assert decoy["chain"] != winner["chain"], rows
         assert decoy["payable"] is case["decoy_payable"], rows
-        if case["id"] in {
-            "stale_row_never_wins",
-            "wholesale_case_never_wins",
-            "unavailable_row_never_wins",
-        }:
-            # #679: an ineligible offer also loses when unopposed in its store.
-            assert decoy["missing"] is True
-            assert decoy["price"] is None
-            assert payload["ranking"] == [
-                {"store_id": winner["store_id"], "total": winner["price"]}
-            ]
+        # #679: an ineligible offer also loses when unopposed in its store.
+        assert payload["ranking"] == [
+            {"store_id": winner["store_id"], "total": winner["price"]}
+        ]
+        assert decoy["missing"] is True
+        assert decoy["price"] is None
 
 
 @pytest.mark.usefixtures("fresh_basket_limiter")

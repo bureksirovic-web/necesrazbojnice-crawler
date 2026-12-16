@@ -29,7 +29,7 @@ from service.leaf_units import leaf_default_unit
 from service.listing_queries import PRODUCE_TERMS
 from service.listing_queries import fold_name as _fold
 from service.listing_queries import listing_rules
-from service.product_facts import OfferPack, ProductFacts, facts_for, pack_for
+from service.product_facts import OfferPack, ProductFacts, facts_for
 from service.query_intent import resolve_query
 from service.pack_size import (
     QuantityFamily,
@@ -90,8 +90,7 @@ def has_loyalty_conditional_marker(name: str | None) -> bool:
 def is_payable_retail(name: str | None, wholesale_case: bool, available: bool) -> bool:
     """The #608 payable predicate: an ordinary payable retail offer —
     available (priced), NOT a wholesale-case pack, and no loyalty/conditional
-    marker in the row's evidence. Additive to the response: rows are never
-    removed or re-ordered by it; the selection ships in the hr companion."""
+    marker in the row's evidence."""
     return available and not wholesale_case and not has_loyalty_conditional_marker(name)
 
 
@@ -874,7 +873,7 @@ class RetailEligibility:
         cp = self.listings.get(cp_id)
         if cp is None:
             return not self.listings
-        if cp.get("wholesale_case"):
+        if cp.get("wholesale_case") or has_loyalty_conditional_marker(cp.get("name")):
             return False
         chain = self.chain_by_store.get(row["store_id"]) or self.chain_by_id.get(
             cp.get("chain_id", -1)
@@ -1173,7 +1172,7 @@ _FAMILY_OF_LEAF_UNIT = {
 
 @dataclass(frozen=True)
 class _FactsContext:
-    """The request-scoped facts reads (cr#579: ONE facts_for + ONE pack_for).
+    """The opt-in request-scoped product facts and query rules (cr#579).
 
     ``expected[line.index]`` is the unit-rule expectation ``(family, base)``:
     a bare amount means N x the leaf's default unit (base 1); an explicit
@@ -1182,7 +1181,6 @@ class _FactsContext:
     """
 
     facts_by_pid: dict[int, ProductFacts]
-    packs_by_cp: dict[int, OfferPack]
     query_lemmas: dict[str, list[str]]
     expected: dict[int, tuple[QuantityFamily, Decimal] | None]
 
@@ -1216,15 +1214,12 @@ async def _bulk_facts_context(
     data_by_key: dict[tuple[Any, ...], dict[str, Any]],
     db: Any,
 ) -> _FactsContext:
-    """ONE facts_for + ONE pack_for + ONE lemma-lookup read per request."""
+    """ONE facts_for + ONE lemma-lookup read per request."""
     pids: set[int] = set()
-    cids: set[int] = set()
     for data in data_by_key.values():
         for cp in data["cp_by_id"].values():
             pids.add(int(cp["product_id"]))
-            cids.add(int(cp["id"]))
     fact_rows = await facts_for(sorted(pids)) if pids else []
-    pack_rows = await pack_for(sorted(cids)) if cids else []
     try:
         lemma_map = await _lemma_lookup.ensure_loaded(db)
     except Exception:
@@ -1238,7 +1233,6 @@ async def _bulk_facts_context(
             query_lemmas[line.query.lower()] = lemma_map[line.query.lower()]
     return _FactsContext(
         facts_by_pid={f.product_id: f for f in fact_rows if f is not None},
-        packs_by_cp={p.chain_product_id: p for p in pack_rows if p is not None},
         query_lemmas=query_lemmas,
         expected={line.index: _facts_expected_base(line, {}) for line in query_lines},
     )
@@ -1281,15 +1275,18 @@ async def _query_line_candidates(
     chain_by_store: dict[int, str],
 ) -> tuple[dict[int, _Candidate], list[dict[str, Any]]]:
     """Fetch + evaluate one query line (cr#579 split kept as one call)."""
+    from service.routers import v2 as v2mod
+
     data = await _line_listing_data(line, store_ids, chain_ids, today)
     if data is None:
         return {}, []
-    return _evaluate_line_candidates(line, store_ids, chain_by_store, data)
+    packs_by_cp = await v2mod._reviewed_packs(sorted(data["cp_by_id"]))
+    return _evaluate_line_candidates(line, packs_by_cp, chain_by_store, data)
 
 
 def _evaluate_line_candidates(
     line: QueryLine,
-    store_ids: list[int],
+    packs_by_cp: dict[int, OfferPack],
     chain_by_store: dict[int, str],
     data: dict[str, Any],
 ) -> tuple[dict[int, _Candidate], list[dict[str, Any]]]:
@@ -1324,7 +1321,7 @@ def _evaluate_line_candidates(
     eligible = RetailEligibility(
         data["as_of"],
         cp_by_id,
-        facts_ctx.packs_by_cp if facts_ctx else {},
+        packs_by_cp,
         chain_by_store=chain_by_store,
     )
     groups: dict[tuple[Any, ...], tuple[_Candidate | None, list[tuple[int, int]]]] = {}
@@ -1356,7 +1353,7 @@ def _evaluate_line_candidates(
                 # unknown (no pack_for row) is shown but cannot win.
                 candidate.facts_no_pack = (
                     candidate.product_id in facts_ctx.facts_by_pid
-                    and candidate.cp_id not in facts_ctx.packs_by_cp
+                    and candidate.cp_id not in packs_by_cp
                 )
             groups[key] = (candidate, [])
         candidate, occurrences = groups[key]
@@ -1828,24 +1825,27 @@ async def basket_lines_response(
         raise
 
     data_by_key: dict[tuple[Any, ...], dict[str, Any]] = {
-        key: query_tasks[key].result() for key in query_keys
+        key: data
+        for key, task in query_tasks.items()
+        if (data := task.result()) is not None
     }
-    if facts_on and query_lines:
-        # cr#579: ONE facts_for + ONE pack_for + ONE lemma read per request,
-        # between the concurrent listing reads and the per-line evaluation.
+    # Reviewed wholesale cases are ineligible even without facts-based ranking.
+    cp_ids = {cid for data in data_by_key.values() for cid in data["cp_by_id"]}
+    packs_by_cp = await v2mod._reviewed_packs(sorted(cp_ids))
+    if facts_on and data_by_key:
         facts_ctx = await _bulk_facts_context(query_lines, data_by_key, v2mod._v2db())
         for data in data_by_key.values():
             data["facts_ctx"] = facts_ctx
     candidates_by_line: dict[int, dict[int, _Candidate]] = {}
     suggestions_by_line: dict[int, list[dict[str, Any]]] = {}
     for line, key in zip(query_lines, query_keys):
-        data = data_by_key[key]
+        data = data_by_key.get(key)
         if data is None:
             candidates_by_line[line.index] = {}
             suggestions_by_line[line.index] = []
             continue
         candidates_by_line[line.index], suggestions_by_line[line.index] = (
-            _evaluate_line_candidates(line, store_ids, chain_by_store, data)
+            _evaluate_line_candidates(line, packs_by_cp, chain_by_store, data)
         )
 
     ean_by_line: dict[int, dict[int, dict[str, Any]]] = {}

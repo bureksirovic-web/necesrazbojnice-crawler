@@ -237,10 +237,7 @@ ITEMS = [
     ("0000000008335", "lidl", "s833-lidl", "MLIJEKO E", None, None),
 ]
 
-# Expected town-scoped order after the fix: fresh group by price (C 0.50,
-# B 0.71), then stale group by price (A 0.13, D 2.00).
-# Pre-fix the order was price-ascending over ALL priced rows: A, C, B, D —
-# so every assertion below is falsifiable by dropping the recency factor.
+# #679: fresh offers by price, then stale-only products without a quote.
 EXPECTED_TOWN_ORDER = [
     "MLIJEKO C 1L",
     "MLIJEKO 0,2 ZB",
@@ -400,31 +397,19 @@ def _search(client: TestClient, **params) -> dict:
 
 
 def test_fresh_outranks_stale_in_town_search(seeded_client):
-    """The issue reproduction, end to end: for a town with mixed-date
-    prices, the fresh (2026-12-06) row outranks the stale (2026-10-31) row
-    of the same tier — even though the stale row is cheaper. Falsifiable:
-    pre-fix the stale-cheapest row led the page."""
+    """Keep the stale products in search without quoting their expired prices."""
     body = _search(seeded_client, town=TOWN_SLUG)
     products = body["products"]
     names = [p["name"] for p in products]
     assert names == EXPECTED_TOWN_ORDER, names
 
-    # The issue's exact acceptance shape: the 2026-12-06 row outranks the
-    # 2026-10-31 row, both in the priced tier.
     by_name = {p["name"]: p for p in products}
     fresh = by_name["MLIJEKO 0,2 ZB"]
-    stale = by_name["SNIŽENO MLIJEKO"]
-    assert names.index("MLIJEKO 0,2 ZB") < names.index("SNIŽENO MLIJEKO")
-    # Both are tier 0 (priced in town) — same tier, the demotion is pure
-    # recency, not the #128 priced/unpriced tier.
-    assert any(ch["min_price"] is not None for ch in fresh["chains"])
-    assert any(ch["min_price"] is not None for ch in stale["chains"])
-    # The dates the ranking keys off are the seeded ones (payload honesty).
-    assert any(ch["price_date"] == "2026-12-06" for ch in fresh["chains"])
-    assert any(ch["price_date"] == "2026-10-31" for ch in stale["chains"])
-    # The stale row is still returned with its honest price — demoted, not
-    # dropped (LIMIT membership is untouched by the post-sort).
-    assert any(ch["min_price"] == 0.13 for ch in stale["chains"])
+    assert fresh["chains"][0]["min_price"] == 0.71
+    assert fresh["chains"][0]["price_date"] == "2026-12-06"
+    for name in ("SNIŽENO MLIJEKO", "MLIJEKO D 2L"):
+        assert by_name[name]["chains"] == []
+        assert by_name[name]["has_town_offer"] is False
 
 
 def test_town_membership_excludes_the_unpriced_listing(seeded_client):

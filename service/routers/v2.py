@@ -3718,9 +3718,9 @@ async def _build_products_response(
     )
     chain_id_to_code = await _chain_id_to_code()
     eligible = None
-    if with_akcija:
-        # Scan detail only. Filter before aggregation and before a local
-        # price can suppress the search for an eligible nearby offer.
+    if with_akcija or town_slug is not None:
+        # Scan detail and town search share the basket's eligible minimum.
+        # Filter before a local price can suppress an eligible nearby offer.
         listings = {cp["id"]: cp for cp in cp_rows}
         eligible = RetailEligibility(
             date, listings, await _reviewed_packs(sorted(listings)), chain_id_to_code
