@@ -382,10 +382,17 @@ INSERT INTO prices (chain_product_id, store_id, price_date, regular_price, speci
 -- Only the normalized UPC-A keys are stored, never the raw eight digits.
 INSERT INTO products (ean, name) VALUES
     ('38000001086', 'Test žitarice 300 g'),
-    ('112100003451', 'Test keksi 200 g');
+    ('112100003451', 'Test keksi 200 g'),
+    ('3850000000015', 'Test žitarice 300 g');
+-- Approved alternate barcode, sold only at Kaufland.
+INSERT INTO cjena.product_equiv
+    (product_id_a, product_id_b, evidence_class, evidence_ref, approved_by)
+VALUES (49, 51, 'E2', 'fixture:38000001086+3850000000015', 'fixture-reviewer');
 INSERT INTO chain_products (chain_id, product_id, code, name, unit, quantity)
 VALUES (1, 49, 'test-upca-0', 'Test žitarice 300 g', 'kg', '0.3'),
-       (1, 50, 'test-upca-1', 'Test keksi 200 g', 'kg', '0.2');
+       (1, 50, 'test-upca-1', 'Test keksi 200 g', 'kg', '0.2'),
+       (2, 51, 'test-alias', 'Test žitarice 300 g', 'kg', '0.3'),
+       (5, 50, 'test-upca-1', 'Test keksi 200 g', 'kg', '0.2');
 -- Đakovo's promotion beats regular, but yesterday was cheaper. Zagreb's
 -- latest row is unavailable and must suppress its older available offer.
 INSERT INTO prices (chain_product_id, store_id, price_date, regular_price, special_price, available)
@@ -393,7 +400,10 @@ VALUES (89, 3, '2026-12-14', 1.99, NULL, TRUE),
        (89, 3, '2026-12-15', 3.49, 2.49, TRUE),
        (89, 2, '2026-12-14', 0.99, NULL, TRUE),
        (89, 2, '2026-12-15', 1.49, NULL, FALSE),
-       (90, 3, '2026-12-15', 3.29, NULL, NULL);
+       (90, 3, '2026-12-15', 3.29, NULL, NULL),
+       (91, 4, '2026-12-15', 2.79, NULL, TRUE),
+       (92, 12, '2026-12-15', 3.49, NULL, TRUE),
+       (92, 13, '2026-12-14', 3.79, NULL, TRUE);
 
 -- Fill the 200 nearest candidates without a price so the two pizza offers
 -- reach nearby_offer instead of chains. The closer store is more expensive.

@@ -10,7 +10,10 @@ The scratch snapshot contains selected listings and prices from the public
 2026-12-15 retailer crawl, with six chains and 15 stores. The three requested
 slugs match the town register. Additional towns supply nearby and national
 offers. Synthetic rows add two UPC-A targets. One has a cheaper prior price,
-a promotion in Đakovo and an unavailable offer in Zagreb. Other rows add a
+a promotion in Đakovo and an unavailable offer in Zagreb. Its approved
+alternate barcode has a Kaufland offer. Replay checks that only
+`SCAN_ALIAS=1` adds it to product detail and the one-item basket.
+The frozen files always use `SCAN_ALIAS=0`. Other rows add a
 reviewed 500 g pack for a 250 g listing and two priced stores beyond the
 200 nearest unpriced stores so Zagreb exercises `nearby_offer`. Optional
 OSM adjacency is omitted.
@@ -27,8 +30,9 @@ CI pins the web commit in the `scan-resolver` job in `.github/workflows/ci.yml`.
 Run the resolver test from this repository with `WEB` set to the absolute
 path of a local web checkout's `web` directory with dependencies installed.
 It feeds the Đakovo responses to the real route and API mapper offline.
-`03810806` covers the double-zero prefix. `11234511` also requires the basket
-store ID, which a chain minimum cannot supply.
+`03810806` covers the double-zero prefix. `11234511` checks each store's
+price and date, including two Boso branches with different prices and dates.
+The merge check requires success from both the job and its Vitest step.
 
 ```sh
 "$WEB/node_modules/.bin/vitest" run --config "$WEB/vitest.config.ts" \

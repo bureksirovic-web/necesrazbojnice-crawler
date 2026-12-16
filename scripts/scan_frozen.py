@@ -36,6 +36,7 @@ SCHEMA = (
     ROOT / "service/db/cjena_schema.sql",
     ROOT / "service/db/migrations/2026-12-10_current_store_prices.sql",
     ROOT / "service/db/migrations/2026-12-13_product_facts.sql",
+    ROOT / "service/db/migrations/2026-12-16_product_equiv.sql",
 )
 DB = "cjena_stage_scan"
 STAGE_NAME = re.compile(r"cjena_stage_[a-z0-9_]{1,51}")

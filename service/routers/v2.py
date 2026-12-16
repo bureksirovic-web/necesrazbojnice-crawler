@@ -5302,6 +5302,24 @@ async def product_photo(
     )
 
 
+async def _scan_aliases(product_id: int, ean: str) -> dict[int, str]:
+    """Direct approved pairs only. Flag-off readers need no alias table."""
+    if os.getenv("SCAN_ALIAS") != "1" or not global_ean_key(ean):
+        return {}
+    rows = await _v2db().fetch(
+        """
+        SELECT p.id, p.ean
+        FROM cjena.product_equiv link
+        JOIN public.products p ON p.id = CASE WHEN link.product_id_a = $1
+            THEN link.product_id_b ELSE link.product_id_a END
+        WHERE link.product_id_a = $1 OR link.product_id_b = $1
+        ORDER BY p.id
+        """,
+        product_id,
+    )
+    return {r["id"]: r["ean"] for r in rows if global_ean_key(r["ean"])}
+
+
 @router.get(
     "/products/{ean}/",
     summary="Product detail with town-scoped per-chain prices (public)",
@@ -5361,8 +5379,9 @@ async def product_detail(
     # a town is given (same additive keys as GET /v2/basket/).
     store_meta: dict[str, Any] = {}
     chain_codes = _parse_chain_param(chains)
+    aliases = await _scan_aliases(product["id"], key)
     products = await _build_products_response(
-        [product["id"]],
+        [product["id"], *aliases],
         effective_date,
         town,
         chain_codes,
@@ -5376,6 +5395,18 @@ async def product_detail(
             detail=f"No priced product information found for EAN {ean}",
         )
     payload = products[0]
+    if aliases:
+        # A chain filter can leave only the linked listing. Keep the scanned
+        # identity and label every offer sourced from another barcode.
+        if payload["ean"] != key:
+            payload = _product_payload(dict(product), [])
+        for linked in products:
+            if linked["ean"] != key:
+                payload["chains"].extend(
+                    dict(row, alias_ean=linked["ean"]) for row in linked["chains"]
+                )
+        if town is not None:
+            payload["has_town_offer"] = any(p["has_town_offer"] for p in products)
     if town is not None:
         payload.update(store_meta)
         if not any((row["min_price"] or 0) > 0 for row in payload["chains"]):
@@ -6031,6 +6062,12 @@ async def basket(
     unknown_eans = [e for e in ean_list if e not in found_eans]
     product_name_by_ean = {r["ean"]: r.get("name") for r in prod_rows}
 
+    # Only expand a scan's one-item basket, never a multi-item list.
+    aliases: dict[int, str] = {}
+    if len(ean_list) == 1 and prod_rows:
+        aliases = await _scan_aliases(prod_rows[0]["id"], ean_list[0])
+        ean_by_product.update(dict.fromkeys(aliases, ean_list[0]))
+
     cp_rows = await _v2db().fetch(
         """
         SELECT id, chain_id, product_id, name, quantity, unit
@@ -6198,6 +6235,10 @@ async def basket(
                         ),
                     }
                 )
+                if aliases:
+                    source_id = cp_by_id[row["chain_product_id"]]["product_id"]
+                    if source_id in aliases:
+                        items[-1]["alias_ean"] = aliases[source_id]
         stores_out.append(
             {
                 "chain": sr["chain_code"],

@@ -11,17 +11,26 @@ const records = new Map(lines.trim().split("\n").map(line => {
 
 // Run the actual resolver and API mapper offline. Only town metadata is synthetic.
 test.each([
-  ["03810806", "0038000001086", { price: 2.49 }],
-  // A store ID proves this came from a basket cell, even if the chain minimum agrees.
-  ["11234511", "0112100003451", { storeId: "lidl:211", price: 3.29 }],
-] as const)("UPC-E %s resolves to its priced UPC-A", async (scan, ean, offer) => {
+  ["03810806", "0038000001086", [
+    { chainCode: "lidl", price: 2.49, date: "2026-12-15" },
+  ]],
+  ["11234511", "0112100003451", [
+    { storeId: "lidl:211", price: 3.29, date: "2026-12-15" },
+    { storeId: "boso:ĐAKOVO-PAŠENICA", price: 3.49, date: "2026-12-15" },
+    { storeId: "boso:ĐAKOVO-ZVIJEZDA", price: 3.79, date: "2026-12-14" },
+  ]],
+] as const)("UPC-E %s resolves to its priced UPC-A", async (scan, ean, rows) => {
   expect(inputs.upc_e).toContain(scan);
   vi.stubEnv("CJENA_API_BASE", "http://scan.test");
   const requests: string[] = [];
   vi.stubGlobal("fetch", async (url: string) => {
     const { pathname, search } = new URL(url);
     if (pathname === "/v2/towns/djakovo/stores/") {
-      return Response.json({ stores: [{ imported: true, chain_code: "lidl", store_code: "211" }] });
+      return Response.json({ stores: [
+        { imported: true, chain_code: "lidl", store_code: "211" },
+        { imported: true, chain_code: "boso", store_code: "ĐAKOVO-PAŠENICA" },
+        { imported: true, chain_code: "boso", store_code: "ĐAKOVO-ZVIJEZDA" },
+      ] });
     }
     const key = pathname + search;
     requests.push(key);
@@ -37,5 +46,5 @@ test.each([
     `/v2/products/${ean}/?town=djakovo`,
     `/v2/basket/?town=djakovo&eans=${ean}`,
   ]);
-  expect(await response.json()).toMatchObject({ found: true, ean, offers: { rows: [offer] } });
+  expect(await response.json()).toMatchObject({ found: true, ean, offers: { rows } });
 });

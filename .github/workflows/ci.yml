@@ -400,6 +400,8 @@ jobs:
   scan-resolver:
     runs-on: ubuntu-24.04
     timeout-minutes: 10
+    outputs:
+      replay: ${{ steps.replay.outcome }}
     permissions:
       contents: read
     steps:
@@ -423,10 +425,22 @@ jobs:
       - run: pnpm install --frozen-lockfile
         working-directory: scan-web/web
       - name: Replay UPC-E scans through the web resolver
+        id: replay
         run: >-
           scan-web/web/node_modules/.bin/vitest run --config scan-web/web/vitest.config.ts
           --configLoader native --no-cache --no-fsModuleCache
           tests/fixtures/scan_frozen/resolve.test.ts
+
+  # A skipped check can otherwise count as green at merge.
+  scan-resolver-required:
+    needs: scan-resolver
+    if: always()
+    runs-on: ubuntu-24.04
+    permissions: {}
+    steps:
+      - run: >-
+          test "${{ needs.scan-resolver.result }}" = success &&
+          test "${{ needs.scan-resolver.outputs.replay }}" = success
 
   grocery-scope:
     name: grocery-scope (crawler YAML == web grocery_chains.json)

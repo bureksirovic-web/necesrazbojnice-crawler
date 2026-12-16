@@ -47,9 +47,9 @@ def test_scan_frozen(replay, line):
     assert_frozen(replay, line)
 
 
-def priced_item(replay, ean):
+def priced_item(replay, ean, chain):
     basket = replay(f"/v2/basket/?town=djakovo&eans={ean}")["response"]
-    (store,) = [s for s in basket["stores"] if s["complete"]]
+    (store,) = [s for s in basket["stores"] if s["complete"] and s["chain"] == chain]
     (item,) = store["items"]
     return item
 
@@ -64,7 +64,7 @@ def test_upc_e_target(replay, expanded, key, price):
     detail = replay(f"/v2/products/{expanded}/?town=djakovo")
     assert detail["status"] == 200
     assert detail["response"]["ean"] == key
-    item = priced_item(replay, expanded)
+    item = priced_item(replay, expanded, "lidl")
     assert (item["ean"], item["price"]) == (key, price)
 
 
@@ -75,9 +75,45 @@ def test_latest_promotion(replay):
     assert (chain["price_date"], chain["min_price"]) == ("2026-12-15", 2.49)
     assert chain["akcija"] is not None
     assert chain["akcija"]["history_min"] == 1.99
-    item = priced_item(replay, ean)
+    item = priced_item(replay, ean, "lidl")
     assert (item["price_date"], item["price"]) == ("2026-12-15", 2.49)
     assert (item["regular_price"], item["special_price"]) == (3.49, 2.49)
+
+
+@pytest.mark.parametrize("flag", ["0", "1"])
+def test_approved_scan_alias(replay, monkeypatch, flag):
+    # Same snapshot, same scan. Only the linked barcode is sold at Kaufland.
+    monkeypatch.setenv("SCAN_ALIAS", flag)
+    ean = "0038000001086"
+    detail = replay(f"/v2/products/{ean}/?town=djakovo")["response"]
+    basket = replay(f"/v2/basket/?town=djakovo&eans={ean}")["response"]
+    chains = {row["chain"]: row for row in detail["chains"]}
+    stores = {s["chain"]: s for s in basket["stores"] if s["complete"]}
+    expected = {"lidl", "kaufland"} if flag == "1" else {"lidl"}
+    assert chains.keys() == stores.keys() == expected
+    assert detail["ean"] == "38000001086"
+    if flag == "1":
+        chain = chains["kaufland"]
+        store = stores["kaufland"]
+        (item,) = store["items"]
+        assert store["store_code"] == "1330"
+        assert item["ean"] == detail["ean"]
+        assert item["alias_ean"] == chain["alias_ean"] == "3850000000015"
+        assert item["price"] == chain["min_price"] == 2.79
+        assert item["price_date"] == chain["price_date"] == "2026-12-15"
+
+
+def test_scan_alias_scope(replay, monkeypatch):
+    monkeypatch.setenv("SCAN_ALIAS", "1")
+    # A chain filter can leave just the other side of the approved pair.
+    detail = replay("/v2/products/3850000000015/?town=djakovo&chains=lidl")["response"]
+    assert detail["ean"] == "3850000000015"
+    (offer,) = detail["chains"]
+    assert (offer["alias_ean"], offer["min_price"]) == ("38000001086", 2.49)
+
+    # Two explicitly requested codes must not satisfy one another.
+    basket = replay("/v2/basket/?town=djakovo&eans=0038000001086,3850000000015")
+    assert_empty_basket(basket["response"])
 
 
 def assert_empty_basket(basket):
@@ -105,9 +141,14 @@ def test_unavailable_latest_offer(replay):
 
 def test_resolver_ci():
     workflow = yaml.safe_load((scan.ROOT / ".github/workflows/ci.yml").read_text())
+    # PyYAML loads the unquoted YAML 1.1 key "on" as True.
+    triggers = workflow.get("on", workflow.get(True))
+    assert triggers["pull_request"] == {"branches": ["main"]}
     job = workflow["jobs"]["scan-resolver"]
+    assert "if" not in job and "needs" not in job
     assert not job.get("continue-on-error")
     steps = job["steps"]
+    assert all("if" not in step and not step.get("continue-on-error") for step in steps)
     (web,) = [
         step["with"]
         for step in steps
@@ -115,11 +156,22 @@ def test_resolver_ci():
         and step.get("with", {}).get("repository") == "bureksirovic-web/necesrazbojnice"
     ]
     assert re.fullmatch(r"[0-9a-f]{40}", web["ref"])
-    assert any(
-        f"{web['path']}/web/node_modules/.bin/vitest run" in step.get("run", "")
-        and "tests/fixtures/scan_frozen/resolve.test.ts" in step["run"]
-        and not step.get("continue-on-error")
-        for step in steps
+    (replay,) = [step for step in steps if step.get("id") == "replay"]
+    assert replay["run"].strip() == (
+        f"{web['path']}/web/node_modules/.bin/vitest run "
+        f"--config {web['path']}/web/vitest.config.ts "
+        "--configLoader native --no-cache --no-fsModuleCache "
+        "tests/fixtures/scan_frozen/resolve.test.ts"
+    )
+    assert job["outputs"]["replay"] == "${{ steps.replay.outcome }}"
+    gate = workflow["jobs"]["scan-resolver-required"]
+    assert gate["needs"] == "scan-resolver" and gate["if"] == "always()"
+    assert not gate.get("continue-on-error")
+    (check,) = gate["steps"]
+    assert "if" not in check and not check.get("continue-on-error")
+    assert check["run"].strip() == (
+        'test "${{ needs.scan-resolver.result }}" = success && '
+        'test "${{ needs.scan-resolver.outputs.replay }}" = success'
     )
 
 
@@ -141,7 +193,7 @@ def test_reviewed_pack(replay):
     detail = replay("/v2/products/4002174000233/?town=djakovo")["response"]
     (chain,) = detail["chains"]
     assert "250 g" in chain["raw_name"]
-    item = priced_item(replay, "4002174000233")
+    item = priced_item(replay, "4002174000233", "spar")
     for row in (chain, item):
         assert (row["unit"], row["base_quantity"], row["unit_price_min"]) == (
             "kg",
