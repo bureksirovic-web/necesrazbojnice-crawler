@@ -387,3 +387,65 @@ def test_dryrun_coverage_query_failure_fails(monkeypatch, tmp_path):
 
 async def _boom():
     raise ConnectionError("coverage DB unreachable")
+
+
+def _dry_db_rc(monkeypatch, tmp_path, stored_progress_eans_override=None):
+    """One stored photo, --limit 1, --dry-db; return the exit code."""
+    from scripts import photo_store_dryrun as dryrun
+
+    csv = tmp_path / "one.csv"
+    csv.write_text("barcode\n9008700124195\n")
+    store = _store(tmp_path, _mock_transport({}))
+    monkeypatch.setattr(dryrun, "validate_photo_root", lambda root: tmp_path)
+    monkeypatch.setattr(dryrun, "PhotoStore", lambda **kwargs: store)
+    monkeypatch.setattr(dryrun, "read_eans", lambda *args: [EAN])
+    stored = _stored_fixture(tmp_path)
+    monkeypatch.setattr(
+        dryrun, "resolve_off_metadata", lambda *args: (stored.source_url, None)
+    )
+
+    async def coverage_sets(dsn):
+        return {EAN}, {EAN}
+
+    monkeypatch.setattr(dryrun, "fetch_coverage_sets", coverage_sets)
+    if stored_progress_eans_override is not None:
+        monkeypatch.setattr(
+            dryrun, "stored_progress_eans", lambda root: stored_progress_eans_override
+        )
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        [
+            "photo_store_dryrun.py",
+            "--root",
+            str(tmp_path),
+            "--csv",
+            str(csv),
+            "--limit",
+            "1",
+            "--dry-db",
+            "--ro-dsn",
+            "mock",
+        ],
+    )
+    return dryrun.main()
+
+
+def _stored_fixture(tmp_path):
+    url = "https://off388.example/a.png"
+    with _store(tmp_path, _mock_transport({url: _png_bytes()}), min_interval=0) as store:
+        return store.fetch(EAN, "off", url)
+
+
+def test_dry_db_incomplete_staged_index_fails(monkeypatch, tmp_path):
+    """Luna FIX (PR #669): --dry-db must not return success on the record
+    count alone — when the staged index (progress.jsonl) backs fewer valid
+    photos than the limit, the run fails."""
+    rc = _dry_db_rc(monkeypatch, tmp_path, stored_progress_eans_override=set())
+    assert rc == 1
+
+
+def test_dry_db_complete_staged_index_succeeds(monkeypatch, tmp_path):
+    """The positive control: the real progress log backs the stored photo."""
+    rc = _dry_db_rc(monkeypatch, tmp_path)
+    assert rc == 0
