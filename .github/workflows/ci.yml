@@ -30,9 +30,9 @@ name: Build
 # added, mirroring cjena-hr's ci.yml patterns.
 #
 # WHAT RUNS: ruff, ruff format --check, ty, pytest (with a live database),
-# gitleaks, pip-audit. No secrets required anywhere: the service-container
-# password and the role passwords are per-run throwaways for an ephemeral
-# container; nothing credential-bearing is written to this file.
+# gitleaks, pip-audit, grocery scope and UPC-E resolver. The private web
+# checkout uses CJENA_WEB_READ_TOKEN. Database passwords are per-run
+# throwaways for an ephemeral container.
 
 on:
   push:
@@ -396,6 +396,37 @@ jobs:
           # locally (2.10.1); pyproject.toml declares the same floor as a dev
           # dependency (issue #42).
           uvx pip-audit==2.10.1 -r requirements-audit.txt --strict
+
+  scan-resolver:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: bureksirovic-web/necesrazbojnice
+          ref: 1e32f663990f4743c891f84315beab09df99c20e
+          token: ${{ secrets.CJENA_WEB_READ_TOKEN }}
+          persist-credentials: false
+          path: scan-web
+          sparse-checkout: web
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - uses: pnpm/action-setup@v4
+        with:
+          package_json_file: scan-web/web/package.json
+      - run: pnpm install --frozen-lockfile
+        working-directory: scan-web/web
+      - name: Replay UPC-E scans through the web resolver
+        run: >-
+          scan-web/web/node_modules/.bin/vitest run --config scan-web/web/vitest.config.ts
+          --configLoader native --no-cache --no-fsModuleCache
+          tests/fixtures/scan_frozen/resolve.test.ts
 
   grocery-scope:
     name: grocery-scope (crawler YAML == web grocery_chains.json)

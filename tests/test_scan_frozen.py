@@ -4,9 +4,11 @@ import asyncio
 from collections import defaultdict
 import hashlib
 import json
+import re
 from urllib.parse import quote
 
 import pytest
+import yaml
 
 from scripts import scan_frozen as scan
 
@@ -64,6 +66,61 @@ def test_upc_e_target(replay, expanded, key, price):
     assert detail["response"]["ean"] == key
     item = priced_item(replay, expanded)
     assert (item["ean"], item["price"]) == (key, price)
+
+
+def test_latest_promotion(replay):
+    ean = "0038000001086"
+    detail = replay(f"/v2/products/{ean}/?town=djakovo")["response"]
+    (chain,) = detail["chains"]
+    assert (chain["price_date"], chain["min_price"]) == ("2026-12-15", 2.49)
+    assert chain["akcija"] is not None
+    assert chain["akcija"]["history_min"] == 1.99
+    item = priced_item(replay, ean)
+    assert (item["price_date"], item["price"]) == ("2026-12-15", 2.49)
+    assert (item["regular_price"], item["special_price"]) == (3.49, 2.49)
+
+
+def assert_empty_basket(basket):
+    assert basket["ranking"] == []
+    assert basket["cheapest"] is None
+    assert basket["stores"]
+    for store in basket["stores"]:
+        assert store["complete"] is False
+        assert store["total"] is None
+
+
+def test_unavailable_latest_offer(replay):
+    product = "/v2/products/0038000001086/?town=zagreb"
+    basket = "/v2/basket/?town=zagreb&eans=0038000001086"
+    # Neither the unavailable offer nor yesterday's available price may win.
+    (previous,) = replay(product + "&date=2026-12-14")["response"]["chains"]
+    assert previous["min_price"] == 0.99
+    assert replay(product)["response"]["chains"] == []
+    assert_empty_basket(replay(basket)["response"])
+    (chain,) = replay(product + "&include_unavailable=true")["response"]["chains"]
+    assert chain["min_price"] == 1.49
+    included = replay(basket + "&include_unavailable=true")["response"]
+    assert included["cheapest"]["total"] == 1.49
+
+
+def test_resolver_ci():
+    workflow = yaml.safe_load((scan.ROOT / ".github/workflows/ci.yml").read_text())
+    job = workflow["jobs"]["scan-resolver"]
+    assert not job.get("continue-on-error")
+    steps = job["steps"]
+    (web,) = [
+        step["with"]
+        for step in steps
+        if step.get("uses", "").startswith("actions/checkout@")
+        and step.get("with", {}).get("repository") == "bureksirovic-web/necesrazbojnice"
+    ]
+    assert re.fullmatch(r"[0-9a-f]{40}", web["ref"])
+    assert any(
+        f"{web['path']}/web/node_modules/.bin/vitest run" in step.get("run", "")
+        and "tests/fixtures/scan_frozen/resolve.test.ts" in step["run"]
+        and not step.get("continue-on-error")
+        for step in steps
+    )
 
 
 def test_nearby_offer(replay):
@@ -154,15 +211,19 @@ def test_snapshot_coverage():
             request = f"/v2/products/{quote(ean)}/?town={town}"
             expected.add(request)
             detail = records[request]
+            basket = f"/v2/basket/?town={town}&eans={quote(ean)}"
+            expected.add(basket)
+            assert records[basket]["status"] == 200
+            response = records[basket]["response"]
+            assert response["town"] == town
             if ean in misses:
                 assert detail["status"] == 404
+                assert response["unknown_eans"] == [ean]
+                assert_empty_basket(response)
             if ean in hits:
                 assert detail["status"] == 200
             if detail["status"] == 200:
                 offers[ean].update(row["chain"] for row in detail["response"]["chains"])
-                basket = f"/v2/basket/?town={town}&eans={quote(ean)}"
-                expected.add(basket)
-                assert records[basket]["response"]["town"] == town
         assert records.keys() == expected
     assert all(len(offers[k]) > 1 for k in INPUTS["multi_chain"])
     assert all(len(offers[k]) == 1 for k in INPUTS["single_chain"])

@@ -386,9 +386,14 @@ INSERT INTO products (ean, name) VALUES
 INSERT INTO chain_products (chain_id, product_id, code, name, unit, quantity)
 VALUES (1, 49, 'test-upca-0', 'Test žitarice 300 g', 'kg', '0.3'),
        (1, 50, 'test-upca-1', 'Test keksi 200 g', 'kg', '0.2');
-INSERT INTO prices (chain_product_id, store_id, price_date, regular_price)
-VALUES (89, 3, '2026-12-15', 2.49),
-       (90, 3, '2026-12-15', 3.29);
+-- Đakovo's promotion beats regular, but yesterday was cheaper. Zagreb's
+-- latest row is unavailable and must suppress its older available offer.
+INSERT INTO prices (chain_product_id, store_id, price_date, regular_price, special_price, available)
+VALUES (89, 3, '2026-12-14', 1.99, NULL, TRUE),
+       (89, 3, '2026-12-15', 3.49, 2.49, TRUE),
+       (89, 2, '2026-12-14', 0.99, NULL, TRUE),
+       (89, 2, '2026-12-15', 1.49, NULL, FALSE),
+       (90, 3, '2026-12-15', 3.29, NULL, NULL);
 
 -- Fill the 200 nearest candidates without a price so the two pizza offers
 -- reach nearby_offer instead of chains. The closer store is more expensive.

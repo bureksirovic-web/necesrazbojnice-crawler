@@ -241,13 +241,12 @@ async def record(database):
                 ):
                     raise RuntimeError(detail)
                 lines.append(canonical(detail))
-                if detail["status"] == 200:
-                    basket = await lookup(
-                        client, f"/v2/basket/?town={town}&eans={quote(ean)}"
-                    )
-                    if basket["status"] != 200:
-                        raise RuntimeError(basket)
-                    lines.append(canonical(basket))
+                basket = await lookup(
+                    client, f"/v2/basket/?town={town}&eans={quote(ean)}"
+                )
+                if basket["status"] != 200:
+                    raise RuntimeError(basket)
+                lines.append(canonical(basket))
             files[f"{town}.jsonl"] = b"".join(lines)
         return files
 
