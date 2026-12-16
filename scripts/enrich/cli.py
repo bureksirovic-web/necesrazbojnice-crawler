@@ -43,6 +43,10 @@ def main(argv: list[str] | None = None) -> int:
     p_ramp.add_argument("--chain", required=True)
     p_ramp.add_argument("--evidence", type=Path, required=True)
     p_ramp.add_argument("--state-dir", type=Path, default=Path("data/enrich-state"))
+    p_nightly = sub.add_parser(
+        "nightly", help="arrival outcomes + coverage scoreboard (cr#636)"
+    )
+    p_nightly.add_argument("nightly_args", nargs=argparse.REMAINDER)
     args = ap.parse_args(argv)
 
     try:
@@ -74,6 +78,11 @@ def main(argv: list[str] | None = None) -> int:
                 return 0
             finally:
                 ledger.close()
+        if args.cmd == "nightly":
+            from scripts.enrich.nightly import main as nightly_main
+
+            rest = [a for a in args.nightly_args if a != "--"]
+            return nightly_main(rest)
     except RegisterError as exc:
         print(f"enrich: {exc}", file=sys.stderr)
         return 2
