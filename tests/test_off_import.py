@@ -18,6 +18,14 @@ DUMP_DATE = "2026-12-16"
 ALLOWLIST_EAN = "7613287379306"
 
 
+def _stub_psql_run(dsn: str, sql: str):
+    """Test stub: no DB in offline tests."""
+
+
+def _stub_upsert_rows(dsn: str, tuples: list[tuple]) -> None:
+    """Test stub: no DB in offline tests."""
+
+
 def _summary(out: str) -> dict:
     """The import prints an allowlist line before the JSON summary; the
     summary is the first JSON object on stdout (multi-line, indent=2)."""
@@ -41,9 +49,13 @@ def _write_allowlist(tmp_path) -> str:
 def _run(
     tmp_path, row: str, queue_name: str = "queue.jsonl"
 ) -> tuple[dict, list[dict]]:
-    import io
     import contextlib
+    import io
 
+    # cr#632 Luna r1: the photo queue is a write, so --dry-run skips it;
+    # run the real path with the DB calls stubbed out.
+    off.psql_run = _stub_psql_run  # type: ignore[assignment] - test stub
+    off.upsert_rows = _stub_upsert_rows  # type: ignore[assignment] - test stub
     csv_path = _write_tsv(tmp_path, row)
     allow = _write_allowlist(tmp_path)
     queue = tmp_path / queue_name
@@ -61,7 +73,6 @@ def _run(
                 allow,
                 "--photo-queue",
                 str(queue),
-                "--dry-run",
             ]
         )
     assert rc == 0
@@ -217,9 +228,11 @@ def test_quarantined_duplicate_cannot_suppress_eligible_row(tmp_path):
         HEADER + "\n" + row_fresh + "\n" + row_eligible + "\n", encoding="utf-8"
     )
     allow = _write_allowlist(tmp_path)
-    import io
     import contextlib
+    import io
 
+    off.psql_run = _stub_psql_run  # type: ignore[assignment] - test stub
+    off.upsert_rows = _stub_upsert_rows  # type: ignore[assignment] - test stub
     buf = io.StringIO()
     with contextlib.redirect_stdout(buf):
         rc = off.main(
@@ -232,7 +245,6 @@ def test_quarantined_duplicate_cannot_suppress_eligible_row(tmp_path):
                 DUMP_DATE,
                 "--ean-allowlist",
                 allow,
-                "--dry-run",
             ]
         )
     assert rc == 0
@@ -246,3 +258,64 @@ def test_dump_date_required(tmp_path, capsys):
     rc = off.main(["--csv", csv_path, "--dsn", "postgresql://unused", "--dry-run"])
     assert rc == 2
     assert "--dump-date" in capsys.readouterr().err
+
+
+def test_photo_queue_dry_run_skips_write(tmp_path):
+    """--dry-run promises no writes: the photo queue is not written."""
+    import contextlib
+    import io
+
+    csv_path = _write_tsv(tmp_path, ROW)
+    allow = _write_allowlist(tmp_path)
+    queue = tmp_path / "dry.jsonl"
+    buf = io.StringIO()
+    with contextlib.redirect_stdout(buf):
+        rc = off.main(
+            [
+                "--csv",
+                csv_path,
+                "--dsn",
+                "postgresql://unused",
+                "--dump-date",
+                DUMP_DATE,
+                "--ean-allowlist",
+                allow,
+                "--photo-queue",
+                str(queue),
+                "--dry-run",
+            ]
+        )
+    assert rc == 0
+    assert not queue.exists()
+
+
+def test_photo_queue_cross_run_dedup(tmp_path):
+    """A rerun appending to an existing queue never duplicates an entry
+    (Luna r1 finding 2)."""
+    import contextlib
+    import io
+
+    off.psql_run = _stub_psql_run  # type: ignore[assignment] - test stub
+    off.upsert_rows = _stub_upsert_rows  # type: ignore[assignment] - test stub
+    queue = tmp_path / "shared.jsonl"
+    args = [
+        "--csv",
+        _write_tsv(tmp_path, ROW),
+        "--dsn",
+        "postgresql://unused",
+        "--dump-date",
+        DUMP_DATE,
+        "--ean-allowlist",
+        _write_allowlist(tmp_path),
+        "--photo-queue",
+        str(queue),
+    ]
+    with contextlib.redirect_stdout(io.StringIO()):
+        rc = off.main(args)
+    assert rc == 0
+    assert len(queue.read_text().splitlines()) == 1
+    # Rerun with the same row: the queue must stay at one entry.
+    with contextlib.redirect_stdout(io.StringIO()):
+        rc = off.main(args)
+    assert rc == 0
+    assert len(queue.read_text().splitlines()) == 1

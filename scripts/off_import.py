@@ -36,6 +36,7 @@ import json
 import subprocess
 import sys
 import time
+from pathlib import Path
 from collections.abc import Callable
 
 from common.barcodes import is_restricted, is_valid_ean, normalize_barcode
@@ -526,6 +527,26 @@ def main(argv: list[str] | None = None) -> int:
     queued_images = 0
     seen: set[str] = set()
     queued_urls: set[tuple[str, str]] = set()
+    # cr#632 Luna r1: dedup is cross-run — existing queue entries count, so
+    # appending a rerun never duplicates (source, ean, image_url).
+    if args.photo_queue and not args.dry_run:
+        qpath = Path(args.photo_queue)
+        if qpath.exists():
+            with qpath.open(encoding="utf-8") as qfh:
+                for line in qfh:
+                    line = line.strip()
+                    if not line:
+                        continue
+                    try:
+                        entry = json.loads(line)
+                    except ValueError:
+                        continue
+                    if (
+                        entry.get("source") == "off"
+                        and entry.get("ean")
+                        and entry.get("image_url")
+                    ):
+                        queued_urls.add((entry["ean"], entry["image_url"]))
     batch: list[tuple] = []
     field_counts: dict[str, int] = {}
     code_i = col["code"]
@@ -590,7 +611,9 @@ def main(argv: list[str] | None = None) -> int:
             if image_url and (code, image_url) not in queued_urls:
                 queued_urls.add((code, image_url))
                 queued_images += 1
-                if args.photo_queue:
+                # cr#632 Luna r1: --dry-run promises no writes — the queue
+                # is a write, so it only happens outside dry-run.
+                if args.photo_queue and not args.dry_run:
                     with open(args.photo_queue, "a", encoding="utf-8") as qfh:
                         qfh.write(
                             json.dumps(
