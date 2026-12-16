@@ -390,6 +390,8 @@ async def lifespan(app: FastAPI):
                 raise RuntimeError(
                     "Run the scan alias rollout before enabling SCAN_ALIAS"
                 )
+            # Invoke the SQL body as the serving role even with no approved pairs.
+            await v2_db.fetchrow("SELECT cjena.product_equiv_valid(0, 0)")
         await _warn_if_search_index_missing()
         if settings.reg_db_dsn.strip():
             await reg_db.connect()

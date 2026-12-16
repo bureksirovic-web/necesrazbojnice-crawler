@@ -41,3 +41,11 @@ WHERE cp.code = 'promo-51' AND s.code = 'scan-third';
 -- Beyond Zagreb's 200 nearest candidates, available only via the reverse link.
 INSERT INTO prices (chain_product_id, store_id, price_date, regular_price)
 VALUES (89, 17, '2026-12-15', 5.19);
+
+-- The 200 g regular offer wins the chain minimum without a published low.
+-- A different store quotes a 500 g promotion for the same EAN.
+INSERT INTO chain_products (chain_id, product_id, code, name, unit, quantity)
+VALUES (5, 50, 'promo-500', 'Test keksi 500 g', 'kg', '0.5');
+INSERT INTO prices (chain_product_id, store_id, price_date, regular_price, special_price, best_price_30)
+SELECT id, 13, DATE '2026-12-15', 4.50, 3.60, 3.80
+FROM chain_products WHERE chain_id = 5 AND code = 'promo-500';

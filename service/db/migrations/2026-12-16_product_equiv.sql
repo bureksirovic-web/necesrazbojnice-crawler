@@ -13,7 +13,9 @@ CREATE TABLE IF NOT EXISTS cjena.product_equiv (
 CREATE INDEX IF NOT EXISTS product_equiv_reverse ON cjena.product_equiv (product_id_b);
 
 GRANT USAGE ON SCHEMA cjena TO cjena_ro;
-GRANT SELECT ON cjena.product_equiv TO cjena_ro;
+-- The validator runs with the reader's privileges, including on an empty table.
+GRANT SELECT ON cjena.product_equiv, public.products, public.chain_products,
+    public.product_info, cjena.product_facts_active, cjena.offer_pack_active TO cjena_ro;
 
 -- Human approval is necessary but cannot override contradictory catalogue,
 -- listing or reviewed data. Be conservative: require one identical product

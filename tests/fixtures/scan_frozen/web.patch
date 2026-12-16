@@ -1,5 +1,5 @@
 diff --git a/web/app/scan/resolve/route.ts b/web/app/scan/resolve/route.ts
-index 031bc3c..ab15c0d 100644
+index 031bc3c..cae964a 100644
 --- a/web/app/scan/resolve/route.ts
 +++ b/web/app/scan/resolve/route.ts
 @@ -295,16 +295,4 @@ export async function GET(request: Request) {
@@ -57,7 +57,7 @@ index 031bc3c..ab15c0d 100644
        // state (empty rows), never an undated price.
        if (!Number.isFinite(chain.min) || chain.latestDate == null) continue;
 -      const low = publishedLowByChain.get(chain.chainCode);
-+      const low = chain.akcija?.best_price_30;
++      const low = chain.publishedLow;
        rows.push({
 -        id: `chain:${chain.chainCode}`,
 +        id: chain.alias_ean ? `chain:${chain.chainCode}:${chain.alias_ean}` : `chain:${chain.chainCode}`,
@@ -72,35 +72,39 @@ index 031bc3c..ab15c0d 100644
        });
      }
 diff --git a/web/lib/api.ts b/web/lib/api.ts
-index 9b763b3..050702e 100644
+index 9b763b3..8499915 100644
 --- a/web/lib/api.ts
 +++ b/web/lib/api.ts
-@@ -1414,4 +1414,5 @@ export interface V2CanonicalPackWire {
+@@ -1414,4 +1414,6 @@ export interface V2CanonicalPackWire {
 
  interface V2ChainRow {
++  best_price_30?: number | null;
 +  alias_ean?: string;
    chain: string;
    brand?: string | null;
-@@ -1587,4 +1588,6 @@ interface V2History {
+@@ -1587,4 +1589,7 @@ interface V2History {
 
  interface V2BasketItem {
++  store_unit_price?: number | null;
 +  best_price_30?: number | null;
 +  alias_ean?: string;
    ean: string;
    price: number | null;
-@@ -3487,4 +3490,5 @@ async function getProductDetailUncached(
+@@ -3487,4 +3492,6 @@ async function getProductDetailUncached(
                return {
                  chainCode: r.chain,
 +                ...(r.alias_ean ? { alias_ean: r.alias_ean } : {}),
++                publishedLow: isUsableRetailPrice(r.best_price_30) ? r.best_price_30 : null,
                  // hr#1788 Luna FIX 3: the wire's chain display name.
                  chainName: r.chain_name ?? null,
-@@ -3525,4 +3529,5 @@ async function getProductDetailUncached(
+@@ -3525,4 +3532,6 @@ async function getProductDetailUncached(
              return {
                chainCode: r.chain,
 +              ...(r.alias_ean ? { alias_ean: r.alias_ean } : {}),
++              publishedLow: isUsableRetailPrice(r.best_price_30) ? r.best_price_30 : null,
                // hr#1788 Luna FIX 3: the wire's chain display name.
                chainName: r.chain_name ?? null,
-@@ -3977,8 +3982,20 @@ export async function getBasketPrices(
+@@ -3977,8 +3986,18 @@ export async function getBasketPrices(
          // stripped wire form are the same item.
          const found = (s.items ?? []).find(
 -          (x) => eanIdentity(x.ean) === eanIdentity(it.ean),
@@ -111,10 +115,8 @@ index 9b763b3..050702e 100644
          return {
            ean: it.ean,
 +          // The scan quotes this store. Keep unitPrice below for chain-min parity.
-+          storeUnitPrice: found != null && canonicalKeyPresent(found)
-+            ? isUsableRetailPrice(found.price) && isUsableRetailPrice(found.base_quantity)
-+              ? round2(found.price / found.base_quantity)
-+              : null
++          storeUnitPrice: found && "store_unit_price" in found
++            ? isUsableRetailPrice(found.store_unit_price) ? round2(found.store_unit_price) : null
 +            : (found?.unit_price ?? null),
 +          ...(found && "best_price_30" in found
 +            ? { publishedLow: isUsableRetailPrice(found.best_price_30) ? found.best_price_30 : null }
@@ -143,16 +145,17 @@ index b49930f..e846bba 100644
     */
    publishedLow?: number | null;
 diff --git a/web/lib/types.ts b/web/lib/types.ts
-index 58aea9e..6ea2ce9 100644
+index 58aea9e..c23c0f8 100644
 --- a/web/lib/types.ts
 +++ b/web/lib/types.ts
-@@ -324,4 +324,5 @@ export interface AkcijaFlag {
+@@ -324,4 +324,6 @@ export interface AkcijaFlag {
 
  export interface ChainTownPrices {
++  publishedLow?: number | null;
 +  alias_ean?: string;
    chainCode: string;
    /** hr#1841: the chain feed's OWN label for this row, verbatim — the
-@@ -504,4 +505,7 @@ export type StoreTypeCategory = "benzinska_postaja" | "kiosk" | "pet";
+@@ -504,4 +506,7 @@ export type StoreTypeCategory = "benzinska_postaja" | "kiosk" | "pet";
 
  export interface BasketCell {
 +  storeUnitPrice?: number | null;

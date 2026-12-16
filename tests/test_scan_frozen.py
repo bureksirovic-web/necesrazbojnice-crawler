@@ -26,7 +26,7 @@ def cases():
 @pytest.fixture(scope="module")
 def replay(request):
     supplemental = getattr(request, "param", False)
-    # Keep one read-only snapshot for all requests, including the negative test.
+    # All requests share one isolated read-only database.
     with asyncio.Runner() as runner:
         session = scan.client_for(MANIFEST["db"], supplemental=supplemental)
         client, day = runner.run(session.__aenter__())
@@ -479,11 +479,18 @@ def test_scan_alias_fresh_rollout_and_reader_access(monkeypatch):
         monkeypatch.setattr(main, "v2_db", pool)
         monkeypatch.setattr(main.settings, "get_reg_db", lambda: AsyncMock())
         monkeypatch.setenv("SCAN_ALIAS", "0")
-        db.execute("DROP TABLE cjena.product_equiv;")
+        db.execute("""
+            DROP TABLE cjena.product_equiv;
+            REVOKE SELECT ON public.products, public.chain_products, public.product_info,
+                cjena.product_facts_active, cjena.offer_pack_active FROM cjena_ro;
+        """)
         asyncio.run(boot())
         db.execute(rollout_scan_alias.rollout_sql())
         db.execute("SET ROLE cjena_ro;")
         monkeypatch.setenv("SCAN_ALIAS", "1")
+        assert asyncio.run(
+            db.fetchrow("SELECT cjena.product_equiv_valid(49, 51) AS ok")
+        ) == {"ok": True}
         asyncio.run(boot())
         db.execute(
             "RESET ROLE; DROP FUNCTION cjena.product_equiv_valid(integer, integer); SET ROLE cjena_ro;"
@@ -497,3 +504,88 @@ def test_scan_alias_fresh_rollout_and_reader_access(monkeypatch):
         )
         with pytest.raises(RuntimeError, match="Run the scan alias rollout"):
             asyncio.run(boot())
+        db.execute("""
+            RESET ROLE;
+            GRANT SELECT ON cjena.product_equiv TO cjena_ro;
+            REVOKE SELECT ON cjena.offer_pack_active FROM cjena_ro;
+            SET ROLE cjena_ro;
+        """)
+        with pytest.raises(
+            RuntimeError, match="permission denied for view offer_pack_active"
+        ):
+            asyncio.run(boot())
+
+
+@pytest.mark.parametrize("replay", [True], indirect=True, scope="module")
+def test_scan_store_unit_price(replay, monkeypatch):
+    monkeypatch.setenv("SCAN_ALIAS", "1")
+    basket = replay("/v2/basket/?town=djakovo&eans=0112100003451")["response"]
+    items = {s["store_code"]: s["items"][0] for s in basket["stores"]}
+    promo = items["ĐAKOVO-ZVIJEZDA"]
+    assert (promo["price"], promo["base_quantity"], promo["unit_price_min"]) == (
+        3.60,
+        0.2,
+        17.45,
+    )
+    assert promo["store_unit_price"] == 7.20  # 3.60 / 0.5, not 3.60 / 0.2
+    assert items["ĐAKOVO-PAŠENICA"]["store_unit_price"] == 17.45
+
+
+@pytest.mark.parametrize("replay", [True], indirect=True, scope="module")
+def test_scan_fallback_low(replay, monkeypatch):
+    monkeypatch.setenv("SCAN_ALIAS", "1")
+    detail = replay("/v2/products/0112100003451/?town=djakovo")["response"]
+    (chain,) = [row for row in detail["chains"] if row["chain"] == "boso"]
+    assert chain["min_price"] == 3.49
+    assert chain["akcija"]["best_price_30"] == 3.80
+    assert chain["best_price_30"] is None
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "/v2/products/0038000001086/?town=djakovo",
+        "/v2/basket/?town=djakovo&eans=0038000001086",
+        "/v2/products/3850000000015/?town=zagreb",
+    ],
+)
+@pytest.mark.parametrize("replay", [True], indirect=True, scope="module")
+def test_scan_snapshot(replay, monkeypatch, url):
+    monkeypatch.setenv("SCAN_ALIAS", "1")
+    fetch = scan.ScratchDB.fetch
+    reads = []
+
+    async def observe(db, sql, *args):
+        (state,) = await fetch(
+            db,
+            """
+            SELECT current_setting('transaction_isolation') AS isolation,
+                   current_setting('transaction_read_only') AS readonly,
+                   transaction_timestamp() AS started
+        """,
+        )
+        reads.append((sql, state))
+        return await fetch(db, sql, *args)
+
+    monkeypatch.setattr(scan.ScratchDB, "fetch", observe)
+    assert replay(url)["status"] == 200
+    start = next(i for i, (sql, _) in enumerate(reads) if "product_equiv_valid" in sql)
+    assert any("prices" in sql for sql, _ in reads[start + 1 :])
+    for _, state in reads[start:]:
+        assert state["isolation"] == "repeatable read"
+        assert state["readonly"] == "on"
+        assert state["started"] == reads[start][1]["started"]
+
+
+def test_scan_alias_rollout_probes_validator_as_reader():
+    with scan.scratch(scan.DB) as db:
+        db.execute("DELETE FROM cjena.product_equiv;")
+        # Simulate a missing grant immediately before the role switch.
+        sql = rollout_scan_alias.rollout_sql().replace(
+            "SET LOCAL ROLE cjena_ro;",
+            "REVOKE SELECT ON public.product_info FROM cjena_ro; SET LOCAL ROLE cjena_ro;",
+        )
+        with pytest.raises(
+            RuntimeError, match="permission denied for table product_info"
+        ):
+            db.execute(sql)

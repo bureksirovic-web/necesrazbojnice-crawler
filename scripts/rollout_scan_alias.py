@@ -20,6 +20,7 @@ def rollout_sql() -> str:
         {MIGRATION.read_text()}
         SET LOCAL ROLE cjena_ro;
         SELECT product_id_a, product_id_b FROM cjena.product_equiv LIMIT 0;
+        SELECT cjena.product_equiv_valid(0, 0);
         COMMIT;
     """
 

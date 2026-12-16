@@ -51,10 +51,13 @@ test.each([
   expect(await response.json()).toMatchObject({ found: true, ean, offers: { rows } });
 });
 
-test.each([false, true])("alias_ean isolates same-chain promotions (fallback=%s)", async (fallback) => {
+function aliasSnapshot() {
   const snapshot = readFileSync(new URL("./web/alias.jsonl", import.meta.url), "utf8");
   const [detail, basket] = snapshot.trim().split("\n").map(line => JSON.parse(line));
-  if (fallback) basket.response.stores = [];
+  return { detail, basket };
+}
+
+async function resolveAlias({ detail, basket }: ReturnType<typeof aliasSnapshot>) {
   vi.stubEnv("CJENA_API_BASE", "http://scan.test");
   vi.stubGlobal("fetch", async (url: string) => {
     const { pathname, search } = new URL(url);
@@ -69,7 +72,37 @@ test.each([false, true])("alias_ean isolates same-chain promotions (fallback=%s)
   expect(result.status).toBe(200);
   const { offers, ean } = await result.json();
   expect(ean).toBe("0038000001086");
-  const rows = offers.rows.filter((row: { chainCode: string }) => row.chainCode === "boso");
+  return offers.rows.filter((row: { chainCode: string }) => row.chainCode === "boso");
+}
+
+test.each([8, null])("scan keeps the winning store's unit price (%s) when packs differ", async (unitPrice) => {
+  const snapshot = aliasSnapshot();
+  const store = snapshot.basket.response.stores.find(
+    (s: { store_code: string }) => s.store_code === "scan-third",
+  );
+  // 500 g for 4.00, or unknown pack. The chain minimum uses 300 g.
+  store.items[0].store_unit_price = unitPrice;
+  store.items[0].unit_price = 12;
+  const rows = await resolveAlias(snapshot);
+  expect(rows.at(-1)).toMatchObject({ storeId: "boso:scan-third", price: 4, unitPrice });
+});
+
+test.each([null, 2.95])("fallback uses the quoted low (%s), even when another store promotes", async (low) => {
+  const snapshot = aliasSnapshot();
+  snapshot.basket.response.stores = [];
+  const chain = snapshot.detail.response.chains.find(
+    (c: { chain: string; alias_ean?: string }) => c.chain === "boso" && c.alias_ean,
+  );
+  chain.best_price_30 = low;
+  expect(chain.akcija.best_price_30).toBe(3.3);
+  const rows = await resolveAlias(snapshot);
+  expect(rows[1].publishedLow).toBe(low ?? undefined);
+});
+
+test.each([false, true])("alias_ean isolates same-chain promotions (fallback=%s)", async (fallback) => {
+  const snapshot = aliasSnapshot();
+  if (fallback) snapshot.basket.response.stores = [];
+  const rows = await resolveAlias(snapshot);
   if (!fallback) {
     const third = rows.pop();
     expect(third).toMatchObject({

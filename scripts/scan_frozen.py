@@ -77,6 +77,28 @@ class ScratchDB:
 
     def __init__(self, process):
         self.process = process
+        self.acquired = False
+
+    @asynccontextmanager
+    async def acquire(self):
+        # Model a one-connection pool. A nested checkout would deadlock.
+        if self.acquired:
+            raise RuntimeError("scan escaped its pinned connection")
+        self.acquired = True
+        try:
+            yield self
+        finally:
+            self.acquired = False
+
+    @asynccontextmanager
+    async def transaction(self, *, isolation, readonly):
+        if isolation != "repeatable_read" or not readonly:
+            raise ValueError("expected a read-only repeatable-read scan")
+        self.execute("BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY;")
+        try:
+            yield
+        finally:
+            self.execute("ROLLBACK;")
 
     def execute(self, sql):
         # -j ends a command on semicolon + blank line. COPY emits the marker
@@ -190,9 +212,11 @@ async def client_for(database, *, supplemental=False):
         patch.dict(os.environ, SCAN_ALIAS="0"),
         scratch(database, supplemental=supplemental) as db,
     ):
+        from service.db.ro import ReadOnlyDatabase
         from service.routers import v2
 
-        db.execute("BEGIN READ ONLY; SET LOCAL ROLE cjena_ro;")
+        reader = ReadOnlyDatabase("")
+        db.execute("SET ROLE cjena_ro; SET default_transaction_read_only = on;")
         snapshot = await db.fetchrow(
             "SELECT current_user AS reader, current_database() AS db, max(price_date) AS price_date FROM prices"
         )
@@ -221,7 +245,8 @@ async def client_for(database, *, supplemental=False):
             # Limit overrides to the request. Replacing v2.dt while other
             # routers are being registered breaks FastAPI's annotation lookup.
             with (
-                patch.object(v2.settings, "get_v2_db", lambda: db),
+                patch.object(reader, "_require_pool", lambda: db),
+                patch.object(v2.settings, "get_v2_db", lambda: reader),
                 patch.object(v2.osm_municipality, "load_artifact", return_value={}),
                 patch.object(
                     v2, "dt", SimpleNamespace(date=FrozenDate, timedelta=dt.timedelta)
@@ -233,7 +258,6 @@ async def client_for(database, *, supplemental=False):
             transport=ASGITransport(app=frozen_app), base_url="http://scan.test"
         ) as client:
             yield client, FrozenDate.today()
-        db.execute("ROLLBACK;")
 
 
 async def lookup(client, request):
