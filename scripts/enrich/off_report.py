@@ -67,6 +67,13 @@ def _parse_args(argv: list[str] | None) -> argparse.Namespace:
         "--snapshot-date", default=None, help="ISO snapshot date (default: today)"
     )
     ap.add_argument("--off-dump", type=Path, default=DEFAULT_OFF_DUMP)
+    ap.add_argument(
+        "--decoded-products",
+        type=int,
+        default=None,
+        help="distinct products with a VERIFIED decodable photo (from the "
+        "photo-fetch lane); required to evaluate the photo target",
+    )
     ap.add_argument("--out", type=Path, default=None, help="write the JSON report here")
     return ap.parse_args(argv)
 
@@ -96,21 +103,31 @@ async def amain(argv: list[str] | None = None) -> int:
     off_fields, off_stats = scan_off(args.off_dump, catalogue, snapshot)
     label = _weighted(off_fields["label_facts"], catalogue)
     photo = _weighted(off_fields["photo"], catalogue)
+    decoded = args.decoded_products
 
     report = {
         "snapshot_date": snapshot.isoformat(),
         "targets": {"label_facts": TARGET_LABEL_FACTS, "photo": TARGET_PHOTO},
         "label_facts": label,
-        "photo": photo,
+        # cr#632 Luna r3: the photo target is about DECODABLE photos; the
+        # dump scan only proves image_url presence (queue-able). Report both
+        # honestly — met.photo requires a verified decode count, which the
+        # photo-fetch lane supplies via --decoded-products.
+        "photo_url_coverage": photo,
+        "photo_target_basis": "image_url presence in the OFF dump (queue-able)",
         "met": {
             "label_facts": label["products"] >= TARGET_LABEL_FACTS,
-            "photo": photo["products"] >= TARGET_PHOTO,
+            # Evaluated only when the fetch lane supplies verified decodes.
+            "photo": decoded is not None and decoded >= TARGET_PHOTO,
         },
+        "decoded_products": decoded,
         "off_stats": off_stats,
         "note": (
-            "photo counts image_url presence in the OFF dump (queue-able); "
-            "decoding is verified at photo-fetch time. Measured #628 union "
-            "ceilings: label_facts 11,141 products, photo 23,254 products."
+            "photo_url_coverage counts image_url presence in the OFF dump; "
+            "the >= 20,900 photo target is about DECODABLE photos, verified "
+            "at photo-fetch time — pass --decoded-products once the fetch "
+            "lane reports them. Measured #628 union ceilings: label_facts "
+            "11,141 products, photo 23,254 products."
         ),
     }
     print(json.dumps(report, indent=2))

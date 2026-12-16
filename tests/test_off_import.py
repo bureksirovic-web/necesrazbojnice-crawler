@@ -326,7 +326,10 @@ def test_upsert_coalesces_existing_facts():
     row supplies NULL (COALESCE), never overwriting them."""
     sql = off.upsert_sql()
     assert "COALESCE(EXCLUDED.brand, product_info.brand)" in sql
-    assert "COALESCE(EXCLUDED.sources, product_info.sources)" in sql
+    assert (
+        "sources = COALESCE(product_info.sources, '{}'::jsonb) || COALESCE(EXCLUDED.sources, '{}'::jsonb)"
+        in sql
+    )
     assert "COALESCE(EXCLUDED.ingredients, product_info.ingredients)" in sql
     assert "ON CONFLICT (ean) DO UPDATE" in sql
     assert "CREATE TEMP TABLE _off_stg" in sql

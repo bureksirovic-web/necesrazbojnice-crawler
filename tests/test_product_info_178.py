@@ -288,6 +288,7 @@ def test_off_record_carries_attribution_license_and_check_pack():
     assert out is not None
     assert out["attribution"] == OFF_ATTRIBUTION_HR
     assert out["database_license"] == "ODbL 1.1"
+    assert out["database_license_note"].startswith("Baza podataka")
     assert out["check_pack"] is True
     assert OFF_ODBL_NOTE_HR.startswith("Baza podataka")  # share-alike note constant
 

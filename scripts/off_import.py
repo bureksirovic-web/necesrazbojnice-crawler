@@ -412,9 +412,13 @@ def upsert_sql() -> str:
         + ", ".join(
             f"{c} = COALESCE(EXCLUDED.{c}, product_info.{c})"
             for c in COPY_COLUMNS
-            if c != "ean"
+            if c not in ("ean", "sources")
         )
-        + ", updated_at = now();"
+        # cr#632 Luna r3: provenance merges PER FIELD — the JSONB concat
+        # keeps every existing key and lets the OFF blob override only the
+        # keys it carries, so retained non-OFF facts keep their provenance.
+        + "sources = COALESCE(product_info.sources, '{}'::jsonb) "
+        "|| COALESCE(EXCLUDED.sources, '{}'::jsonb)" + ", updated_at = now();"
     )
 
 

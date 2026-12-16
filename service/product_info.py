@@ -406,6 +406,7 @@ def merge_product_info(
     if off_contributed:
         record["attribution"] = OFF_ATTRIBUTION_HR
         record["database_license"] = "ODbL 1.1"
+        record["database_license_note"] = OFF_ODBL_NOTE_HR
         if (
             isinstance(off_blob, dict)
             and off_blob.get("check_pack")
@@ -561,7 +562,12 @@ def filter_for_display(
     out: dict[str, Any] = {"ean": record["ean"]}
     # cr#632: attribution, database licence and check_pack are OFF-sourced
     # (public right) — exposed unconditionally when present.
-    for field in ("attribution", "database_license", "check_pack"):
+    for field in (
+        "attribution",
+        "database_license",
+        "database_license_note",
+        "check_pack",
+    ):
         if field in record:
             out[field] = record[field]
     for field in _LABEL_FIELDS:
