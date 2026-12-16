@@ -68,6 +68,8 @@ CHAIN_CATEGORIES: dict[str, str] = {
     "petcentar": "grocery",
     "petrol": "grocery",
     "pivac": "grocery",
+    # Mesnice Ravlić: butcher chain (hr#912).
+    "ravlic": "grocery",
     "plodine": "grocery",
     "ribola": "grocery",
     "roto": "grocery",

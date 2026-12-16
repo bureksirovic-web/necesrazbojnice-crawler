@@ -35,6 +35,7 @@ from crawler.store.ntl import NtlCrawler
 from crawler.store.output import ChainWriter, copy_archive_info, create_archive
 from crawler.store.petcentar import PetCentarCrawler
 from crawler.store.pivac import PivacCrawler
+from crawler.store.ravlic import RavlicCrawler
 from crawler.store.plodine import PlodineCrawler
 from crawler.store.ribola import RibolaCrawler
 from crawler.store.roto import RotoCrawler
@@ -314,6 +315,11 @@ CRAWLERS = {
     # hr#903): per-store daily CSVs from the cjenici directory index;
     # registered with the adapter file in the same change.
     BoskovicCrawler.CHAIN: BoskovicCrawler,
+    # Mesnice Ravlić (ravlic.com) butcher price-list adapter
+    # (bureksirovic-web/necesrazbojnice-crawler#659, mirrors hr#912):
+    # per-store daily CSVs from the /cjenici index, _robe_ files only,
+    # OIB pinned; registered with the adapter file in the same change.
+    RavlicCrawler.CHAIN: RavlicCrawler,
     # Djelo (djelo.hr, OIB 62613135937) Šibenik-hinterland grocery
     # price-list adapter (bureksirovic-web/necesrazbojnice-crawler#657,
     # mirrors hr#916): per-store daily CSVs from the cjenik.djelo.hr
