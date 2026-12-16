@@ -286,17 +286,16 @@ def extract_facts(
     ts = parse_last_modified(get)
     check_pack = False
     allergens_suppressed = False
-    if allergens:
-        if allergens_too_old(ts, dump_date):
-            # Three+ calendar years: the declaration is stale — suppress the
-            # allergen list (the rest of the record still loads). The marker
-            # lets the upsert clear a PRIOR OFF allergen fact + provenance
-            # while preserving allergens from other sources (Luna r11).
-            allergens = None
-            allergens_suppressed = True
-        else:
-            # cr#632: allergens ALWAYS carry the check-pack flag when shown.
-            check_pack = True
+    # Staleness is decided by the record's timestamp, NOT by whether this
+    # row carries an allergen value (Luna r12): a previously imported OFF
+    # record that is now 3+ years old suppresses its allergens even when the
+    # current row has none, so the prior OFF allergen fact is cleared.
+    if allergens_too_old(ts, dump_date):
+        allergens = None
+        allergens_suppressed = True
+    elif allergens:
+        # cr#632: allergens ALWAYS carry the check-pack flag when shown.
+        check_pack = True
 
     storage = (get("conservation_conditions") or "").strip() or None
     origin = (get("origins") or "").strip() or None
@@ -472,6 +471,7 @@ def _upsert_sql(table: str) -> str:
         "allergens = CASE "
         "WHEN EXCLUDED.sources ? 'allergens_suppressed' THEN "
         "CASE WHEN COALESCE(product_info.sources->'allergens'->>'source', '') = 'off' "
+        "OR product_info.sources->>'source' = 'openfoodfacts' "
         "THEN NULL::text[] ELSE product_info.allergens END "
         "ELSE COALESCE(EXCLUDED.allergens, product_info.allergens) END, "
         "nutrition = COALESCE(product_info.nutrition, '{}'::jsonb) "
@@ -485,7 +485,8 @@ def _upsert_sql(table: str) -> str:
         "|| COALESCE(EXCLUDED.sources->'nutrition', '{}'::jsonb), "
         "'allergens', CASE "
         "WHEN EXCLUDED.sources ? 'allergens_suppressed' "
-        "AND COALESCE(product_info.sources->'allergens'->>'source', '') = 'off' "
+        "AND (COALESCE(product_info.sources->'allergens'->>'source', '') = 'off' "
+        "OR product_info.sources->>'source' = 'openfoodfacts') "
         "THEN 'null'::jsonb "
         "ELSE COALESCE(product_info.sources->'allergens', '{}'::jsonb) "
         "|| COALESCE(EXCLUDED.sources->'allergens', '{}'::jsonb) END, "

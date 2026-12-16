@@ -673,3 +673,116 @@ def test_stale_reimport_clears_prior_off_allergens():
             ],
             capture_output=True,
         )
+
+
+def test_stale_reimport_clears_legacy_shape_and_empty_allergens():
+    """Luna r12: (a) a row imported with the LEGACY top-level provenance
+    shape (sources.source = 'openfoodfacts') is cleared on stale re-import;
+    (b) a stale row whose CURRENT allergen field is empty still clears the
+    prior OFF allergens (staleness is decided by timestamp, not by the
+    incoming value)."""
+    import importlib
+    import subprocess
+    import uuid
+
+    importlib.reload(off)
+    db = f"off_test_legacy_{uuid.uuid4().hex}"
+    dsn = _fresh_db(db)
+    try:
+        subprocess.run(
+            ["psql", dsn, "-v", "ON_ERROR_STOP=1", "-q", "-c", off.PRODUCT_INFO_DDL],
+            check=True,
+            capture_output=True,
+        )
+        subprocess.run(
+            [
+                "psql",
+                dsn,
+                "-q",
+                "-c",
+                "ALTER TABLE product_info ADD COLUMN IF NOT EXISTS categories_tags TEXT",
+            ],
+            check=True,
+        )
+        # (a) legacy top-level provenance shape; (b) prior OFF allergens with
+        # a current empty-allergen stale row.
+        seed = """INSERT INTO product_info (ean, brand, allergens, sources) VALUES
+          ('7613287379306','Test','{milk}',
+           '{"source":"openfoodfacts","dump_date":"2024-01-01"}'::jsonb),
+          ('4006381333931','Tesco','{milk,gluten}',
+           '{"allergens":{"source":"off"},"check_pack":true}'::jsonb)"""
+        r = subprocess.run(
+            ["psql", dsn, "-v", "ON_ERROR_STOP=1", "-q", "-c", seed],
+            capture_output=True,
+            text=True,
+        )
+        assert r.returncode == 0, r.stderr
+
+        # (a) stale re-import of the legacy row (ts 3+ years before dump).
+        legacy_fields = dict(
+            zip(
+                HEADER.split("\t"),
+                "07613287379306\t1600000000\tTest\tMilk\ten:milk\thttps://images.openfoodfacts.org/a.jpg".split(
+                    "\t"
+                ),
+            )
+        )
+        off.upsert_rows(
+            dsn,
+            [
+                off.extract_facts(
+                    lambda n: legacy_fields.get(n, ""),
+                    "7613287379306",
+                    "https://dump",
+                    DUMP_DATE,
+                )
+            ],
+        )
+        # (b) stale row with EMPTY allergens field.
+        empty_fields = dict(
+            zip(
+                HEADER.split("\t"), "4006381333931\t1600000000\tTesco\t\t\t".split("\t")
+            )
+        )
+        off.upsert_rows(
+            dsn,
+            [
+                off.extract_facts(
+                    lambda n: empty_fields.get(n, ""),
+                    "4006381333931",
+                    "https://dump",
+                    DUMP_DATE,
+                )
+            ],
+        )
+
+        def field(ean: str, col: str) -> str:
+            rr = subprocess.run(
+                [
+                    "psql",
+                    dsn,
+                    "-tAc",
+                    f"SELECT {col} FROM product_info WHERE ean='{ean}'",
+                ],
+                capture_output=True,
+                text=True,
+            )
+            return rr.stdout.strip()
+
+        # (a) legacy row cleared.
+        assert field("7613287379306", "allergens") in ("", "\\N")
+        assert json.loads(field("7613287379306", "sources")).get("allergens") is None
+        # (b) empty-allergen stale row cleared the prior OFF allergens.
+        assert field("4006381333931", "allergens") in ("", "\\N")
+        assert not json.loads(field("4006381333931", "sources")).get("check_pack")
+    finally:
+        subprocess.run(
+            [
+                "psql",
+                "postgresql:///postgres",
+                "-q",
+                "-c",
+                f"DROP DATABASE IF EXISTS {db};",
+            ],
+            capture_output=True,
+        )
