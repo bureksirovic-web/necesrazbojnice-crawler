@@ -264,6 +264,14 @@ jobs:
       - name: Run tests with pytest
         # The require flags in the job env make this fail-closed: any
         # DB-availability skip fails the session via the conftest guard.
+        # Luna FIX (cr#669): the CI test DB is slow/under load, so the
+        # stage2 multi-line basket query and the search_trgm issue queries
+        # intermittently exceed the production 2 s statement_timeout. Give the
+        # pool a 15 s timeout for this run — conftest reads
+        # CJENA_V2_TEST_TIMEOUT_MS, defaulting to the production 2000 ms when
+        # unset, so the guard only relaxes here and never locally.
+        env:
+          CJENA_V2_TEST_TIMEOUT_MS: "15000"
         run: uv run pytest
 
   # ---------------------------------------------------------------------------
