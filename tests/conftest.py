@@ -307,6 +307,36 @@ def pytest_collection_modifyitems(config, items):
             item.add_marker(pytest.mark.slow)
 
 
+def _close_pool_on_its_loop(old_pool, build_loop):
+    """Close ``old_pool`` on the loop its connections were built on.
+
+    asyncpg pool connections carry protocol waiters bound to the loop that
+    created them; closing the pool from a DIFFERENT loop raises "Future
+    attached to a different loop" / "Event loop is closed" (CI build job,
+    Luna cr#681 r3). Run the close on ``build_loop`` when it is still running;
+    otherwise detach the pool and let its connections be reclaimed."""
+    import asyncio
+
+    async def _close():
+        await old_pool.close()
+
+    try:
+        running = asyncio.get_running_loop()
+    except RuntimeError:
+        running = None
+    if build_loop is not None and build_loop is not running and not build_loop.is_closed():
+        # Schedule on the owning loop; it is a different (still-running) loop.
+        fut = asyncio.run_coroutine_threadsafe(_close(), build_loop)
+        # Do not block the caller; fire-and-forget, exceptions surface in GC.
+        fut.add_done_callback(lambda f: f.exception() if not f.cancelled() else None)
+        return
+    if running is not None:
+        running.create_task(_close())
+        return
+    # No live loop available: detach; asyncpg reclaims on GC.
+    old_pool._should_close = True
+
+
 @pytest.fixture(autouse=True)
 def slow_statement_timeout(request):
     """Raise statement_timeout to 15 s for ``slow``-marked tests only.
@@ -333,8 +363,11 @@ def slow_statement_timeout(request):
             ro.statement_timeout_ms = settings.v2_statement_timeout_ms
 
             async def _restore():
+                import asyncio
+
                 import asyncpg
 
+                build_loop = asyncio.get_running_loop()
                 for attempt in range(3):
                     try:
                         new_pool = await asyncpg.create_pool(
@@ -351,7 +384,7 @@ def slow_statement_timeout(request):
                     old_pool = ro._pool
                     ro._pool = new_pool
                     if old_pool is not None:
-                        await old_pool.close()
+                        _close_pool_on_its_loop(old_pool, build_loop)
                     return
 
             client.portal.call(_restore)
@@ -374,6 +407,8 @@ def slow_statement_timeout(request):
             ro.statement_timeout_ms = 15000
 
             async def _rebuild():
+                import asyncio
+
                 # Build the 15 s pool BEFORE closing the healthy 2 s pool: the
                 # CI test DB is loaded ~12 min into the full suite, and a
                 # close-then-connect there can time out in asyncpg create_pool
@@ -384,6 +419,7 @@ def slow_statement_timeout(request):
                 # = 51, under the 100-connection cap).
                 import asyncpg
 
+                build_loop = asyncio.get_running_loop()
                 for attempt in range(3):
                     try:
                         new_pool = await asyncpg.create_pool(
@@ -400,7 +436,7 @@ def slow_statement_timeout(request):
                     old_pool = ro._pool
                     ro._pool = new_pool
                     if old_pool is not None:
-                        await old_pool.close()
+                        _close_pool_on_its_loop(old_pool, build_loop)
                     return
 
             # Rebuild ONCE on the app's event loop (the TestClient portal) so
