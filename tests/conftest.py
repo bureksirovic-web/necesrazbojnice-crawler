@@ -317,9 +317,45 @@ def slow_statement_timeout(request):
     re-acquire a 15 s pool; the direct dbq connections use _SLOW_TIMEOUT_MS.
     Everything else stays at the production 2 s default. Nulling ``_pool`` alone
     is not enough: nothing re-calls connect(), so later tests would hit
-    "ReadOnlyDatabase.connect() was not called"."""
+    "ReadOnlyDatabase.connect() was not called". Luna cr#681 r3: the raised pool
+    is restored to the production 2 s default on the first non-slow client test
+    after a slow test, so later non-slow tests keep checking the real timeout
+    (consecutive slow tests do not churn the pool)."""
     global _SLOW_TIMEOUT_MS, _V2_POOL_RAISED
     if "slow" not in request.node.keywords:
+        # Restore the production 2 s pool once, on the first non-slow test
+        # after the pool was raised — Luna cr#681 r3 finding.
+        if _V2_POOL_RAISED and "client" in request.fixturenames:
+            client = request.getfixturevalue("client")
+            from service.config import settings
+
+            ro = settings.get_v2_db()
+            ro.statement_timeout_ms = settings.v2_statement_timeout_ms
+
+            async def _restore():
+                import asyncpg
+
+                for attempt in range(3):
+                    try:
+                        new_pool = await asyncpg.create_pool(
+                            ro.dsn,
+                            min_size=ro.min_size,
+                            max_size=ro.max_size,
+                            max_cacheable_statement_size=64 * 1024,
+                            server_settings=ro._server_settings(),
+                        )
+                    except Exception:
+                        if attempt == 2:
+                            raise
+                        continue
+                    old_pool = ro._pool
+                    ro._pool = new_pool
+                    if old_pool is not None:
+                        await old_pool.close()
+                    return
+
+            client.portal.call(_restore)
+            _V2_POOL_RAISED = False
         yield
         return
     _SLOW_TIMEOUT_MS = 15000
@@ -370,8 +406,9 @@ def slow_statement_timeout(request):
             # Rebuild ONCE on the app's event loop (the TestClient portal) so
             # the pool's connections belong to the loop the requests run on.
             # Rebuilding per slow test exhausted the test DB's connections
-            # (create_pool timed out at 60 s); one rebuild per session is
-            # enough — the pool stays at 15 s for the rest of the run.
+            # (create_pool timed out at 60 s); consecutive slow tests share the
+            # raised pool, and the first non-slow client test restores it to
+            # the production 2 s default (Luna cr#681 r3).
             client.portal.call(_rebuild)
             _V2_POOL_RAISED = True
     yield
