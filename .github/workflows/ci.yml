@@ -108,7 +108,6 @@ jobs:
       # test_stage2_exact_carts / test_v2_nobrand_785, measured 2026-12-17
       # runs 49960021498/49961815764/49966476653). A bigger pool keeps
       # acquires served from idle holders instead of a connect storm.
-      V2_DB_CONNECTION_BUDGET: "40"
 
     steps:
       - uses: actions/checkout@v4
