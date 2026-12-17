@@ -612,10 +612,19 @@ def main(argv: list[str] | None = None) -> int:
     except ValueError as exc:
         parser.error(str(exc))
     if args.prod and not (
-        args.leaf and args.qwen and args.overrides and (args.pack or args.no_pack)
+        args.leaf
+        and args.qwen
+        and args.qwen_retry
+        and args.qwen_v4
+        and args.qwen_verified
+        and args.qwen_pass2
+        and args.overrides
+        and (args.pack or args.no_pack)
     ):
         parser.error(
-            "--prod requires explicit --leaf, --qwen, --overrides and --pack or --no-pack"
+            "--prod requires explicit --leaf, --qwen, --qwen-retry, --qwen-v4, "
+            "--qwen-verified, --qwen-pass2, --overrides and --pack or --no-pack "
+            "(no implicit overlay discovery in production)"
         )
 
     leaf = args.leaf or JOB / "facts-20261213" / "leaf.tsv"

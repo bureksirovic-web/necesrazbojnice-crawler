@@ -697,6 +697,29 @@ def test_seed_refuses_unsafe_target_before_reading_files(target, monkeypatch):
     assert exc.value.code == 2
 
 
+def test_prod_gate_requires_every_overlay_input(capsys):
+    """Luna #640 r2: --prod demands an explicit path for EVERY overlay input —
+    retry, v4, verified and pass-2 included — so production input selection is
+    fully explicit with no silent discovery beside --qwen. Pre-fix this input
+    set (leaf+qwen+overrides+no-pack) cleared the gate and implicitly discovered
+    the retry/verified/pass-2 files; now the gate rejects it."""
+    with pytest.raises(SystemExit) as exc:
+        merge.main(
+            [
+                "--dsn", "postgresql:///cjena",
+                "--prod",
+                "--leaf", "leaf.tsv",
+                "--qwen", "kind_qwen.tsv",
+                "--overrides", "overrides.tsv",
+                "--no-pack",
+            ]
+        )
+    assert exc.value.code == 2
+    err = capsys.readouterr().err
+    for flag in ("--qwen-retry", "--qwen-v4", "--qwen-verified", "--qwen-pass2"):
+        assert flag in err, f"gate message must name {flag}: {err}"
+
+
 def _has_local_postgres() -> bool:
     import socket
 
