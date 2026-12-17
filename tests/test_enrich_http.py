@@ -100,14 +100,13 @@ def test_403_blocks_without_retry_and_writes_report(tmp_path):
         client.get("https://konzum.hr/x")
     assert ei.value.status == 403
     assert attempts["n"] == 2  # robots + one content attempt, no retry
-    # The block row is keyed by the wall-clock night at block time (http.py
-    # passes datetime.now), which can differ from the fixture clock's date
-    # after midnight — query the latest host row instead of a fixed night.
-    rows = led._conn.execute(
-        "SELECT * FROM hosts WHERE host = 'konzum.hr' ORDER BY night_date"
-    ).fetchall()
-    row = rows[-1]
-    assert row["cooldown_until"] > clock.now.timestamp()
+    # block_host keys the cooldown by the wall-clock night (http.py passes
+    # datetime.now), which can differ from the fixture clock's date after
+    # midnight — read the max cooldown across the host's nights.
+    cooldown = led._conn.execute(
+        "SELECT MAX(cooldown_until) FROM hosts WHERE host = 'konzum.hr'"
+    ).fetchone()[0]
+    assert cooldown > clock.now.timestamp()
     reports = list((tmp_path / "state" / "reports").glob("*.md"))
     assert len(reports) == 1
     client.close()
