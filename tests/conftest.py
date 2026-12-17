@@ -321,8 +321,17 @@ def slow_statement_timeout(request):
             ro.statement_timeout_ms = 15000
 
             async def _rebuild():
-                await ro.close()
-                await ro.connect()
+                # close + connect creates a fresh pool; the CI test DB can be
+                # transiently loaded (asyncpg create_pool 60 s timeout). Retry a
+                # few times so a loaded moment does not fail the whole group.
+                for attempt in range(3):
+                    await ro.close()
+                    try:
+                        await ro.connect()
+                        return
+                    except Exception:
+                        if attempt == 2:
+                            raise
 
             # Rebuild ONCE on the app's event loop (the TestClient portal) so
             # the pool's connections belong to the loop the requests run on.
