@@ -644,6 +644,62 @@ def test_committed_tsv_first_record():
     )
 
 
+def test_read_tsv_rejects_malformed_rows(tmp_path):
+    # Luna #681 finding 2: a short row used to raise IndexError on row[4];
+    # every non-header row must carry exactly the five register columns.
+    from scripts import load_product_equiv as loader
+
+    header = "ean_a\tean_b\tevidence_class\tevidence_ref\tapproved_by\n"
+    short = tmp_path / "short.tsv"
+    short.write_text(header + "3850354000501\t3858883520002\tE1\n", encoding="utf-8")
+    with pytest.raises(ValueError, match="expected 5"):
+        loader.read_tsv(short)
+    long = tmp_path / "long.tsv"
+    long.write_text(
+        header + "3850354000501\t3858883520002\tE1\thr#1837\towner\txtra\n",
+        encoding="utf-8",
+    )
+    with pytest.raises(ValueError, match="expected 5"):
+        loader.read_tsv(long)
+    ok = tmp_path / "ok.tsv"
+    ok.write_text(
+        header + "3850354000501\t3858883520002\tE1\thr#1837\towner 2026-12-15\n",
+        encoding="utf-8",
+    )
+    assert loader.read_tsv(ok) == [
+        ("3850354000501", "3858883520002", "E1", "hr#1837", "owner 2026-12-15")
+    ]
+
+
+def test_load_product_equiv_parameterizes_ean_lookup():
+    # Luna #681 finding 1: the EAN lookup must travel as asyncpg query
+    # parameters ($1/$2), not as inlined (quote-escaped) literals.
+    from scripts import load_product_equiv as loader
+
+    class RecordingConn:
+        def __init__(self):
+            self.calls = []
+
+        async def fetch(self, sql, *args):
+            self.calls.append((sql, args))
+            if "public.products" in sql:
+                return [{"id": 51}, {"id": 52}]
+            return [{"ok": True}]
+
+        async def execute(self, sql):
+            self.calls.append((sql, ()))
+
+    conn = RecordingConn()
+    row = ("3850000000015", THIRD_EAN, "E1", "hr#1837", "owner 2026-12-15")
+    asyncio.run(loader.load_pairs(conn, [row]))
+    lookup = next((sql, args) for sql, args in conn.calls if "public.products" in sql)
+    sql, args = lookup
+    assert args == ("3850000000015", THIRD_EAN)
+    assert "$1" in sql and "$2" in sql
+    # The EANs appear only as parameters, never interpolated into the SQL.
+    assert "3850000000015" not in sql and THIRD_EAN not in sql
+
+
 @pytest.mark.parametrize(
     "conflict",
     [

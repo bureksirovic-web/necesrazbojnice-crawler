@@ -32,6 +32,11 @@ def read_tsv(path=TSV) -> list[tuple[str, str, str, str, str]]:
         rows: list[tuple[str, str, str, str, str]] = []
         for row in reader:
             if row:
+                if len(row) != len(HEADER):
+                    raise ValueError(
+                        f"{path}: row has {len(row)} columns, expected "
+                        f"{len(HEADER)}: {row}"
+                    )
                 rows.append((row[0], row[1], row[2], row[3], row[4]))
         return rows
 
@@ -53,8 +58,9 @@ async def load_pairs(conn, rows):
     plan = []
     for ean_a, ean_b, cls, ref, by in rows:
         found = await conn.fetch(
-            "SELECT id FROM public.products "
-            f"WHERE ean IN ({_literal(ean_a)}, {_literal(ean_b)})"
+            "SELECT id FROM public.products WHERE ean = $1 OR ean = $2",
+            ean_a,
+            ean_b,
         )
         if len(found) != 2:
             raise ValueError(f"unknown EAN pair {ean_a}/{ean_b}")
