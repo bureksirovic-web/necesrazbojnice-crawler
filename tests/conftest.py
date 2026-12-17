@@ -268,27 +268,37 @@ def pytest_collection_modifyitems(config, items):
 def slow_statement_timeout(request):
     """Raise statement_timeout to 15 s for ``slow``-marked tests only.
 
-    The v2 pool is built with server_settings statement_timeout=2000; for a
-    slow test we SET it on the pool's connections (min_size=1, so the one
-    connection the test's request reuses) and on the direct dbq connections via
-    _SLOW_TIMEOUT_MS. Everything else stays at the production 2 s default."""
+    The v2 pool is built once in the app lifespan with server_settings
+    statement_timeout=2000. For a slow test we rebuild the pool on the app's
+    event loop with the raised timeout (close + connect) so the test's requests
+    re-acquire a 15 s pool; the direct dbq connections use _SLOW_TIMEOUT_MS.
+    Everything else stays at the production 2 s default. Nulling ``_pool`` alone
+    is not enough: nothing re-calls connect(), so later tests would hit
+    "ReadOnlyDatabase.connect() was not called"."""
     global _SLOW_TIMEOUT_MS
     if "slow" not in request.node.keywords:
         yield
         return
     _SLOW_TIMEOUT_MS = 15000
+    # Only slow tests force the TestClient (and its DB) to exist; non-slow tests
+    # never touch the portal. getfixturevalue keeps the dependency lazy.
+    client = request.getfixturevalue("client")
     from service.config import settings
 
     ro = settings.get_v2_db()
     prev_ms = ro.statement_timeout_ms
-    # Force the v2 pool to rebuild with the raised server-side timeout; the
-    # test's request re-acquires it. Restored afterwards so later (fast) tests
-    # keep the production 2 s default.
     ro.statement_timeout_ms = 15000
-    ro._pool = None
+
+    async def _rebuild():
+        await ro.close()
+        await ro.connect()
+
+    # Rebuild on the app's event loop (the TestClient portal) so the pool's
+    # connections belong to the loop the requests run on.
+    client.portal.call(_rebuild)
     try:
         yield
     finally:
         _SLOW_TIMEOUT_MS = None
         ro.statement_timeout_ms = prev_ms
-        ro._pool = None
+        client.portal.call(_rebuild)
