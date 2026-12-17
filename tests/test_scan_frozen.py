@@ -1,12 +1,14 @@
 """Replay the #650 corpus through FastAPI and scratch PostgreSQL, without writes."""
 
 import asyncio
-from collections import defaultdict
+from collections import Counter, defaultdict
+import csv
 from datetime import date
 from decimal import Decimal
 import hashlib
 import json
 import os
+import random
 import subprocess
 from urllib.parse import quote
 
@@ -30,11 +32,18 @@ def cases():
 def replay(request):
     supplemental = getattr(request, "param", False)
     scan_alias = "1" if supplemental else "0"
+    yield from _replay(supplemental=supplemental, scan_alias=scan_alias)
+
+
+@pytest.fixture(scope="module")
+def baseline_replay():
+    yield from _replay(baseline=True)
+
+
+def _replay(**kwargs):
     # All requests share one isolated read-only database.
     with asyncio.Runner() as runner:
-        session = scan.client_for(
-            MANIFEST["db"], supplemental=supplemental, scan_alias=scan_alias
-        )
+        session = scan.client_for(MANIFEST["db"], **kwargs)
         client, day = runner.run(session.__aenter__())
         try:
             assert day.isoformat() == MANIFEST["snapshot_date"]
@@ -463,12 +472,70 @@ BASELINE = json.loads(BASELINE_PATH.read_bytes())
 
 
 @pytest.mark.parametrize(
+    "source,start,count,status,digest",
+    [
+        (
+            "sampled-300.tsv",
+            0,
+            300,
+            200,
+            "f6b6f60207e98a7479d291d0a39a75e183f58e52cf9d19db7811d0570f0ce567",
+        ),
+        (
+            "misses-20.tsv",
+            300,
+            20,
+            404,
+            "0749961b9ff7a411d54c94e44dfe84a2a5b2e3330f638ad2bb38439f1d822993",
+        ),
+    ],
+)
+def test_scan_alias0_panel(source, start, count, status, digest):
+    # Web main 6cf85495969f8f6354b5e33105624b178ea2fbdf, ops/oracle/panels.
+    panel = (scan.FIXTURES / "panels" / source).read_bytes()
+    assert hashlib.sha256(panel).hexdigest() == digest
+    rows = list(csv.DictReader(panel.decode().splitlines(), delimiter="\t"))
+    assert len(rows) == count
+    cases = BASELINE["cases"][start : start + count]
+    assert sum(case["status"] == status for case in cases) == count
+    if status == 200:
+        # The crawl marks 21 listings unavailable. Keep their product details
+        # while checking that the remaining offers really serve the panel town.
+        assert Counter(
+            (case["town"], offer["town_name"])
+            for case in cases
+            for offer in case["response"]["chains"]
+        ) == {("zagreb", "Zagreb"): 227, ("djakovo", "Đakovo"): 52}
+    for row, case in zip(rows, cases, strict=True):
+        ean, town = row["ean"], row["town"]
+        assert (case["source"], case["ean"], case["town"]) == (source, ean, town)
+        assert case["request"] == f"/v2/products/{ean}/?town={town}"
+        if status == 200:
+            assert case["response"]["ean"] == ean
+        else:
+            assert case["response"] == {"detail": f"Product with EAN {ean} not found"}
+
+
+def test_scan_alias0_catalogue():
+    assert BASELINE["sample_seed"] == 629
+    expected = random.Random(629).sample(scan.catalog_eans(), 50)
+    for ean, case in zip(expected, BASELINE["cases"][320:], strict=True):
+        assert (case["source"], case["ean"], case["town"]) == (
+            "catalogue",
+            ean,
+            "zagreb",
+        )
+        assert case["request"] == f"/v2/products/{quote(ean)}/?town=zagreb"
+        assert case["status"] == 200
+
+
+@pytest.mark.parametrize(
     "case",
     [pytest.param(case, id=case["request"]) for case in BASELINE["cases"]],
 )
-def test_scan_alias0_frozen_baseline(replay, case):
+def test_scan_alias0_frozen_baseline(baseline_replay, case):
     keys = ("request", "status", "response")
-    assert scan.canonical(replay(case["request"])) == scan.canonical(
+    assert scan.canonical(baseline_replay(case["request"])) == scan.canonical(
         {k: case[k] for k in keys}
     )
 
@@ -477,7 +544,7 @@ def test_scan_alias0_frozen_baseline_env_unset():
     # The flag defaults off: unset must reproduce every baseline case too.
     assert len(BASELINE["cases"]) == 370
     with asyncio.Runner() as runner:
-        session = scan.client_for(MANIFEST["db"], scan_alias=None)
+        session = scan.client_for(MANIFEST["db"], scan_alias=None, baseline=True)
         client, _ = runner.run(session.__aenter__())
         try:
             assert "SCAN_ALIAS" not in os.environ

@@ -1,6 +1,7 @@
 """Re-record #650 from the bundled one-day crawl subset, never a running DB.
 
     python scripts/scan_frozen.py --regenerate --db cjena_stage_scan
+    python scripts/scan_frozen.py --baseline --panels tests/fixtures/scan_frozen/panels
 
 Requires PostgreSQL server binaries and contrib (as an ordinary user). --db
 names a database created inside a fresh temporary cluster. PostgreSQL runs
@@ -215,7 +216,7 @@ def scratch(database, *, supplemental=False):
 
 
 @asynccontextmanager
-async def client_for(database, *, supplemental=False, scan_alias="0"):
+async def client_for(database, *, supplemental=False, scan_alias="0", baseline=False):
     # Set the switch before importing the router as well as during requests.
     with (
         patch.dict(os.environ),
@@ -229,6 +230,8 @@ async def client_for(database, *, supplemental=False, scan_alias="0"):
         from service.db.ro import ReadOnlyDatabase
         from service.routers import v2
 
+        if baseline:
+            db.execute((FIXTURES / "panel.sql").read_text())
         reader = ReadOnlyDatabase("")
         db.execute("SET ROLE cjena_ro; SET default_transaction_read_only = on;")
         snapshot = await db.fetchrow(
@@ -318,12 +321,12 @@ async def record(database):
 
 
 def panel_rows(panels_dir):
-    """(ean, town) from the web oracle panels; EAN strings stay verbatim."""
+    """Keep the web source, EAN string and town together for each lookup."""
     rows = []
     for name in PANEL_FILES:
         with open(Path(panels_dir) / name, newline="", encoding="utf-8") as fh:
             for row in csv.DictReader(fh, delimiter="\t"):
-                rows.append((row["ean"], row["town"]))
+                rows.append((name, row["ean"], row["town"]))
     return rows
 
 
@@ -339,12 +342,14 @@ def catalog_eans():
 async def record_baseline(database, panels_dir):
     """Freeze the current SCAN_ALIAS=0 resolver over 370 EANs (cr#629)."""
     sampled = random.Random(SAMPLE_SEED).sample(catalog_eans(), CATALOG_SAMPLE)
-    targets = panel_rows(panels_dir) + [(e, "zagreb") for e in sampled]
+    targets = panel_rows(panels_dir) + [("catalogue", e, "zagreb") for e in sampled]
     records = []
-    async with client_for(database) as (client, day):
-        for ean, town in targets:
+    async with client_for(database, baseline=True) as (client, day):
+        for source, ean, town in targets:
             detail = await lookup(client, f"/v2/products/{quote(ean)}/?town={town}")
-            records.append({"ean": ean, "town": town, **detail})
+            if detail["status"] != (404 if source == "misses-20.tsv" else 200):
+                raise RuntimeError(f"Unexpected result for {source}: {detail}")
+            records.append({"source": source, "ean": ean, "town": town, **detail})
     return {
         "scan_alias0_frozen.json": json.dumps(
             {
@@ -391,6 +396,8 @@ def main(argv=None):
         for filename, content in files.items()
         if filename.endswith(".jsonl")
     )
+    if args.baseline:
+        count += len(json.loads(files[BASELINE.name])["cases"])
     print(f"Recorded {count} requests from scratch DB {args.db}")
 
 
