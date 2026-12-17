@@ -723,3 +723,53 @@ def test_resume_preserves_export_if_cache_missing(tmp_path, model):
     state = merge.read_overlays(tmp_path)
     assert state.rows[1]["leaf"] == "meso.piletina"
     assert state.rows[2]["leaf"] == "voce.banane"
+
+
+def test_candidates_populates_off_tags(monkeypatch):
+    # Luna #626 r9 f1: candidates() must select OFF tags so residue() has the
+    # classification evidence; previously off_tags was never populated.
+    ean = "3830048301008"  # valid GS1 check digit
+    monkeypatch.setattr(qwen, "load_grocery_scope", lambda: ["kaufland"])
+    monkeypatch.setattr(qwen.kind_rules, "_OFF_CACHE", {ean: "en:skyrs"})
+
+    class FakeConn:
+        async def fetch(self, sql, params):
+            assert params == ["kaufland"]
+            return [
+                {
+                    "product_id": 11,
+                    "chain_product_id": 21,
+                    "chain": "kaufland",
+                    "name": "MLEKO CJELOVITO 1L",
+                    "category": "",
+                    "ean": ean,
+                }
+            ]
+
+    rows = asyncio.run(qwen.candidates(FakeConn()))
+    assert rows[0]["off_tags"] == "en:skyrs"
+
+
+def test_off_tags_change_residue_eligibility():
+    # A product whose EAN carries an OFF tag is classified (source=off) and is
+    # NOT facts residue, so it never goes to Qwen; a product with no OFF
+    # evidence stays residue. Pins the eligibility effect Luna #626 r9 f1.
+    rows = [
+        {
+            "product_id": 1,
+            "name": "MLEKO CJELOVITO 1L",
+            "category": "",
+            "ean": None,
+            "off_tags": "en:skyrs",
+        },
+        {
+            "product_id": 2,
+            "name": "XYZ NEPOZNATI PROIZVOD",
+            "category": "",
+            "ean": None,
+            "off_tags": "",
+        },
+    ]
+    pids = {r["product_id"] for r in qwen.residue(rows, excluded=set())}
+    assert 1 not in pids  # OFF tag -> classified, not residue
+    assert 2 in pids  # no OFF evidence -> no_match -> residue

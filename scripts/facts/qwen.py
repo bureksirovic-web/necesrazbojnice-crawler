@@ -76,7 +76,22 @@ async def candidates(conn) -> list[dict]:
         """,
         sorted(load_grocery_scope()),
     )
-    return [dict(row) for row in rows]
+    # Luna #626 r9 f1: residue() reads off_tags as the OFF-tag classification
+    # evidence; candidates() never selected it, so every product looked silent
+    # and went to Qwen even when an OFF tag could classify it. Populate it from
+    # the local OFF dump (same source as scripts/facts/eval.py).
+    try:
+        tags_by_ean = kind_rules._load_off_dump()
+    except OSError:
+        tags_by_ean = {}
+    out = []
+    for row in rows:
+        d = dict(row)
+        d["off_tags"] = kind_rules.ean_lookup_tags(
+            d.get("ean") or "", tags_by_ean=tags_by_ean
+        )
+        out.append(d)
+    return out
 
 
 def residue(rows: list[dict], excluded: set[int]) -> list[dict]:
