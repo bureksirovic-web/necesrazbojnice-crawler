@@ -33,6 +33,8 @@ import zipfile
 from decimal import Decimal
 from pathlib import Path
 
+import pytest
+
 FIXTURE = Path(__file__).parent / "fixtures" / "stage2_exact_carts.json"
 ORACLE = Path("stage2-oracle.json")
 ARCHIVE = "/mnt/e/cjena/archive/2026-12-11.zip"
@@ -90,7 +92,37 @@ def _synthetic_control_zip(tmp_path):
     return str(zpath)
 
 
-def test_stage2_exact_carts(client, dbq, monkeypatch, tmp_path):
+@pytest.fixture(scope="module")
+def slow_client(v2_dsn):
+    """A TestClient with a raised httpx timeout, scoped to this suite only.
+
+    Luna #640 r2: the shared conftest client keeps httpx's 5 s default so a
+    stall in any other endpoint still fails fast. This suite issues ~63
+    town-scoped basket requests against the seeded DB; under loaded CI a single
+    request can exceed 5 s, so only here the timeout is raised."""
+    from service.config import settings
+
+    settings.v2_db_dsn = v2_dsn
+    settings.db_dsn = v2_dsn
+    settings.skip_create_tables = True
+    settings.v2_rate_limit_per_min = 100_000
+    settings._db = None
+    settings._v2_db = None
+
+    import httpx
+    from fastapi.testclient import TestClient
+
+    import service.main as main
+
+    main.db = settings.get_db()
+    main.v2_db = settings.get_v2_db()
+
+    with TestClient(main.app) as c:
+        c.timeout = httpx.Timeout(60.0)
+        yield c
+
+
+def test_stage2_exact_carts(slow_client, dbq, monkeypatch, tmp_path):
     import service.basket_lines as bl
 
     monkeypatch.setattr(
@@ -144,7 +176,7 @@ def test_stage2_exact_carts(client, dbq, monkeypatch, tmp_path):
             # TaskGroup 500s). Retry transient server errors before asserting.
             r = None
             for attempt in range(4):
-                r = client.post(URL, json={"town": town, "lines": cart["lines"]})
+                r = slow_client.post(URL, json={"town": town, "lines": cart["lines"]})
                 if r.status_code < 500:
                     break
             assert r.status_code == 200, (
@@ -185,7 +217,9 @@ def test_stage2_exact_carts(client, dbq, monkeypatch, tmp_path):
     assert checked == 60, f"expected 60 cart×town results, checked {checked}"
 
     # --- explicit zero-complete town: Gornji Bogičevci ---------------------
-    r = client.post(URL, json={"town": "gornji-bogicevci", "lines": carts[0]["lines"]})
+    r = slow_client.post(
+        URL, json={"town": "gornji-bogicevci", "lines": carts[0]["lines"]}
+    )
     assert r.status_code == 200
     body = r.json()
     assert all(not s["complete"] for s in body["stores"]), (
@@ -198,7 +232,7 @@ def test_stage2_exact_carts(client, dbq, monkeypatch, tmp_path):
     cart20 = next(c for c in carts if c["id"] == "cart-20")
     for town in TOWNS:
         expected = artifact["carts"]["cart-20"][town]
-        r = client.post(URL, json={"town": town, "lines": cart20["lines"]})
+        r = slow_client.post(URL, json={"town": town, "lines": cart20["lines"]})
         assert r.status_code == 200
         body = r.json()
         live_complete = [s for s in body["stores"] if s["complete"]]
