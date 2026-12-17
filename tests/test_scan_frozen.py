@@ -672,8 +672,8 @@ def test_read_tsv_rejects_malformed_rows(tmp_path):
 
 
 def test_load_product_equiv_parameterizes_ean_lookup():
-    # Luna #681 finding 1: the EAN lookup must travel as asyncpg query
-    # parameters ($1/$2), not as inlined (quote-escaped) literals.
+    # Luna #681 finding 1: the EAN lookups must travel as asyncpg query
+    # parameters ($1), one per EAN, not as inlined (quote-escaped) literals.
     from scripts import load_product_equiv as loader
 
     class RecordingConn:
@@ -683,7 +683,7 @@ def test_load_product_equiv_parameterizes_ean_lookup():
         async def fetch(self, sql, *args):
             self.calls.append((sql, args))
             if "public.products" in sql:
-                return [{"id": 51}, {"id": 52}]
+                return [{"id": 51}] if args[0] == "3850000000015" else [{"id": 52}]
             return [{"ok": True}]
 
         async def execute(self, sql):
@@ -692,12 +692,55 @@ def test_load_product_equiv_parameterizes_ean_lookup():
     conn = RecordingConn()
     row = ("3850000000015", THIRD_EAN, "E1", "hr#1837", "owner 2026-12-15")
     asyncio.run(loader.load_pairs(conn, [row]))
-    lookup = next((sql, args) for sql, args in conn.calls if "public.products" in sql)
-    sql, args = lookup
-    assert args == ("3850000000015", THIRD_EAN)
-    assert "$1" in sql and "$2" in sql
+    lookups = [(sql, args) for sql, args in conn.calls if "public.products" in sql]
+    assert len(lookups) == 2  # each input resolved on its own
+    assert [args for _, args in lookups] == [("3850000000015",), (THIRD_EAN,)]
     # The EANs appear only as parameters, never interpolated into the SQL.
-    assert "3850000000015" not in sql and THIRD_EAN not in sql
+    for sql, _ in lookups:
+        assert "$1" in sql
+        assert "3850000000015" not in sql and THIRD_EAN not in sql
+
+
+def test_load_product_equiv_rejects_identical_and_self_resolving_pairs():
+    # Luna #681 round-2 finding: identical EANs are rejected up front, and
+    # each input must resolve to a DISTINCT product before validation and
+    # insertion; the old combined `ean = $1 OR ean = $2` lookup let two EANs
+    # landing on one product pass the row count and sort into a (id, id)
+    # self-pair.
+    from scripts import load_product_equiv as loader
+
+    class SameProductConn:
+        # One row per EAN parameter: both distinct EANs resolve to product 51.
+        async def fetch(self, sql, *args):
+            if "public.products" in sql:
+                return [{"id": 51} for _ in args]
+            return [{"ok": True}]
+
+        async def execute(self, sql):
+            pass
+
+    with pytest.raises(ValueError, match="same product"):
+        asyncio.run(
+            loader.load_pairs(
+                SameProductConn(),
+                [("3850000000015", THIRD_EAN, "E1", "hr#1837", "owner")],
+            )
+        )
+
+    with scan.scratch(scan.DB) as db:
+        _seed_third_product(db)
+        with pytest.raises(ValueError, match="identical EANs"):
+            asyncio.run(
+                loader.load_pairs(
+                    db,
+                    [("3850000000015", "3850000000015", "E1", "hr#1837", "owner")],
+                )
+            )
+        # Nothing was inserted for the rejected row.
+        n = asyncio.run(db.fetchrow("SELECT count(*) AS n FROM cjena.product_equiv"))[
+            "n"
+        ]
+        assert n == 1  # only the fixture pair (49, 51)
 
 
 @pytest.mark.parametrize(

@@ -57,14 +57,22 @@ async def load_pairs(conn, rows):
     """Insert reviewed pairs transactionally; a raise rolls the load back."""
     plan = []
     for ean_a, ean_b, cls, ref, by in rows:
-        found = await conn.fetch(
-            "SELECT id FROM public.products WHERE ean = $1 OR ean = $2",
-            ean_a,
-            ean_b,
+        if ean_a == ean_b:
+            raise ValueError(f"identical EANs in pair {ean_a}/{ean_b}")
+        found_a = await conn.fetch(
+            "SELECT id FROM public.products WHERE ean = $1", ean_a
         )
-        if len(found) != 2:
+        found_b = await conn.fetch(
+            "SELECT id FROM public.products WHERE ean = $1", ean_b
+        )
+        if len(found_a) != 1 or len(found_b) != 1:
             raise ValueError(f"unknown EAN pair {ean_a}/{ean_b}")
-        a, b = sorted(int(r["id"]) for r in found)
+        id_a, id_b = int(found_a[0]["id"]), int(found_b[0]["id"])
+        if id_a == id_b:
+            raise ValueError(
+                f"pair {ean_a}/{ean_b} resolves to the same product {id_a}"
+            )
+        a, b = sorted((id_a, id_b))
         ok = await conn.fetch(f"SELECT cjena.product_equiv_valid({a}, {b}) AS ok")
         if ok[0]["ok"] is not True:
             raise ValueError(f"incompatible or unverified barcode pair ({a}, {b})")
