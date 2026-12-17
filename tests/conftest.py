@@ -324,7 +324,11 @@ def _close_pool_on_its_loop(old_pool, build_loop):
         running = asyncio.get_running_loop()
     except RuntimeError:
         running = None
-    if build_loop is not None and build_loop is not running and not build_loop.is_closed():
+    if (
+        build_loop is not None
+        and build_loop is not running
+        and not build_loop.is_closed()
+    ):
         # Schedule on the owning loop; it is a different (still-running) loop.
         fut = asyncio.run_coroutine_threadsafe(_close(), build_loop)
         # Do not block the caller; fire-and-forget, exceptions surface in GC.
