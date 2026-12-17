@@ -274,10 +274,10 @@ jobs:
         # unset, so the guard only relaxes here and never locally.
         env:
           CJENA_V2_TEST_TIMEOUT_MS: "15000"
-        run: uv run pytest tests/test_stage2_exact_carts.py tests/test_search_trgm.py
+        run: uv run pytest tests/test_stage2_exact_carts.py tests/test_search_trgm.py tests/test_stores_radius_181.py
 
       - name: Run tests with pytest
-        run: uv run pytest --ignore=tests/test_stage2_exact_carts.py --ignore=tests/test_search_trgm.py
+        run: uv run pytest --ignore=tests/test_stage2_exact_carts.py --ignore=tests/test_search_trgm.py --ignore=tests/test_stores_radius_181.py
 
   # ---------------------------------------------------------------------------
   # ISSUE #42 — the two required security checks, mirroring cjena-hr's CI
