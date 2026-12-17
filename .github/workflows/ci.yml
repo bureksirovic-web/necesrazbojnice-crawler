@@ -264,15 +264,20 @@ jobs:
       - name: Run tests with pytest
         # The require flags in the job env make this fail-closed: any
         # DB-availability skip fails the session via the conftest guard.
-        # Luna FIX (cr#669): the CI test DB is slow/under load, so the
-        # stage2 multi-line basket query and the search_trgm issue queries
-        # intermittently exceed the production 2 s statement_timeout. Give the
-        # pool a 15 s timeout for this run — conftest reads
-        # CJENA_V2_TEST_TIMEOUT_MS, defaulting to the production 2000 ms when
+        # Luna FIX (cr#669): the CI test DB is slow/under load, so the stage2
+        # multi-line basket query and the search_trgm issue queries
+        # intermittently exceed the production 2 s statement_timeout. Luna FIX
+        # (PR cr#669 r2): the 15 s override is scoped to EXACTLY those two slow
+        # groups — the bulk run keeps the production 2000 ms default, so a
+        # regression that exceeds it outside the slow groups still fails CI.
+        # conftest reads CJENA_V2_TEST_TIMEOUT_MS, defaulting to 2000 ms when
         # unset, so the guard only relaxes here and never locally.
         env:
           CJENA_V2_TEST_TIMEOUT_MS: "15000"
-        run: uv run pytest
+        run: uv run pytest tests/test_stage2_exact_carts.py tests/test_search_trgm.py
+
+      - name: Run tests with pytest
+        run: uv run pytest --ignore=tests/test_stage2_exact_carts.py --ignore=tests/test_search_trgm.py
 
   # ---------------------------------------------------------------------------
   # ISSUE #42 — the two required security checks, mirroring cjena-hr's CI
