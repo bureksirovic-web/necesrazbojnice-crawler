@@ -269,25 +269,14 @@ jobs:
             || { echo "::error title=CI provisioning::sudo -u postgres psql probe failed — the codex-fixes gate would fail closed"; exit 1; }
 
       - name: Run tests with pytest
-        # The require flags in the job env make this fail-closed: any
-        # DB-availability skip fails the session via the conftest guard.
-        # Luna FIX (cr#669 r3): NO global CJENA_V2_TEST_TIMEOUT_MS here. The
-        # conftest ``slow`` marker raises statement_timeout to 15 s for exactly
-        # the slow modules (rebuilds the v2 pool once for them) inside every
-        # pytest run, so this gate does not need a process-wide override. A
-        # global 15 s here leaked into the shared client fixture pool for the
-        # rest of the step, so non-slow tests in this process lost the
-        # production 2 s timeout check. The client fixture defaults to 2000 ms;
-        # the marker relaxes only the slow tests.
-        run: uv run pytest tests/test_stage2_exact_carts.py tests/test_search_trgm.py tests/test_stores_radius_181.py
-
-      - name: Run tests with pytest
-        # Luna FIX (cr#669 r-final): RESTORED the full-suite run (no --ignore).
-        # The slow groups are no longer split out of the bulk; conftest's
-        # ``slow`` marker raises their statement_timeout to 15 s inside this
-        # single run, so every test gets production coverage and the slow
-        # groups still pass. The scoped 15 s run above is kept as the explicit
-        # slow-group gate.
+        # Luna cr#681 r5 (findings 1+2): ONE guarded full-suite run. The
+        # separate 3-file slow-group gate duplicated the slow modules (they
+        # run inside the full suite anyway); the job-level CJENA_REQUIRE_*
+        # flags make this step fail-closed, and conftest's ``slow`` marker
+        # raises statement_timeout to 15 s for exactly the slow modules
+        # inside this single run (no global CJENA_V2_TEST_TIMEOUT_MS: it
+        # leaked into the shared client pool and cost non-slow tests the
+        # production 2 s check, cr#669 r3).
         # cr#669: warm the session v2 pool at session start (fresh DB) so the
         # first DB-backed slow test (test_search_trgm, ~12 min in) does not
         # create the pool against a loaded DB (asyncpg create_pool 60 s

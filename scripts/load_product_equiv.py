@@ -15,8 +15,9 @@ import argparse
 import asyncio
 import csv
 import os
-import re
 from pathlib import Path
+import re
+from urllib.parse import urlparse
 
 ROOT = Path(__file__).resolve().parents[1]
 TSV = ROOT / "data" / "product_equiv.tsv"
@@ -39,6 +40,18 @@ def read_tsv(path=TSV) -> list[tuple[str, str, str, str, str]]:
                     )
                 rows.append((row[0], row[1], row[2], row[3], row[4]))
         return rows
+
+
+def _dsn_database(dsn: str) -> str | None:
+    """Database named in a DSN (URL or key=value form), else None."""
+    if not dsn:
+        return None
+    if "://" in dsn:
+        return urlparse(dsn).path.lstrip("/") or None
+    for part in dsn.split():
+        if part.startswith("dbname="):
+            return part.split("=", 1)[1].strip("'\"") or None
+    return None
 
 
 def _literal(value) -> str:
@@ -116,6 +129,20 @@ def main(argv=None):
     if not STAGE_NAME.fullmatch(args.db):
         parser.error("--db must be a cjena_stage_* name")
     rows = read_tsv(args.tsv)
+    # Luna cr#681 r5 (finding 3): an empty register must not report a
+    # successful 0-row load — the required approval rows would silently
+    # disappear. Reject before connecting.
+    if not rows:
+        parser.error(f"{args.tsv}: no reviewed pairs (empty register)")
+    # Luna cr#681 r5 (finding 4): --db alone does not enforce staging-only
+    # writes; a DSN can name a different (e.g. production) database. Resolve
+    # the DSN's actual target and refuse a mismatch.
+    dsn_db = _dsn_database(args.dsn)
+    if dsn_db is not None and dsn_db != args.db:
+        parser.error(
+            f"DSN targets database {dsn_db!r} but --db is {args.db!r}; "
+            "refusing to write outside the validated cjena_stage_* database"
+        )
     import asyncpg
 
     async def run():
