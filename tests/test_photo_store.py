@@ -338,6 +338,10 @@ def test_original_and_thumb_paths(tmp_path):
     assert store.thumb_path(EAN, "konzum") == (
         tmp_path / "thumb" / "konzum" / f"{EAN}.webp"
     )
+    # Issue #306 item 1: the CANONICAL thumb/<ean>.webp sits alongside the
+    # per-source thumbs (epic #306 layout) — the preferred image, published
+    # atomically by every fetch.
+    assert store.canonical_thumb_path(EAN) == tmp_path / "thumb" / f"{EAN}.webp"
 
 
 def test_extension_from_url(tmp_path):
@@ -896,6 +900,106 @@ def test_photo_api_thumb_stays_off_after_later_chain_fetch(api_client, tmp_path)
     assert r_thumb.status_code == 200
     # size=thumb must serve the SAME (OFF) photo as size=full prefers.
     assert r_thumb.content == off_thumb
+
+
+def test_canonical_thumb_preserves_off_after_chain_fetch(tmp_path):
+    """Epic #306 item 1 / guide (c7ea4a77): the canonical ``thumb/<ean>.webp``
+    is published ALONGSIDE the per-source thumbs and must keep the OFF image
+    after a later chain fetch — a 640x480 OFF photo then a 300x300 chain
+    photo leaves the canonical thumb byte-identical to the OFF thumb,
+    WebP, 320x240."""
+    routes = {
+        "https://off388.example/a.png": _png_bytes(640, 480),
+        "https://chain388.example/b.png": _png_bytes(300, 300),
+    }
+    store = _store(tmp_path, _mock_transport(routes))
+    rec_off = store.fetch(EAN, OFF_SOURCE, "https://off388.example/a.png")
+    off_thumb = rec_off.thumb_path.read_bytes()  # captured BEFORE chain fetch
+
+    rec_chain = store.fetch(EAN, "konzum", "https://chain388.example/b.png")
+    assert rec_chain is not None
+
+    canonical = tmp_path / "thumb" / f"{EAN}.webp"
+    assert canonical.is_file()
+    with Image.open(canonical) as img:
+        img.load()
+        assert img.format == "WEBP"
+        assert img.size == (320, 240)
+    assert canonical.read_bytes() == off_thumb
+
+
+def test_canonical_thumb_reverse_order_still_prefers_off(tmp_path):
+    """Edge case (guide): reverse fetch order — chain FIRST, OFF second —
+    still publishes the OFF image as the canonical thumb."""
+    routes = {
+        "https://chain388.example/b.png": _png_bytes(300, 300),
+        "https://off388.example/a.png": _png_bytes(640, 480),
+    }
+    store = _store(tmp_path, _mock_transport(routes))
+    rec_chain = store.fetch(EAN, "konzum", "https://chain388.example/b.png")
+    assert rec_chain is not None
+    rec_off = store.fetch(EAN, OFF_SOURCE, "https://off388.example/a.png")
+    off_thumb = rec_off.thumb_path.read_bytes()
+
+    canonical = tmp_path / "thumb" / f"{EAN}.webp"
+    assert canonical.read_bytes() == off_thumb
+
+
+def test_canonical_thumb_unchanged_on_same_sha256(tmp_path):
+    """Edge case (guide): identical SHA-256 preserves modification times —
+    a cache-hit refetch of the same bytes must not rewrite the canonical
+    thumb."""
+    import httpx
+
+    content_requests = []
+    routes = {"https://off388.example/a.png": _png_bytes(640, 480)}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/robots.txt":
+            return httpx.Response(200, text="User-agent: *\nDisallow:\n")
+        content_requests.append(str(request.url))
+        payload = routes.get(str(request.url))
+        if payload is None:
+            return httpx.Response(404, text="not found")
+        return httpx.Response(200, content=payload)
+
+    store = _store(tmp_path, httpx.MockTransport(handler))
+    store.fetch(EAN, OFF_SOURCE, "https://off388.example/a.png")
+    canonical = tmp_path / "thumb" / f"{EAN}.webp"
+    mtime_ns = canonical.stat().st_mtime_ns
+
+    store.fetch(EAN, OFF_SOURCE, "https://off388.example/a.png")  # cache hit
+    assert len(content_requests) == 1  # no re-download
+    assert canonical.stat().st_mtime_ns == mtime_ns  # never rewritten
+
+
+def test_canonical_thumb_regenerated_from_cache_when_missing(tmp_path):
+    """Edge case (guide): a missing canonical thumb is regenerated from the
+    cached original — no network request."""
+    import httpx
+
+    content_requests = []
+    routes = {"https://off388.example/a.png": _png_bytes(640, 480)}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/robots.txt":
+            return httpx.Response(200, text="User-agent: *\nDisallow:\n")
+        content_requests.append(str(request.url))
+        payload = routes.get(str(request.url))
+        if payload is None:
+            return httpx.Response(404, text="not found")
+        return httpx.Response(200, content=payload)
+
+    store = _store(tmp_path, httpx.MockTransport(handler))
+    rec_off = store.fetch(EAN, OFF_SOURCE, "https://off388.example/a.png")
+    off_thumb = rec_off.thumb_path.read_bytes()
+    canonical = tmp_path / "thumb" / f"{EAN}.webp"
+    canonical.unlink()
+    assert not canonical.exists()
+
+    store.fetch(EAN, OFF_SOURCE, "https://off388.example/a.png")  # cache hit
+    assert len(content_requests) == 1  # regenerated, not re-downloaded
+    assert canonical.read_bytes() == off_thumb
 
 
 def test_find_stored_thumb_prefers_off_source(tmp_path):

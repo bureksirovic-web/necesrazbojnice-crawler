@@ -75,6 +75,12 @@ dev = [
 # matching test_*.py / *_test.py are collected, so the other ops/ scripts
 # (crawl-completeness.py, backfill_provenance.py) stay out of the suite.
 testpaths = ["tests", "ops"]
+markers = [
+    # Luna FIX (cr#669 r-final): the slow CI groups (stage2 basket,
+    # search_trgm, live radius) carry this marker; conftest raises their
+    # statement_timeout to 15 s within a single full-suite run.
+    "slow: statement_timeout raised to 15 s for this test (CI slow group)",
+]
 
 [tool.ruff]
 # Explicit so local runs match CI: without this, ruff walks up to

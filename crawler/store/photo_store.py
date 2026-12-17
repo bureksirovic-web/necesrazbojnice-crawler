@@ -257,6 +257,15 @@ def thumb_path(root: Path, ean: str, source: str) -> Path:
     return Path(root) / "thumb" / source / f"{ean}.webp"
 
 
+def canonical_thumb_path(root: Path, ean: str) -> Path:
+    """``<root>/thumb/<ean>.webp`` — the CANONICAL thumbnail (epic #306
+    item 1 layout), published alongside the per-source thumbs by
+    :meth:`PhotoStore._publish_canonical_thumb`: always a byte-copy of the
+    PREFERRED source's thumb (OFF first, issue #388 item 4), written
+    atomically so a concurrent reader never sees a partial file."""
+    return Path(root) / "thumb" / f"{ean}.webp"
+
+
 def _is_valid_image(path: Path) -> bool:
     """True iff ``path`` exists and Pillow can fully decode it.
 
@@ -480,6 +489,9 @@ class PhotoStore:
     def thumb_path(self, ean: str, source: str) -> Path:
         return thumb_path(self.root, ean, source)
 
+    def canonical_thumb_path(self, ean: str) -> Path:
+        return canonical_thumb_path(self.root, ean)
+
     # -- fetching ------------------------------------------------------------
 
     def fetch(
@@ -543,6 +555,7 @@ class PhotoStore:
             if not self._thumb_is_valid(thumb):
                 self._write_thumb_from_file(path, thumb)
             self._prune_stale_originals(ean, source, path)
+            self._publish_canonical_thumb(ean, thumb)
             self._append_progress(
                 ean, source, url, existing_sha, path, thumb, cached=True
             )
@@ -560,6 +573,7 @@ class PhotoStore:
             if not self._thumb_is_valid(thumb):
                 self._write_thumb_from_file(path, thumb)
             self._prune_stale_originals(ean, source, path)
+            self._publish_canonical_thumb(ean, thumb)
             self._append_progress(ean, source, url, sha, path, thumb, cached=True)
             return self._record_from_file(
                 ean, source, url, path, thumb, cached=True, licence=resolved_licence
@@ -577,6 +591,9 @@ class PhotoStore:
         # can no longer return either file. Only after the new original is
         # committed, so a failed write never loses the old photo.
         self._prune_stale_originals(ean, source, path)
+        # Epic #306 item 1 / guide (c7ea4a77): publish the preferred image
+        # at the canonical thumb/<ean>.webp alongside the per-source thumb.
+        self._publish_canonical_thumb(ean, thumb)
         self._append_progress(ean, source, url, sha, path, thumb, cached=False)
         return PhotoRecord(
             ean=ean,
@@ -709,6 +726,35 @@ class PhotoStore:
 
     def _write_thumb_from_file(self, path: Path, thumb: Path) -> None:
         self._write_thumb(path.read_bytes(), thumb)
+
+    def _publish_canonical_thumb(self, ean: str, fresh_thumb: Path) -> None:
+        """Publish the PREFERRED image at ``thumb/<ean>.webp`` (epic #306
+        item 1; guide at c7ea4a77: "Publish the preferred image
+        atomically").
+
+        Preference mirrors :func:`find_stored_thumb`: the OFF per-source
+        thumb when present and valid, else the thumb just written for this
+        fetch. The canonical file is a byte-copy of the preferred thumb, so
+        a later chain fetch can never replace the OFF image there (the
+        per-source OFF thumb is unchanged and still preferred). Identical
+        content is never rewritten — modification times are preserved on a
+        cache-hit refetch (issue #388 item 3 "skip if sha256 unchanged",
+        applied to the canonical thumb). The write goes through a ``.tmp``
+        sibling and ``replace`` so a concurrent reader never sees a partial
+        file; the ``.tmp`` name never matches the ``*/<ean>.webp`` globs.
+        """
+        preferred = thumb_path(self.root, ean, OFF_SOURCE)
+        if not _is_valid_image(preferred):
+            preferred = fresh_thumb if _is_valid_image(fresh_thumb) else None
+        if preferred is None:
+            return
+        canonical = self.canonical_thumb_path(ean)
+        if canonical.is_file() and _file_sha256(canonical) == _file_sha256(preferred):
+            return  # already current: identical bytes are never rewritten
+        canonical.parent.mkdir(parents=True, exist_ok=True)
+        tmp = canonical.with_name(canonical.name + ".tmp")
+        tmp.write_bytes(preferred.read_bytes())
+        tmp.replace(canonical)  # atomic: no partial file under a concurrent read
 
     def _thumb_is_valid(self, thumb: Path) -> bool:
         """True iff ``thumb`` exists AND loads as a real image.

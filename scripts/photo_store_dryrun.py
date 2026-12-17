@@ -11,6 +11,15 @@ Proves the shared photo helper end-to-end on a batch of real EANs:
 3. Writes one ``product_photo`` row per stored photo to the STAGING database
    (default cjena_facts_konzum), creating the table idempotently.
 4. Prints per-source counts.
+5. Prints photo coverage — EANs with a photo over priced EANs, overall and
+   for the top-1000 (issue #306 AC4). The top-1000 ranking is the binding
+   DECISION (parent, Claude 16.12): EANs ordered by the number of distinct
+   chains with a price observation in the last 30 days (window ends at the
+   run date), ties broken by the most recent observation, then the lower
+   EAN. Both queries are pure SELECTs against the read-only live DB
+   (CJENA_RO_DSN / --ro-dsn); with no DSN the coverage line is reported as
+   unavailable. Exits NONZERO when fewer than the requested photos
+   (``--limit``, default 50) are stored or indexed (guide at c7ea4a77).
 
 Safety (issue #388 constraints):
 * Writes ONLY to the staging DB (cjena_facts_konzum) — never prod ``cjena``,
@@ -35,6 +44,8 @@ from __future__ import annotations
 import argparse
 import asyncio
 import csv
+import json
+import os
 import sys
 from collections import Counter
 from html.parser import HTMLParser
@@ -53,12 +64,135 @@ from crawler.store.photo_store import (  # noqa: E402
     PHOTO_UPSERT_SQL,
     PhotoStore,
     PhotoStoreError,
+    _VALID_EXTENSIONS,
+    _file_sha256,
+    _is_valid_image,
     is_valid_ean,
+    is_valid_source,
     off_licence_from_metadata,
+    original_path,
+    thumb_path,
     validate_photo_root,
 )
 
 OFF_PRODUCT_URL = "https://world.openfoodfacts.org/product/{ean}"
+
+#: Top-1000 ranking (binding DECISION, parent Claude 16.12): EANs ordered
+#: by the number of DISTINCT chains with a price observation in the last 30
+#: days (window ends at the run date — CURRENT_DATE at query time), ties
+#: broken by the most recent observation, then the lower EAN. Pure SELECT
+#: against the read-only live DB (products/chain_products/prices per
+#: service/db/psql.sql; chain membership is chain_products.chain_id and
+#: the EAN lives in chain_products.code). LIMIT is parameterised so the
+#: same query serves --limit N over the rest of the priced catalogue after
+#: the top-1000 run passes.
+TOP1000_EANS_SQL = """
+    SELECT cp.code AS ean,
+           COUNT(DISTINCT cp.chain_id) AS chain_count,
+           MAX(p.price_date) AS last_seen
+    FROM prices p
+    JOIN chain_products cp ON cp.id = p.chain_product_id
+    WHERE p.price_date >= CURRENT_DATE - 30
+    GROUP BY cp.code
+    ORDER BY chain_count DESC, last_seen DESC, ean ASC
+    LIMIT $1
+"""
+
+#: Denominator for the overall coverage line: the DISTINCT EANs with at
+#: least one price observation in the same 30-day window. Pure SELECT.
+PRICED_EANS_SQL = """
+    SELECT DISTINCT cp.code
+    FROM prices p
+    JOIN chain_products cp ON cp.id = p.chain_product_id
+    WHERE p.price_date >= CURRENT_DATE - 30
+"""
+
+
+def coverage_counts(photo_eans: set[str], priced_eans: set[str]) -> tuple[int, int]:
+    """``(priced EANs with a photo, priced EANs)`` — issue #306 AC4.
+
+    The numerator counts DISTINCT priced EANs that have a photo: an EAN
+    stored from several sources counts ONCE (guide edge case), and a photo
+    for an EAN outside the priced window never inflates coverage.
+    """
+    return (len(photo_eans & priced_eans), len(priced_eans))
+
+
+def _stored_pair_is_valid(path: Path, thumb: Path, sha256: str) -> bool:
+    """A cache hit can still have a readable header but truncated pixels."""
+    try:
+        return (
+            _file_sha256(path) == sha256
+            and _is_valid_image(path)
+            and _is_valid_image(thumb)
+        )
+    except OSError:
+        return False
+
+
+def stored_progress_eans(root: Path) -> set[str]:
+    """Logged EANs with an intact original and thumbnail from the same source."""
+    root = root.resolve()
+    log = root / "progress.jsonl"
+    eans: set[str] = set()
+    try:
+        with open(log, encoding="utf-8") as fh:
+            for line in fh:
+                line = line.strip()
+                if not line:
+                    continue
+                try:
+                    record = json.loads(line)
+                except json.JSONDecodeError:
+                    continue
+                if not isinstance(record, dict) or not all(
+                    isinstance(record.get(key), str)
+                    for key in ("ean", "source", "path", "thumb", "sha256")
+                ):
+                    continue
+                ean, source = record["ean"], record["source"]
+                if ean in eans or not is_valid_ean(ean) or not is_valid_source(source):
+                    continue
+                # Only read the store's own paths, never arbitrary log targets.
+                path, thumb = Path(record["path"]), Path(record["thumb"])
+                if (
+                    path.suffix in _VALID_EXTENSIONS
+                    and path == original_path(root, source, ean, path.suffix)
+                    and thumb == thumb_path(root, ean, source)
+                    and _stored_pair_is_valid(path, thumb, record["sha256"])
+                ):
+                    eans.add(ean)
+    except OSError:
+        return set()
+    return eans
+
+
+def coverage_line(n_photo: int, n_priced: int) -> str:
+    """One coverage line, ``x/y (pct%)``; zero priced EANs reports ``0/0``
+    without a division error (guide edge case)."""
+    if n_priced == 0:
+        return "0/0 (no priced EANs in the 30-day window)"
+    return f"{n_photo}/{n_priced} ({100.0 * n_photo / n_priced:.1f}%)"
+
+
+async def fetch_coverage_sets(ro_dsn: str) -> tuple[set[str], set[str]]:
+    """Pure-SELECT coverage inputs from the read-only live DB.
+
+    Returns ``(priced_eans, top1000_eans)``: every EAN with a price
+    observation in the 30-day window (the overall denominator) and the
+    top-1000 EANs in the DECISION's ranking order (a set; the order is
+    only needed if a future run scans it).
+    """
+    conn = await asyncpg.connect(ro_dsn)
+    try:
+        priced_rows = await conn.fetch(PRICED_EANS_SQL)
+        top_rows = await conn.fetch(TOP1000_EANS_SQL, 1000)
+    finally:
+        await conn.close()
+    return (
+        {row["code"] for row in priced_rows},
+        {row["ean"] for row in top_rows},
+    )
 
 
 class _OFFMetaParser(HTMLParser):
@@ -204,6 +338,12 @@ def main() -> int:
         action="store_true",
         help="fetch + store files but skip the staging DB write",
     )
+    ap.add_argument(
+        "--ro-dsn",
+        default=os.environ.get("CJENA_RO_DSN", ""),
+        help="READ-ONLY live DB DSN for the coverage queries (pure SELECTs; "
+        "default: CJENA_RO_DSN env; empty = coverage reported unavailable)",
+    )
     args = ap.parse_args()
 
     # The shared guard (Luna FIX round 6, PR #395): reject the repo root
@@ -245,6 +385,9 @@ def main() -> int:
             except Exception as exc:  # noqa: BLE001 - dry run reports, never aborts
                 print(f"  {ean}: store failed ({exc})", file=sys.stderr)
                 continue
+            if not _stored_pair_is_valid(rec.path, rec.thumb_path, rec.sha256):
+                print(f"  {ean}: invalid stored photo or thumbnail", file=sys.stderr)
+                continue
             records.append(rec)
             if len(records) >= args.limit:
                 break
@@ -265,13 +408,43 @@ def main() -> int:
     print(f"  thumbs:    {sum(1 for r in records if r.thumb_path.is_file())}")
     print(f"  progress log: {root / 'progress.jsonl'}")
 
+    # Coverage includes earlier runs, counting each priced EAN once.
+    if not args.ro_dsn:
+        print("Coverage: unavailable (no CJENA_RO_DSN/--ro-dsn).")
+    else:
+        try:
+            priced_eans, top_eans = asyncio.run(fetch_coverage_sets(args.ro_dsn))
+        except Exception as exc:  # noqa: BLE001 - coverage failure fails the run
+            print(f"Coverage: FAILED ({exc})", file=sys.stderr)
+            return 1
+        photo_eans = {rec.ean for rec in records} | stored_progress_eans(root)
+        overall = coverage_counts(photo_eans, priced_eans)
+        top = coverage_counts(photo_eans, top_eans)
+        print(
+            "Coverage (priced EANs with a photo / priced EANs): "
+            f"overall {coverage_line(*overall)}; "
+            f"top-1000 {coverage_line(*top)}"
+        )
+
     if args.dry_db:
         print("\n--dry-db: skipped staging DB write.")
-        return 0
+    else:
+        written = (
+            asyncio.run(write_staging_rows(args.staging_dsn, records)) if records else 0
+        )
+        print(f"\nWrote {written} rows to staging ({args.staging_dsn}).")
+        if written < args.limit:
+            return 1
 
-    written = asyncio.run(write_staging_rows(args.staging_dsn, records))
-    print(f"\nWrote {written} rows to staging ({args.staging_dsn}).")
-    return 0
+    # Only intact photos from this run backed by progress.jsonl meet the limit.
+    indexed_eans = stored_progress_eans(root)
+    complete_eans = {
+        rec.ean
+        for rec in records
+        if rec.ean in indexed_eans
+        and _stored_pair_is_valid(rec.path, rec.thumb_path, rec.sha256)
+    }
+    return 0 if len(complete_eans) >= args.limit else 1
 
 
 if __name__ == "__main__":

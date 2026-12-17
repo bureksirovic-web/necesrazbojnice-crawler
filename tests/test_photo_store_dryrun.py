@@ -14,10 +14,13 @@ from __future__ import annotations
 
 import sys
 from pathlib import Path
+from unittest.mock import AsyncMock
 
 import httpx
+import pytest
 
 from crawler.store.locator import LocatorHttp
+from tests.test_photo_store import _mock_transport, _png_bytes, _store
 
 EAN = "9008700124195"
 OFF_PAGE_URL = f"https://world.openfoodfacts.org/product/{EAN}"
@@ -170,6 +173,7 @@ def _main_rc(monkeypatch, tmp_path: Path, root: str) -> int:
     network, DB or photo bytes are involved; return its exit code."""
     from scripts import photo_store_dryrun as dryrun
 
+    monkeypatch.delenv("CJENA_RO_DSN", raising=False)
     empty_csv = tmp_path / "empty.csv"
     empty_csv.write_text("barcode\n")
     monkeypatch.setattr(
@@ -195,3 +199,264 @@ def test_dryrun_main_rejects_repo_root(monkeypatch, tmp_path):
     """A root inside the repository stays rejected (issue #388 item 1)."""
     repo_root = str(Path(__file__).resolve().parents[1])
     assert _main_rc(monkeypatch, tmp_path, repo_root) == 2
+
+
+# ---------------------------------------------------------------------------
+# Issue #306 remaining ACs (guide at c7ea4a77): coverage reporting and the
+# incomplete-run exit code. AC4 wants "EANs with a photo / priced EANs,
+# overall and top-1000"; the guide requires the dry run to return NONZERO
+# when fewer than the requested photos (default 50) are stored or indexed.
+# ---------------------------------------------------------------------------
+
+
+def test_coverage_counts_multiple_sources_once_per_priced_ean():
+    """Edge case (guide): multiple sources count ONCE per priced EAN —
+    the numerator is the set of distinct priced EANs that have a photo,
+    never the number of photo rows."""
+    from scripts.photo_store_dryrun import coverage_counts
+
+    photo_eans = {EAN, EAN, "9008700145268"}  # duplicate source rows
+    priced_eans = {EAN, "9008700145268", "9008700999999"}
+    assert coverage_counts(photo_eans, priced_eans) == (2, 3)
+
+
+@pytest.fixture
+def stored_photo(tmp_path):
+    url = "https://off388.example/a.png"
+    with _store(
+        tmp_path, _mock_transport({url: _png_bytes()}), min_interval=0
+    ) as store:
+        return store.fetch(EAN, "off", url)
+
+
+def test_stored_progress_eans_counts_earlier_runs(tmp_path, stored_photo):
+    """A real earlier fetch counts, but a log entry alone is insufficient."""
+    from scripts.photo_store_dryrun import stored_progress_eans
+
+    with (tmp_path / "progress.jsonl").open("a", encoding="utf-8") as log:
+        log.write('not-json\n{"ean": "1111111111111", "source": "off"}\n')
+    assert stored_progress_eans(tmp_path) == {EAN}
+
+
+@pytest.mark.parametrize("field", ["path", "thumb_path"])
+@pytest.mark.parametrize("damage", ["deleted", "corrupt"])
+def test_stored_progress_eans_requires_both_files(
+    tmp_path, stored_photo, field, damage
+):
+    from scripts.photo_store_dryrun import stored_progress_eans
+
+    path = getattr(stored_photo, field)
+    if damage == "deleted":
+        path.unlink()
+    else:
+        path.write_bytes(b"broken image")
+    assert stored_progress_eans(tmp_path) == set()
+
+
+def test_stored_progress_eans_requires_matching_original(tmp_path, stored_photo):
+    from scripts.photo_store_dryrun import stored_progress_eans
+
+    stored_photo.path.write_bytes(_png_bytes(40, 30))
+    assert stored_progress_eans(tmp_path) == set()
+
+
+def test_stored_progress_eans_requires_one_intact_source(tmp_path, stored_photo):
+    from scripts.photo_store_dryrun import stored_progress_eans
+
+    url = "https://chain388.example/b.png"
+    with _store(
+        tmp_path, _mock_transport({url: _png_bytes()}), min_interval=0
+    ) as store:
+        chain = store.fetch(EAN, "konzum", url)
+    stored_photo.path.unlink()
+    assert stored_progress_eans(tmp_path) == {EAN}
+    chain.thumb_path.unlink()
+    assert stored_progress_eans(tmp_path) == set()
+
+
+def test_stored_progress_eans_missing_log_is_empty(tmp_path):
+    """A fresh root has no progress log — the empty set, never an error."""
+    from scripts.photo_store_dryrun import stored_progress_eans
+
+    assert stored_progress_eans(tmp_path) == set()
+
+
+def test_coverage_line_zero_priced_reports_no_division_error():
+    """Edge case (guide): zero priced EANs reports 0/0 without a
+    ZeroDivisionError."""
+    from scripts.photo_store_dryrun import coverage_line
+
+    assert coverage_line(0, 0).startswith("0/0")
+
+
+def test_top1000_ranking_sql_matches_binding_decision():
+    """The DECISION (parent, Claude 16.12) pins the top-1000 metric: EANs
+    ordered by the number of distinct chains with a price observation in
+    the last 30 days (window ends at the run date), ties broken by the most
+    recent observation, then the lower EAN. The dry run's ranking SQL must
+    express exactly that (LIMIT-parameterised, pure SELECT)."""
+    from scripts.photo_store_dryrun import TOP1000_EANS_SQL
+
+    sql = " ".join(TOP1000_EANS_SQL.split()).lower()
+    assert "count(distinct cp.chain_id)" in sql
+    assert "max(p.price_date)" in sql
+    assert "current_date - 30" in sql  # window ends at the run date
+    assert "order by chain_count desc, last_seen desc, ean asc" in sql
+    assert "limit $1" in sql
+
+
+def test_dryrun_incomplete_run_returns_nonzero(monkeypatch, tmp_path):
+    """The guide: the dry run returns NONZERO when fewer than the requested
+    photos (default 50) are stored. An empty CSV stores 0 — exit 1, not 0."""
+    rc = _main_rc(monkeypatch, tmp_path, "/mnt/e/cjena/photos-lane306-test")
+    assert rc == 1
+
+
+def _main_rc_with_dsn(monkeypatch, tmp_path: Path, root: str, dsn: str) -> int:
+    """Run the dry-run CLI with --dry-db AND a coverage DSN; return exit code."""
+    from scripts import photo_store_dryrun as dryrun
+
+    empty_csv = tmp_path / "empty.csv"
+    empty_csv.write_text("barcode\n")
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        [
+            "photo_store_dryrun.py",
+            "--root",
+            root,
+            "--csv",
+            str(empty_csv),
+            "--dry-db",
+            "--ro-dsn",
+            dsn,
+        ],
+    )
+    return dryrun.main()
+
+
+def test_coverage_excludes_truncated_cache_hit(
+    monkeypatch, tmp_path, stored_photo, capsys
+):
+    """The cached PNG header still opens, but its pixels cannot be loaded."""
+    from scripts import photo_store_dryrun as dryrun
+
+    stored_photo.path.write_bytes(stored_photo.path.read_bytes()[:50])
+    store = _store(tmp_path, _mock_transport({}))
+    monkeypatch.setattr(dryrun, "validate_photo_root", lambda root: tmp_path)
+    monkeypatch.setattr(dryrun, "PhotoStore", lambda **kwargs: store)
+    monkeypatch.setattr(dryrun, "read_eans", lambda *args: [EAN])
+    monkeypatch.setattr(
+        dryrun, "resolve_off_metadata", lambda *args: (stored_photo.source_url, None)
+    )
+
+    async def coverage_sets(dsn):
+        return {EAN}, {EAN}
+
+    monkeypatch.setattr(dryrun, "fetch_coverage_sets", coverage_sets)
+    _main_rc_with_dsn(monkeypatch, tmp_path, str(tmp_path), "mock")
+    output = capsys.readouterr()
+    assert "invalid stored photo or thumbnail" in output.err
+    assert "0 photos stored" in output.out
+    assert "overall 0/1 (0.0%); top-1000 0/1 (0.0%)" in output.out
+
+
+@pytest.mark.parametrize("dry_db", [True, False])
+def test_dryrun_no_dsn_reports_coverage_unavailable(
+    monkeypatch, tmp_path, capsys, dry_db
+):
+    rc = _one_photo_rc(monkeypatch, tmp_path, dry_db=dry_db, with_dsn=False)
+    assert rc == 0
+    assert "Coverage: unavailable" in capsys.readouterr().out
+
+
+def test_dryrun_coverage_query_failure_fails(monkeypatch, tmp_path):
+    """Luna FIX (PR #669): a coverage query that cannot connect (bad DSN)
+    fails the run — exit NONZERO, never a silent pass."""
+    from scripts import photo_store_dryrun as dryrun
+
+    monkeypatch.setattr(
+        dryrun,
+        "fetch_coverage_sets",
+        lambda dsn: _boom(),
+    )
+    rc = _main_rc_with_dsn(
+        monkeypatch,
+        tmp_path,
+        "/mnt/e/cjena/photos-lane306-cov-bad",
+        "postgresql://nobody@127.0.0.1:1/nope",
+    )
+    assert rc == 1
+
+
+async def _boom():
+    raise ConnectionError("coverage DB unreachable")
+
+
+def _one_photo_rc(monkeypatch, tmp_path, *, dry_db=True, with_dsn=True):
+    """Run with one stored photo and --limit 1, mocking both DB calls."""
+    from scripts import photo_store_dryrun as dryrun
+
+    csv = tmp_path / "one.csv"
+    csv.write_text("barcode\n9008700124195\n")
+    store = _store(tmp_path, _mock_transport({}))
+    monkeypatch.setattr(dryrun, "validate_photo_root", lambda root: tmp_path)
+    monkeypatch.setattr(dryrun, "PhotoStore", lambda **kwargs: store)
+    monkeypatch.setattr(dryrun, "read_eans", lambda *args: [EAN])
+    stored = _stored_fixture(tmp_path)
+    monkeypatch.setattr(
+        dryrun, "resolve_off_metadata", lambda *args: (stored.source_url, None)
+    )
+
+    coverage = AsyncMock(return_value=({EAN}, {EAN}))
+    write = AsyncMock(return_value=1)
+    monkeypatch.setattr(dryrun, "fetch_coverage_sets", coverage)
+    monkeypatch.setattr(dryrun, "write_staging_rows", write)
+    monkeypatch.delenv("CJENA_RO_DSN", raising=False)
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        [
+            "photo_store_dryrun.py",
+            "--root",
+            str(tmp_path),
+            "--csv",
+            str(csv),
+            "--limit",
+            "1",
+            *(["--dry-db"] if dry_db else []),
+            *(["--ro-dsn", "mock"] if with_dsn else []),
+        ],
+    )
+    rc = dryrun.main()
+    if not with_dsn:
+        coverage.assert_not_called()
+    if dry_db:
+        write.assert_not_called()
+    else:
+        write.assert_awaited_once()
+    return rc
+
+
+def _stored_fixture(tmp_path):
+    url = "https://off388.example/a.png"
+    with _store(
+        tmp_path, _mock_transport({url: _png_bytes()}), min_interval=0
+    ) as store:
+        return store.fetch(EAN, "off", url)
+
+
+@pytest.mark.parametrize("dry_db", [True, False])
+@pytest.mark.parametrize("indexed", [set(), {"9008700145268"}])
+def test_incomplete_staged_index_fails(monkeypatch, tmp_path, dry_db, indexed):
+    """An unrelated earlier photo cannot satisfy this run's limit."""
+    from scripts import photo_store_dryrun as dryrun
+
+    monkeypatch.setattr(dryrun, "stored_progress_eans", lambda root: indexed)
+    assert _one_photo_rc(monkeypatch, tmp_path, dry_db=dry_db) == 1
+
+
+def test_dry_db_complete_staged_index_succeeds(monkeypatch, tmp_path):
+    """The positive control: the real progress log backs the stored photo."""
+    rc = _one_photo_rc(monkeypatch, tmp_path)
+    assert rc == 0

@@ -127,9 +127,13 @@ def test_429_stops_on_first_attempt_no_retry(tmp_path):
         client.get("https://konzum.hr/y")
     assert ei.value.status == 429
     assert attempts["n"] == 2
-    row = led._host_row("konzum.hr", "2026-12-16")
+    # set_retry_deadline keys by the fixture-clock night and uses MAX across
+    # the host's rows; read the same MAX so the assertion is night-independent.
+    retry = led._conn.execute(
+        "SELECT MAX(retry_deadline) FROM hosts WHERE host = 'konzum.hr'"
+    ).fetchone()[0]
     # Retry-After persisted as a deadline past the block time.
-    assert row["retry_deadline"] > clock.now.timestamp()
+    assert retry > clock.now.timestamp()
     client.close()
     led.close()
 
