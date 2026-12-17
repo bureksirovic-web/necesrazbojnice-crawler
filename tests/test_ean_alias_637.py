@@ -468,6 +468,7 @@ class Offers(BasketDB):
         self.alias_reads = 0
         self.missing_table = False
         self.no_products = False
+        self.no_retailer_product = False
         self.import_after_lookup = None
         self.db = sqlite3.connect(":memory:")
         self.db.row_factory = sqlite3.Row
@@ -613,6 +614,8 @@ class Offers(BasketDB):
         if "FROM public.products WHERE ean = ANY" in sql and self.no_products:
             return []
         if "FROM public.products WHERE ean = ANY" in sql and CARTON.ean in args[0]:
+            if self.no_retailer_product:
+                return [self.product]
             return [self.product, dict(self.product, id=2, ean=CARTON.ean)]
         if "FROM public.chain_products" in sql and 2 in args[0]:
             return [
@@ -704,6 +707,37 @@ def test_retailer_barcode_without_product_row_is_priced(offers):
     item = store["items"][0]
     assert item["ean"] == SCAN.ean and item["price"] == 1.29
     assert item["alias_of"] == SCAN.ean and item["chain_ean"] == CARTON.ean
+
+
+def test_retailer_product_row_absent_quotes_canonical_listing(offers):
+    # Luna #638 r5: the retailer barcode (alias chain_ean) has NO product row
+    # AT ALL. The old INNER JOIN public.products retailer dropped the whole
+    # alias, so the item stayed unknown/unpriced even though the reviewed
+    # canonical listing exists (the r4 test above masked this: no_products
+    # only empties the basket's prod_rows read, not the alias join's products).
+    db, get = offers
+    db.no_retailer_product = True
+    db.db.execute("DELETE FROM public.products WHERE ean=?", (CARTON.ean,))
+    db.db.execute("DELETE FROM public.chain_products WHERE id=46")
+    # The canonical listing now lives on the retailer's own chain, so the
+    # store-chain guard attributes its price to the requested chain's stores.
+    db.db.execute(
+        "INSERT INTO public.chain_products VALUES (47,28,1,'CANON1','Dukat canon','Dukat','HRANA','1','KOM')"
+    )
+    db.db.execute(
+        "UPDATE cjena.ean_alias SET canonical_chain='kaufland', canonical_code='CANON1',"
+        " canonical_pack=? WHERE chain_ean=?",
+        (json.dumps(["Dukat canon", "Dukat", "1", "KOM"]), CARTON.ean),
+    )
+    rows = asyncio.run(_load_v2()._alias_listings([CARTON.ean], None))
+    assert [r["id"] for r in rows] == [47]
+    db.price(47, "1.19")
+    basket = asyncio.run(get(eans=CARTON.ean))
+    assert basket["unknown_eans"] == []
+    store = basket["stores"][0]
+    item = store["items"][0]
+    assert item["ean"] == SCAN.ean and item["chain_ean"] == CARTON.ean
+    assert item["price"] == 1.19
 
 
 def test_empty_listings_and_nearby_never_unbind_nearby_ids(offers):

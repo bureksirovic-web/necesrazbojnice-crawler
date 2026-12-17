@@ -3688,14 +3688,26 @@ async def _alias_listings(
     try:
         rows = await _v2db().fetch(
             """
-            SELECT cp.id, cp.chain_id, requested.id AS product_id, cp.code,
-                   cp.name, cp.brand, cp.category, cp.unit, cp.quantity,
+            -- Luna #638 r5: the quoted listing is the retailer's chain_product
+            -- when the retailer barcode has a product row, else the reviewed
+            -- canonical (original) listing. A retailer barcode with NO product
+            -- row used to drop the whole alias (INNER JOIN), leaving the item
+            -- unknown/unpriced even though the canonical listing exists.
+            SELECT COALESCE(cp.id, original.id) AS id,
+                   COALESCE(cp.chain_id, original.chain_id) AS chain_id,
+                   requested.id AS product_id,
+                   COALESCE(cp.code, original.code) AS code,
+                   COALESCE(cp.name, original.name) AS name,
+                   COALESCE(cp.brand, original.brand) AS brand,
+                   COALESCE(cp.category, original.category) AS category,
+                   COALESCE(cp.unit, original.unit) AS unit,
+                   COALESCE(cp.quantity, original.quantity) AS quantity,
                    a.canonical_ean AS alias_of, a.chain_ean, a.snapshot_day
             FROM cjena.ean_alias a
             LEFT JOIN public.products requested ON requested.ean = a.canonical_ean
-            JOIN public.products retailer ON retailer.ean = a.chain_ean
+            LEFT JOIN public.products retailer ON retailer.ean = a.chain_ean
             JOIN public.chains c ON c.code = a.chain
-            JOIN public.chain_products cp
+            LEFT JOIN public.chain_products cp
               ON cp.product_id = retailer.id AND cp.chain_id = c.id
              AND cp.code = a.retailer_code
              AND jsonb_build_array(cp.name, cp.brand, cp.quantity, cp.unit) = a.retailer_pack
@@ -3708,11 +3720,15 @@ async def _alias_listings(
               AND ($2::text[] IS NULL OR a.chain = ANY($2::text[]))
               AND a.snapshot_day IS NOT NULL
               AND a.confidence >= $3
-              -- Luna #638: keep the canonical-listing fingerprint binding as an
-              -- invalidation (a drifted canonical listing still drops the alias),
-              -- but resolve when the canonical PRODUCT is absent entirely — a
-              -- scanned barcode with no product row still quotes its retailer.
+              -- Quote iff at least one real listing exists. The two listings
+              -- are a binding: when BOTH products exist, each side's fingerprint
+              -- must match (drift on either invalidates the alias). A product
+              -- absent on one side falls back to the other side's listing —
+              -- Luna #638 r5: a retailer barcode with no product row still
+              -- quotes the reviewed canonical listing, and vice versa.
+              AND (cp.id IS NOT NULL OR original.id IS NOT NULL)
               AND (original.id IS NOT NULL OR requested.id IS NULL)
+              AND (cp.id IS NOT NULL OR retailer.id IS NULL)
             """,
             eans,
             chains,
