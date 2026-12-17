@@ -11,7 +11,7 @@ import json
 import os
 import subprocess
 import uuid
-from datetime import date
+from datetime import UTC, date, datetime
 
 from scripts.enrich.nightly import (
     build_scoreboard,
@@ -23,7 +23,9 @@ from scripts.enrich.nightly import (
     write_scoreboard,
 )
 
-RUN_DATE = date(2026, 12, 16)
+# The test asserts decided_at (now()) is within 24 h of run_date, so the run
+# date must track the wall clock — a fixed date breaks after midnight UTC.
+RUN_DATE = datetime.now(UTC).date()
 
 
 def _admin_dsn() -> str:
