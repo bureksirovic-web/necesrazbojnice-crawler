@@ -338,17 +338,34 @@ def slow_statement_timeout(request):
             ro.statement_timeout_ms = 15000
 
             async def _rebuild():
-                # close + connect creates a fresh pool; the CI test DB can be
-                # transiently loaded (asyncpg create_pool 60 s timeout). Retry a
-                # few times so a loaded moment does not fail the whole group.
+                # Build the 15 s pool BEFORE closing the healthy 2 s pool: the
+                # CI test DB is loaded ~12 min into the full suite, and a
+                # close-then-connect there can time out in asyncpg create_pool
+                # (60 s), leaving the slow test with NO pool at all (the
+                # test_search_trgm setup TimeoutError on aaf210a9). On a timeout
+                # the old pool stays intact and the retry tries again; the two
+                # pools briefly coexist (v2 max 20 + old max 20 + main 8 + reg 3
+                # = 51, under the 100-connection cap).
+                import asyncpg
+
                 for attempt in range(3):
-                    await ro.close()
                     try:
-                        await ro.connect()
-                        return
+                        new_pool = await asyncpg.create_pool(
+                            ro.dsn,
+                            min_size=ro.min_size,
+                            max_size=ro.max_size,
+                            max_cacheable_statement_size=64 * 1024,
+                            server_settings=ro._server_settings(),
+                        )
                     except Exception:
                         if attempt == 2:
                             raise
+                        continue
+                    old_pool = ro._pool
+                    ro._pool = new_pool
+                    if old_pool is not None:
+                        await old_pool.close()
+                    return
 
             # Rebuild ONCE on the app's event loop (the TestClient portal) so
             # the pool's connections belong to the loop the requests run on.
