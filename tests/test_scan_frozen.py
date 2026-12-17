@@ -400,6 +400,250 @@ def test_alias_ean_same_chain(replay, monkeypatch):
         assert chain["akcija"]["history_min"] == previous
 
 
+# --------------------------------------------------------------------------
+# cr#629 (ENRICH-WEB 2): verified barcode links. Linked offers ride behind
+# SCAN_ALIAS with `linked_from_ean` (the sold barcode the offer came from);
+# the frozen SCAN_ALIAS=0 baseline reproduces byte-for-byte with the flag
+# off or unset; the reviewed TSV loader validates every pair transactionally.
+# --------------------------------------------------------------------------
+
+THIRD_EAN = "3850000000022"  # valid check digit; same pack facts as 49/51
+
+
+@pytest.mark.parametrize("replay", [True], indirect=True, scope="module")
+def test_linked_from_ean_detail_and_basket(replay, monkeypatch):
+    monkeypatch.setenv("SCAN_ALIAS", "1")
+    ean = "0038000001086"
+    detail = replay(f"/v2/products/{ean}/?town=djakovo")
+    basket = replay(f"/v2/basket/?town=djakovo&eans={ean}")
+    assert detail["status"] == basket["status"] == 200
+    (kaufland,) = [c for c in detail["response"]["chains"] if c["chain"] == "kaufland"]
+    assert kaufland["min_price"] == 2.79
+    assert kaufland["linked_from_ean"] == "3850000000015"
+    items = {
+        s["store_code"]: s["items"][0]
+        for s in basket["response"]["stores"]
+        if s["chain"] == "boso"
+    }
+    third = items["scan-third"]
+    assert third["ean"] == "38000001086"
+    assert third["linked_from_ean"] == "3850000000015"
+    assert third["price"] == 4.0
+    assert third["price_date"] == "2026-12-15"
+    # The scanned product's own store carries no link provenance.
+    assert "linked_from_ean" not in items["ĐAKOVO-PAŠENICA"]
+
+
+@pytest.mark.parametrize("replay", [True], indirect=True, scope="module")
+def test_linked_offers_dedup_keep_store_facts(replay, monkeypatch):
+    monkeypatch.setenv("SCAN_ALIAS", "1")
+    # A duplicated scan resolves to one product; no store quotes it twice.
+    basket = replay("/v2/basket/?town=djakovo&eans=0038000001086,0038000001086")[
+        "response"
+    ]
+    assert basket["items_requested"] == 1
+    for store in basket["stores"]:
+        eans = [item["ean"] for item in store["items"]]
+        assert len(eans) == len(set(eans))
+    # Linked offers keep their own store, date and price, not the scan's.
+    third = next(s for s in basket["stores"] if s["store_code"] == "scan-third")[
+        "items"
+    ][0]
+    pasenica = next(
+        s for s in basket["stores"] if s["store_code"] == "ĐAKOVO-PAŠENICA"
+    )["items"][0]
+    assert (third["price"], pasenica["price"]) == (4.0, 2.40)
+    assert third["linked_from_ean"] == "3850000000015"
+    assert "linked_from_ean" not in pasenica
+
+
+BASELINE_PATH = scan.ROOT / "tests/fixtures/scan_alias0_frozen.json"
+BASELINE = json.loads(BASELINE_PATH.read_bytes())
+
+
+@pytest.mark.parametrize(
+    "case",
+    [pytest.param(case, id=case["request"]) for case in BASELINE["cases"]],
+)
+def test_scan_alias0_frozen_baseline(replay, case):
+    keys = ("request", "status", "response")
+    assert scan.canonical(replay(case["request"])) == scan.canonical(
+        {k: case[k] for k in keys}
+    )
+
+
+def test_scan_alias0_frozen_baseline_env_unset(monkeypatch):
+    # The flag defaults off: unset must reproduce every baseline case too.
+    monkeypatch.delenv("SCAN_ALIAS", raising=False)
+    assert len(BASELINE["cases"]) == 370
+    with asyncio.Runner() as runner:
+        session = scan.client_for(MANIFEST["db"], scan_alias="0")
+        client, _ = runner.run(session.__aenter__())
+        try:
+            for case in BASELINE["cases"]:
+                keys = ("request", "status", "response")
+                actual = scan.canonical(
+                    runner.run(scan.lookup(client, case["request"]))
+                )
+                assert actual == scan.canonical({k: case[k] for k in keys}), case
+        finally:
+            runner.run(session.__aexit__(None, None, None))
+
+
+def _seed_third_product(db):
+    db.execute(f"""
+        INSERT INTO products (ean, name) VALUES ('{THIRD_EAN}', 'Test žitarice 300 g');
+        INSERT INTO chain_products (chain_id, product_id, code, name, unit, quantity)
+        VALUES (2, (SELECT id FROM public.products WHERE ean = '{THIRD_EAN}'),
+                'test-alias-third', 'Test žitarice 300 g', 'kg', '0.3');
+    """)
+
+
+def test_load_product_equiv_pairs_and_idempotence():
+    from scripts import load_product_equiv as loader
+
+    with scan.scratch(scan.DB) as db:
+        _seed_third_product(db)
+        row = ("3850000000015", THIRD_EAN, "E1", "hr#1837-test", "owner 2026-12-15")
+        asyncio.run(loader.load_pairs(db, [row]))
+        # The reversed identical approval is idempotent (sorted pair, no dup).
+        asyncio.run(loader.load_pairs(db, [(THIRD_EAN, "3850000000015") + row[2:]]))
+        n = asyncio.run(db.fetchrow("SELECT count(*) AS n FROM cjena.product_equiv"))[
+            "n"
+        ]
+        assert n == 2  # the fixture pair (49, 51) plus the new sorted pair
+        a, b = asyncio.run(
+            db.fetchrow(
+                "SELECT product_id_a, product_id_b FROM cjena.product_equiv "
+                "WHERE product_id_b > 51"
+            )
+        ).values()
+        assert (a, b) == (51, 52)  # stored sorted numerically, a < b
+
+
+def test_load_product_equiv_rejects_pack_mismatch_atomically():
+    from scripts import load_product_equiv as loader
+
+    with scan.scratch(scan.DB) as db:
+        _seed_third_product(db)
+        with pytest.raises(ValueError, match="incompatible or unverified"):
+            asyncio.run(
+                loader.load_pairs(
+                    db,
+                    [
+                        ("3850000000015", THIRD_EAN, "E1", "t", "r"),
+                        # 300 g žitarice vs 200 g keksi: different pack facts.
+                        ("38000001086", "112100003451", "E2", "t", "r"),
+                    ],
+                )
+            )
+        # The transaction rolled back: the valid first row is not there.
+        n = asyncio.run(db.fetchrow("SELECT count(*) AS n FROM cjena.product_equiv"))[
+            "n"
+        ]
+        assert n == 1
+
+
+def test_load_product_equiv_rejects_kind_flavour_mismatch():
+    from scripts import load_product_equiv as loader
+
+    with scan.scratch(scan.DB) as db:
+        db.execute("""
+            INSERT INTO product_info (ean, net_qty, ingredients)
+            VALUES ('38000001086', '300 g', 'oats, sugar'),
+                   ('3850000000015', '300 g', 'oats, honey');
+        """)
+        with pytest.raises(ValueError, match="incompatible or unverified"):
+            asyncio.run(
+                loader.load_pairs(
+                    db, [("38000001086", "3850000000015", "E2", "t", "r")]
+                )
+            )
+
+
+def test_load_product_equiv_rejects_cross_chain_synthetic():
+    from scripts import load_product_equiv as loader
+
+    with scan.scratch(scan.DB) as db:
+        # Both codes exist, on different chains; synthetic codes never pair.
+        with pytest.raises(ValueError, match="incompatible or unverified"):
+            asyncio.run(
+                loader.load_pairs(
+                    db,
+                    [
+                        (
+                            "spar:0208173059607",
+                            "boso:0208173059607",
+                            "E2",
+                            "t",
+                            "r",
+                        )
+                    ],
+                )
+            )
+        # An unknown EAN is rejected too, before any insert.
+        with pytest.raises(ValueError, match="unknown EAN"):
+            asyncio.run(
+                loader.load_pairs(
+                    db, [("3850354000501", "3858883520002", "E1", "t", "r")]
+                )
+            )
+
+
+def test_load_product_equiv_rejects_contradicting_existing_row():
+    from scripts import load_product_equiv as loader
+
+    with scan.scratch(scan.DB) as db:
+        # The fixture pair (49, 51) was approved; the catalogue now contradicts.
+        db.execute("UPDATE products SET quantity = 0.5, unit = 'kg' WHERE id = 51;")
+        with pytest.raises(ValueError, match="incompatible or unverified"):
+            asyncio.run(
+                loader.load_pairs(
+                    db, [("38000001086", "3850000000015", "E2", "t", "r")]
+                )
+            )
+
+
+def test_linked_pairs_no_chaining(monkeypatch):
+    from scripts import load_product_equiv as loader
+    from service.routers import v2
+
+    with scan.scratch(scan.DB) as db:
+        _seed_third_product(db)
+        # A–B and B–C exist; scanning A must never surface C.
+        asyncio.run(
+            loader.load_pairs(
+                db, [("3850000000015", THIRD_EAN, "E1", "hr#1837-test", "r")]
+            )
+        )
+        # Price C's Kaufland listing so a chained A–C would move the minimum.
+        db.execute(f"""
+            INSERT INTO prices (chain_product_id, store_id, price_date, regular_price)
+            SELECT cp.id, 4, '2026-12-15', 9.99
+            FROM chain_products cp JOIN public.products p ON p.id = cp.product_id
+            WHERE p.ean = '{THIRD_EAN}';
+        """)
+        monkeypatch.setenv("SCAN_ALIAS", "1")
+        monkeypatch.setattr(v2, "_v2db", lambda: db)
+        assert set(asyncio.run(v2._scan_aliases(49, "38000001086"))) == {51}
+        assert set(asyncio.run(v2._scan_aliases(51, "3850000000015"))) == {49, 52}
+        assert set(asyncio.run(v2._scan_aliases(52, THIRD_EAN))) == {51}
+
+
+def test_committed_tsv_first_record():
+    # The reviewed register ships with the hr#1837 pair as its first record.
+    from scripts import load_product_equiv as loader
+
+    rows = loader.read_tsv(loader.TSV)
+    assert rows[0] == (
+        "3850354000501",
+        "3858883520002",
+        "E1",
+        "hr#1837",
+        "owner 2026-12-15",
+    )
+
+
 @pytest.mark.parametrize(
     "conflict",
     [

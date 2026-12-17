@@ -11,11 +11,13 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import csv
 import datetime as dt
 import hashlib
 import json
 import os
 import re
+import random
 import subprocess
 import sys
 import tempfile
@@ -36,6 +38,13 @@ if __name__ == "__main__":
 from scripts.rollout_scan_alias import DB, STAGE_NAME, rollout_sql  # noqa: E402
 
 FIXTURES = ROOT / "tests/fixtures/scan_frozen"
+BASELINE = ROOT / "tests/fixtures/scan_alias0_frozen.json"
+# cr#629: the frozen SCAN_ALIAS=0 baseline samples the web scan-oracle panels
+# (sampled-300.tsv + misses-20.tsv, both on web main) plus 50 reproducibly
+# sampled catalogue EANs; the sampling seed is pinned by the ticket.
+SAMPLE_SEED = 629
+CATALOG_SAMPLE = 50
+PANEL_FILES = ("sampled-300.tsv", "misses-20.tsv")
 SCHEMA = (
     ROOT / "service/db/psql.sql",
     ROOT / "service/db/cjena_schema.sql",
@@ -303,18 +312,81 @@ async def record(database):
         return files
 
 
+def panel_rows(panels_dir):
+    """(ean, town) from the web oracle panels; EAN strings stay verbatim."""
+    rows = []
+    for name in PANEL_FILES:
+        with open(Path(panels_dir) / name, newline="", encoding="utf-8") as fh:
+            for row in csv.DictReader(fh, delimiter="\t"):
+                rows.append((row["ean"], row["town"]))
+    return rows
+
+
+def catalog_eans():
+    """Every product EAN in the frozen seed, sorted for reproducible sampling."""
+    text = (FIXTURES / "seed.sql").read_text(encoding="utf-8")
+    eans = set()
+    for block in re.findall(r"INSERT INTO products.*?;", text, re.S):
+        eans.update(re.findall(r"\('([^']+)'", block))
+    return sorted(eans)
+
+
+async def record_baseline(database, panels_dir):
+    """Freeze the current SCAN_ALIAS=0 resolver over 370 EANs (cr#629)."""
+    sampled = random.Random(SAMPLE_SEED).sample(catalog_eans(), CATALOG_SAMPLE)
+    targets = panel_rows(panels_dir) + [(e, "zagreb") for e in sampled]
+    records = []
+    async with client_for(database) as (client, day):
+        for ean, town in targets:
+            detail = await lookup(client, f"/v2/products/{quote(ean)}/?town={town}")
+            records.append({"ean": ean, "town": town, **detail})
+    return {
+        "scan_alias0_frozen.json": json.dumps(
+            {
+                "sample_seed": SAMPLE_SEED,
+                "scan_alias": "0",
+                "snapshot_date": day.isoformat(),
+                "cases": records,
+            },
+            ensure_ascii=False,
+            indent=2,
+            allow_nan=False,
+        ).encode()
+        + b"\n"
+    }
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
-    parser.add_argument("--regenerate", action="store_true", required=True)
+    parser.add_argument("--regenerate", action="store_true")
+    parser.add_argument("--baseline", action="store_true")
+    parser.add_argument(
+        "--panels", help="web checkout ops/oracle/panels directory (--baseline)"
+    )
     parser.add_argument("--db", default=DB, help="new, private cjena_stage_* DB name")
     args = parser.parse_args(argv)
+    if not (args.regenerate or args.baseline):
+        parser.error("need --regenerate and/or --baseline")
+    if args.baseline and not args.panels:
+        parser.error("--baseline needs --panels DIR")
     if not STAGE_NAME.fullmatch(args.db):
         parser.error("--db must be a cjena_stage_* name")
-    files = asyncio.run(record(args.db))
+    files = {}
+    if args.regenerate:
+        files.update(asyncio.run(record(args.db)))
+    if args.baseline:
+        files.update(asyncio.run(record_baseline(args.db, args.panels)))
     for filename, content in files.items():
-        (FIXTURES / filename).write_bytes(content)
-    count = sum(files[f"{town}.jsonl"].count(b"\n") for town in TOWNS)
-    print(f"Recorded {count} requests from scratch DB {args.db} in {FIXTURES}")
+        target = (
+            BASELINE if filename == "scan_alias0_frozen.json" else FIXTURES / filename
+        )
+        target.write_bytes(content)
+    count = sum(
+        content.count(b"\n")
+        for filename, content in files.items()
+        if filename.endswith(".jsonl")
+    )
+    print(f"Recorded {count} requests from scratch DB {args.db}")
 
 
 if __name__ == "__main__":

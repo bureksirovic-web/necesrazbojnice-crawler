@@ -5221,7 +5221,11 @@ async def _product_price_fallback(
             source = aliases.get(offer.pop("product_id"))
             fallback["nearby_offer"] = {
                 **offer,
-                **({"alias_ean": source["ean"]} if source else {}),
+                **(
+                    {"alias_ean": source["ean"], "linked_from_ean": source["ean"]}
+                    if source
+                    else {}
+                ),
                 "price": _f(nearby["price"]),
                 "price_date": nearby["price_date"].isoformat(),
             }
@@ -5575,7 +5579,8 @@ async def _product_detail(
         for linked in products:
             if linked["ean"] != key:
                 payload["chains"].extend(
-                    dict(row, alias_ean=linked["ean"]) for row in linked["chains"]
+                    dict(row, alias_ean=linked["ean"], linked_from_ean=linked["ean"])
+                    for row in linked["chains"]
                 )
         if town is not None:
             payload["has_town_offer"] = any(p["has_town_offer"] for p in products)
@@ -6474,6 +6479,7 @@ async def _basket_prices(
                     {
                         "ean": ean,
                         **({"alias_ean": source} if source != ean else {}),
+                        **({"linked_from_ean": source} if source != ean else {}),
                         **parity,
                         "price": _f(eff),
                         "unit_price": _f(row["unit_price"]),
