@@ -151,6 +151,7 @@ def client(v2_dsn):
 # 2 s default. _SLOW_TIMEOUT_MS is read by the direct dbq connections and the
 # v2 pool fixture.
 _SLOW_TIMEOUT_MS = None
+_V2_POOL_RAISED = False
 SLOW_MODULES = (
     "tests/test_stage2_exact_carts.py",
     "tests/test_search_trgm.py",
@@ -275,7 +276,7 @@ def slow_statement_timeout(request):
     Everything else stays at the production 2 s default. Nulling ``_pool`` alone
     is not enough: nothing re-calls connect(), so later tests would hit
     "ReadOnlyDatabase.connect() was not called"."""
-    global _SLOW_TIMEOUT_MS
+    global _SLOW_TIMEOUT_MS, _V2_POOL_RAISED
     if "slow" not in request.node.keywords:
         yield
         return
@@ -286,19 +287,19 @@ def slow_statement_timeout(request):
     from service.config import settings
 
     ro = settings.get_v2_db()
-    prev_ms = ro.statement_timeout_ms
-    ro.statement_timeout_ms = 15000
+    if not _V2_POOL_RAISED:
+        ro.statement_timeout_ms = 15000
 
-    async def _rebuild():
-        await ro.close()
-        await ro.connect()
+        async def _rebuild():
+            await ro.close()
+            await ro.connect()
 
-    # Rebuild on the app's event loop (the TestClient portal) so the pool's
-    # connections belong to the loop the requests run on.
-    client.portal.call(_rebuild)
-    try:
-        yield
-    finally:
-        _SLOW_TIMEOUT_MS = None
-        ro.statement_timeout_ms = prev_ms
+        # Rebuild ONCE on the app's event loop (the TestClient portal) so the
+        # pool's connections belong to the loop the requests run on. Rebuilding
+        # per slow test exhausted the test DB's connections (create_pool timed
+        # out at 60 s); one rebuild per session is enough — the pool stays at
+        # 15 s for the rest of the run.
         client.portal.call(_rebuild)
+        _V2_POOL_RAISED = True
+    yield
+    _SLOW_TIMEOUT_MS = None
