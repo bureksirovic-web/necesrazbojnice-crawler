@@ -560,9 +560,14 @@ jobs:
         # 404s until then), so fixture staleness fails the PR. The
         # grocery-scope-parity job below is the scheduled/dispatch variant of
         # the same live comparison.
+        # Luna cr#681 r4: this job has no postgres service — clear the warm-pool
+        # gate explicitly so a runner-level CJENA_WARM_V2_POOL can never force
+        # the client fixture here (the conftest gate also checks DSN
+        # availability now; this is belt-and-braces).
         env:
           WEB_TOKEN: ${{ secrets.CJENA_WEB_READ_TOKEN }}
           GH_TOKEN: ${{ github.token }}
+          CJENA_WARM_V2_POOL: ""
         run: |
           set -euo pipefail
           uv run pytest tests/test_grocery_scope.py -q

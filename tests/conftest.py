@@ -180,6 +180,13 @@ def _warm_v2_pool(request):
     if os.getenv("CJENA_WARM_V2_POOL") != "1":
         yield
         return
+    # Luna cr#681 r4: the env gate alone is not enough — if CJENA_WARM_V2_POOL=1
+    # reaches an invocation with no postgres service, forcing ``client`` would
+    # hard-fail every setup against the unavailable fallback DSN. Warm only when
+    # a test DSN actually resolves (the same check the v2_dsn fixture makes).
+    if _resolve_ro_dsn() is None and os.environ.get("CJENA_V2_TEST_DSN") is None:
+        yield
+        return
     # Lazy: only resolve the session client fixture when the gate is on, so
     # pytest invocations without a postgres service never build it.
     request.getfixturevalue("client")
