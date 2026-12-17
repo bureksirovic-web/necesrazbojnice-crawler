@@ -144,11 +144,27 @@ def client(v2_dsn):
         yield c
 
 
+# Luna FIX (cr#669 r-final): tests in the slow groups (stage2 basket,
+# search_trgm, live radius) carry the ``slow`` marker; the autouse fixture
+# below raises statement_timeout to 15 s for them so ONE full-suite pytest run
+# can give the slow groups 15 s while every other test keeps the production
+# 2 s default. _SLOW_TIMEOUT_MS is read by the direct dbq connections and the
+# v2 pool fixture.
+_SLOW_TIMEOUT_MS = None
+SLOW_MODULES = (
+    "tests/test_stage2_exact_carts.py",
+    "tests/test_search_trgm.py",
+    "tests/test_stores_radius_181.py",
+)
+
+
 async def _fetch_rows(dsn: str, sql: str, *args):
     import asyncpg
 
     conn = await asyncpg.connect(dsn)
     try:
+        if _SLOW_TIMEOUT_MS is not None:
+            await conn.execute(f"SET statement_timeout = {_SLOW_TIMEOUT_MS}")
         return [dict(r) for r in await conn.fetch(sql, *args)]
     finally:
         await conn.close()
@@ -231,3 +247,48 @@ def pytest_sessionfinish(
         flush=True,
     )
     session.exitstatus = pytest.ExitCode.TESTS_FAILED
+
+
+def pytest_collection_modifyitems(config, items):
+    # Luna FIX (cr#669 r-final): mark every test from the slow modules so the
+    # autouse fixture below can raise their statement_timeout in a single
+    # full-suite run (no per-file pytest process split needed).
+    import pathlib
+
+    for item in items:
+        try:
+            rel = str(pathlib.Path(item.fspath).relative_to(pathlib.Path.cwd()))
+        except ValueError:
+            rel = item.fspath.strpath
+        if any(rel.endswith(m) for m in SLOW_MODULES):
+            item.add_marker(pytest.mark.slow)
+
+
+@pytest.fixture(autouse=True)
+def slow_statement_timeout(request):
+    """Raise statement_timeout to 15 s for ``slow``-marked tests only.
+
+    The v2 pool is built with server_settings statement_timeout=2000; for a
+    slow test we SET it on the pool's connections (min_size=1, so the one
+    connection the test's request reuses) and on the direct dbq connections via
+    _SLOW_TIMEOUT_MS. Everything else stays at the production 2 s default."""
+    global _SLOW_TIMEOUT_MS
+    if "slow" not in request.node.keywords:
+        yield
+        return
+    _SLOW_TIMEOUT_MS = 15000
+    from service.config import settings
+
+    ro = settings.get_v2_db()
+    prev_ms = ro.statement_timeout_ms
+    # Force the v2 pool to rebuild with the raised server-side timeout; the
+    # test's request re-acquires it. Restored afterwards so later (fast) tests
+    # keep the production 2 s default.
+    ro.statement_timeout_ms = 15000
+    ro._pool = None
+    try:
+        yield
+    finally:
+        _SLOW_TIMEOUT_MS = None
+        ro.statement_timeout_ms = prev_ms
+        ro._pool = None

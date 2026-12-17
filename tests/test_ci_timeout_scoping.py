@@ -17,17 +17,26 @@ def _steps():
             yield step
 
 
-def test_the_bulk_pytest_step_has_no_timeout_override():
-    # The unscoped bulk run (the --ignore step covering the rest of the suite)
-    # must keep the production 2 s default.
+def test_the_bulk_pytest_step_is_the_full_suite_without_override():
+    # Luna FIX (cr#669 r-final): the bulk run is RESTORED to the full suite
+    # (`uv run pytest`, no --ignore, no named files) and keeps the production
+    # 2 s default; the slow groups get 15 s via the conftest ``slow`` marker.
     bulk = [
         s
         for s in _steps()
-        if "--ignore" in s.get("run", "")
-        and "uv run pytest" in s.get("run", "")
+        if "uv run pytest" in s.get("run", "")
+        and ".py" not in s.get("run", "")
         and not s.get("env", {}).get("CJENA_V2_TEST_TIMEOUT_MS")
     ]
-    assert bulk, "no bulk pytest step without the override found"
+    assert bulk, "no full-suite bulk pytest step without the override found"
+
+
+def test_conftest_raises_timeout_for_slow_marked_tests():
+    # The full-suite run only works because conftest raises statement_timeout
+    # to 15 s for ``slow``-marked tests (the slow CI modules).
+    conftest = (Path(__file__).resolve().parents[1] / "tests" / "conftest.py").read_text()
+    assert "slow" in conftest and "15000" in conftest
+    assert "SLOW_MODULES" in conftest
 
 
 def test_the_slow_groups_run_with_the_relaxed_timeout():

@@ -284,7 +284,13 @@ jobs:
         run: uv run pytest tests/test_stage2_exact_carts.py tests/test_search_trgm.py tests/test_stores_radius_181.py
 
       - name: Run tests with pytest
-        run: uv run pytest --ignore=tests/test_stage2_exact_carts.py --ignore=tests/test_search_trgm.py --ignore=tests/test_stores_radius_181.py
+        # Luna FIX (cr#669 r-final): RESTORED the full-suite run (no --ignore).
+        # The slow groups are no longer split out of the bulk; conftest's
+        # ``slow`` marker raises their statement_timeout to 15 s inside this
+        # single run, so every test gets production coverage and the slow
+        # groups still pass. The scoped 15 s run above is kept as the explicit
+        # slow-group gate.
+        run: uv run pytest
 
   # ---------------------------------------------------------------------------
   # ISSUE #42 — the two required security checks, mirroring cjena-hr's CI
