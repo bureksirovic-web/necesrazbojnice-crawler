@@ -706,6 +706,28 @@ def test_retailer_barcode_without_product_row_is_priced(offers):
     assert item["alias_of"] == SCAN.ean and item["chain_ean"] == CARTON.ean
 
 
+def test_empty_listings_and_nearby_never_unbind_nearby_ids(offers):
+    # Luna #638 r4 finding 2: nearby_ids/nearby are assigned OUTSIDE the
+    # `if listing_ids:` block, so a basket with NO priced listings AND no
+    # nearby offers (listing_ids empty, nearby_prices empty) must still bind
+    # them — no UnboundLocalError at store_rows.extend(nearby[...]).
+    db, get = offers
+    db.no_products = True
+    db.latest_rows = []
+
+    orig_fetch = db.fetch
+
+    async def fetch(sql, *args):
+        if "FROM public.chain_products" in sql:
+            return []
+        return await orig_fetch(sql, *args)
+
+    db.fetch = fetch
+    basket = asyncio.run(get(eans=SCAN.ean))
+    store = basket["stores"][0]
+    assert store["items"][0]["price"] is None  # no listings -> null price, no crash
+
+
 def test_zero_price_exact_does_not_outrank_alias(offers):
     # Luna #638: with aliases enabled, positive-price filtering covers ALL
     # exact ranking candidates — a zero-price exact offer on a chain that is
