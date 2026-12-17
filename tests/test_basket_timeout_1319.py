@@ -76,6 +76,20 @@ def test_ordinary_search_and_rebased_staple_queries_keep_existing_scope(fuzzy):
     assert {6, len(batch_args)} <= {int(n) for n in re.findall(r"\$(\d+)", batch)}
 
 
+def test_staple_eligibility_checks_latest_scoped_row_before_each_limit():
+    batch = v2._staple_candidate_sql(1, "kava", ["town", AS_OF, 15, 30, 200])
+    lexical, fuzzy = " ".join(batch.split()).split("UNION ALL SELECT * FROM (")
+    for mode in (lexical, fuzzy):
+        assert "unnest(scope.store_ids) AS store(id)" in mode
+        assert "candidate.store_id = store.id" in mode
+        assert "candidate.price_date <= scope.price_date::date" in mode
+        latest = mode.index("ORDER BY candidate.price_date DESC LIMIT 1")
+        limit = mode.index("LIMIT $")
+        assert latest < mode.index("p.available IS DISTINCT FROM FALSE") < limit
+        assert latest < mode.index("p.price_date >= scope.price_date::date - 7") < limit
+        assert latest < mode.index(f"{v2._EFF.format(a='p')} > 0") < limit
+
+
 # The false cross-chain row is intentional: public.prices identifies a
 # listing and store independently, so the query must enforce chain membership.
 CI_SEED = """

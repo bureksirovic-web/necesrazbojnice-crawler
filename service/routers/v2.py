@@ -5040,13 +5040,26 @@ _STAPLE_PRICE_FIELDS = (
 )
 
 
-# Apply town search's freshness and price checks before each tile's LIMIT.
-_STAPLE_PRICE_SCOPE_SQL = _SEARCH_PRICE_SCOPE_SQL.format(
-    offer=_offer_as_of("scope.price_date"),
-    stores="scope.store_ids",
+# The planner cannot estimate the size of the batch's SQL-built store array.
+# Skip listings without history, then probe only the newest row per scoped
+# store, as in hydration. Apply eligibility after that probe, before tile LIMIT.
+_STAPLE_LATEST_ROW_SQL = _LATEST_LISTING_STORE_SQL.format(
+    listing_id="priced_listing.chain_product_id",
+    store_id="store.id",
     date="scope.price_date",
-    unavailable="FALSE",
 )
+_STAPLE_PRICE_SCOPE_SQL = f"""
+    FROM (
+        SELECT chain_product_id FROM public.prices
+        WHERE chain_product_id = cp.id
+        LIMIT 1
+    ) priced_listing
+    CROSS JOIN unnest(scope.store_ids) AS store(id)
+    CROSS JOIN LATERAL ({_STAPLE_LATEST_ROW_SQL}) p
+    WHERE p.available IS DISTINCT FROM FALSE
+      AND p.price_date >= scope.price_date::date - 7
+      AND {_EFF.format(a="p")} > 0
+"""
 
 
 def _staple_candidate_sql(index: int, query: str, args: list[Any]) -> str:
