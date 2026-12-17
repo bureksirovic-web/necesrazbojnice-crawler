@@ -193,7 +193,6 @@ def _warm_v2_pool(request):
 # 2 s default. _SLOW_TIMEOUT_MS is read by the direct dbq connections and the
 # v2 pool fixture.
 _SLOW_TIMEOUT_MS = None
-_V2_POOL_RAISED = False
 SLOW_MODULES = (
     "tests/test_stage2_exact_carts.py",
     "tests/test_search_trgm.py",
@@ -318,7 +317,7 @@ def slow_statement_timeout(request):
     Everything else stays at the production 2 s default. Nulling ``_pool`` alone
     is not enough: nothing re-calls connect(), so later tests would hit
     "ReadOnlyDatabase.connect() was not called"."""
-    global _SLOW_TIMEOUT_MS, _V2_POOL_RAISED
+    global _SLOW_TIMEOUT_MS
     if "slow" not in request.node.keywords:
         yield
         return
@@ -329,25 +328,64 @@ def slow_statement_timeout(request):
     # CI suite hang in asyncpg.create_pool for 60 s (the DB is under load after
     # ~12 min of suite time). getfixturevalue keeps the dependency lazy;
     # request.fixturenames tells us whether client/dbq are in effect.
+    portal = None
     if "client" in request.fixturenames:
         client = request.getfixturevalue("client")
         from service.config import settings
 
         ro = settings.get_v2_db()
-        if not _V2_POOL_RAISED:
-            ro.statement_timeout_ms = 15000
+        portal = client.portal
 
-            async def _rebuild():
-                # Build the 15 s pool BEFORE closing the healthy 2 s pool: the
-                # CI test DB is loaded ~12 min into the full suite, and a
-                # close-then-connect there can time out in asyncpg create_pool
-                # (60 s), leaving the slow test with NO pool at all (the
-                # test_search_trgm setup TimeoutError on aaf210a9). On a timeout
-                # the old pool stays intact and the retry tries again; the two
-                # pools briefly coexist (v2 max 20 + old max 20 + main 8 + reg 3
-                # = 51, under the 100-connection cap).
-                import asyncpg
+        def _build_pool(timeout_ms: int):
+            # Build a pool at the given statement_timeout. The CI test DB is
+            # loaded ~12 min into the full suite, so create_pool can time out at
+            # 60 s; retry a few times. The NEW pool is built BEFORE the old one
+            # is closed, so a timeout never leaves a test with no pool.
+            import asyncpg
 
+            async def _swap():
+                for attempt in range(3):
+                    try:
+                        new_pool = await asyncpg.create_pool(
+                            ro.dsn,
+                            min_size=ro.min_size,
+                            max_size=ro.max_size,
+                            max_cacheable_statement_size=64 * 1024,
+                            server_settings={
+                                **ro._server_settings(),
+                                "statement_timeout": str(timeout_ms),
+                            },
+                        )
+                    except Exception:
+                        if attempt == 2:
+                            raise
+                        continue
+                    old_pool = ro._pool
+                    ro.statement_timeout_ms = timeout_ms
+                    ro._pool = new_pool
+                    if old_pool is not None:
+                        await old_pool.close()
+                    return
+
+            portal.call(_swap)
+
+        _build_pool(15000)
+    yield
+    _SLOW_TIMEOUT_MS = None
+    # Luna cr#669 r5 finding 2: restore the PRODUCTION 2 s pool after the slow
+    # test so later non-slow tests in the session keep the 2 s production
+    # timeout check. Rebuild per slow test (build-before-close, so a loaded-DB
+    # create_pool timeout never strands a test) instead of leaving the pool at
+    # 15 s for the rest of the session.
+    if portal is not None:
+        from service.config import settings
+
+        ro = settings.get_v2_db()
+
+        def _restore():
+            import asyncpg
+
+            async def _swap():
                 for attempt in range(3):
                     try:
                         new_pool = await asyncpg.create_pool(
@@ -362,17 +400,12 @@ def slow_statement_timeout(request):
                             raise
                         continue
                     old_pool = ro._pool
+                    ro.statement_timeout_ms = 2000
                     ro._pool = new_pool
                     if old_pool is not None:
                         await old_pool.close()
                     return
 
-            # Rebuild ONCE on the app's event loop (the TestClient portal) so
-            # the pool's connections belong to the loop the requests run on.
-            # Rebuilding per slow test exhausted the test DB's connections
-            # (create_pool timed out at 60 s); one rebuild per session is
-            # enough — the pool stays at 15 s for the rest of the run.
-            client.portal.call(_rebuild)
-            _V2_POOL_RAISED = True
-    yield
-    _SLOW_TIMEOUT_MS = None
+            portal.call(_swap)
+
+        _restore()

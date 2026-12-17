@@ -42,19 +42,17 @@ def test_conftest_raises_timeout_for_slow_marked_tests():
 
 
 def test_the_slow_groups_run_with_the_relaxed_timeout():
-    # Luna FIX (cr#669 r3): the slow-group gate names the slow modules
-    # explicitly and carries NO process-wide CJENA_V2_TEST_TIMEOUT_MS — the
-    # conftest ``slow`` marker raises their statement_timeout to 15 s inside the
-    # run, so a global override here would leak 15 s into the shared pool for
-    # every other test in the step.
-    slow = [
-        s
-        for s in _steps()
-        if "test_stage2_exact_carts.py" in s.get("run", "")
-        and "test_search_trgm.py" in s.get("run", "")
-        and not s.get("env", {}).get("CJENA_V2_TEST_TIMEOUT_MS")
-    ]
-    assert slow, "no scoped slow-group step found"
+    # Luna FIX (cr#669 r5): there is NO separate named slow-group step — it
+    # duplicated the three slow files the full suite already runs. The conftest
+    # ``slow`` marker raises their statement_timeout to 15 s inside the single
+    # full-suite run and restores the production 2 s pool afterward.
+    conftest = (
+        Path(__file__).resolve().parents[1] / "tests" / "conftest.py"
+    ).read_text()
+    assert "SLOW_MODULES" in conftest
+    assert "_build_pool(15000)" in conftest
+    # The restore path rebuilds at the production 2 s timeout after each slow test.
+    assert "ro.statement_timeout_ms = 2000" in conftest
 
 
 def test_no_step_runs_the_bulk_suite_with_the_override():
