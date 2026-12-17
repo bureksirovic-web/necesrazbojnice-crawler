@@ -113,6 +113,13 @@ def client(v2_dsn):
     # Shape tests issue many requests; the threat tests build their own tiny
     # limiter when they need 429s.
     settings.v2_rate_limit_per_min = 100_000
+    # Luna/stall-watch FIX (cr#669): the v2 pool's production statement_timeout
+    # is 2 s (plan-v2 §11 public-latency guard). The CI test DB is slow/under
+    # load, so the stage2 multi-line basket query (and search_trgm) intermittently
+    # exceed 2 s -> asyncpg QueryTimeoutError (surfaced as TimeoutError). The test
+    # DB does not need the production latency guard; give it a generous timeout so
+    # a slow runner DB does not fail the suite (main fails the same test too).
+    settings.v2_statement_timeout_ms = 15_000
 
     # Any module imported during collection (e.g. tests/service/db imports
     # service.db.import, whose module level calls settings.get_db()) may have
