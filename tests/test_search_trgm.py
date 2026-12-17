@@ -183,7 +183,12 @@ def live_dsn(v2_dsn):
     import asyncpg
 
     async def probe():
-        conn = await asyncio.wait_for(asyncpg.connect(dsn), timeout=5)
+        # Loaded CI runners can exceed 5 s just to establish the connection;
+        # asyncpg's own connect timeout is 180 s under CI (conftest pattern).
+        conn = await asyncio.wait_for(
+            asyncpg.connect(dsn, timeout=180 if os.environ.get("CI") else 60),
+            timeout=200,
+        )
         await conn.close()
 
     try:

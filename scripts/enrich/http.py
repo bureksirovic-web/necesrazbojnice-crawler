@@ -121,7 +121,12 @@ class _Hooks:
         self.ledger.record(self._last_attempt(host), status, nbytes)
         sig = match_signature(resp.text, self.sigs) if resp.text else None
         if status in (403, 429) or sig:
-            now = datetime.now(ZAGREB).replace(tzinfo=None)
+            # cr#634 follow-up: the block must use the ledger's clock so the
+            # night_date it writes matches the requests it counted (the test
+            # rig's fake clock). Wall-clock here made the blocked night drift
+            # across Zagreb midnight and left cooldown_until NULL on the
+            # night the test (and the morning check) reads.
+            now = self.ledger._clock()
             self.ledger.block_host(
                 host, f"HTTP {status}" + (f" sig {sig}" if sig else ""), now
             )
