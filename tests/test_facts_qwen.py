@@ -681,6 +681,9 @@ def test_staging_cli_with_simulated_database_and_model(tmp_path, model, monkeypa
     assert asyncio.run(merge.load_staging(*seed)) == 1
     assert not locked
     connect.reset_mock()
+    # Luna #626 r10 f2: an explicit staging --qwen-dir must carry a matching
+    # .database marker; seed it so the CLI binds to this dir.
+    (tmp_path / ".database").write_text("cjena_stage_grocery\n")
     args = ["--qwen-dir", str(tmp_path)]
     assert refresh.main(["--qwen", *args]) == 0
     connect.assert_awaited_once_with(merge.STAGING_DSN)
