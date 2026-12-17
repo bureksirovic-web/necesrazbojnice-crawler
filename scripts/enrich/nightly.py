@@ -138,13 +138,14 @@ def write_outcomes(dsn: str, rows: list[tuple[str, str]], run_date: date) -> int
     for start in range(0, len(rows), _INSERT_CHUNK):
         chunk = rows[start : start + _INSERT_CHUNK]
         values = ", ".join(
-            f"({_sql_str(ean)}, {_sql_str(outcome)}, {_sql_str(run_date.isoformat())}::date)"
+            f"({_sql_str(ean)}, {_sql_str(outcome)}, {_sql_str(run_date.isoformat())}::date, "
+            f"{_sql_str(run_date.isoformat())}::date::timestamptz)"
             for ean, outcome in chunk
         )
         before = _psql(dsn, "SELECT count(*) FROM enrich_outcome").strip()
         _psql(
             dsn,
-            "INSERT INTO enrich_outcome (ean, outcome, run_date) VALUES "
+            "INSERT INTO enrich_outcome (ean, outcome, run_date, decided_at) VALUES "
             f"{values} ON CONFLICT (ean) DO NOTHING",
         )
         after = _psql(dsn, "SELECT count(*) FROM enrich_outcome").strip()
