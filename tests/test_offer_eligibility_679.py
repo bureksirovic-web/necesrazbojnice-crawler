@@ -2,6 +2,9 @@
 
 import asyncio
 import datetime as dt
+import re
+import sqlite3
+from contextlib import closing
 from decimal import Decimal
 from unittest.mock import AsyncMock
 
@@ -379,6 +382,85 @@ def test_search_checks_age_of_snapshot_before_limit():
     assert (
         sql.index(cutoff) < sql.index("GROUP BY cp.product_id") < sql.index("LIMIT $3")
     )
+
+
+@pytest.mark.parametrize(
+    ("name", "sale", "special", "reviewed", "expected"),
+    [
+        ("Keks GASTRO 4/1", None, None, None, 2),
+        ("Keks", None, None, True, 2),
+        ("Keks GASTRO", None, None, False, 1),
+        ("Keks uz karticu", None, None, False, 2),
+        ("Keks", "2+1", None, None, 2),
+        ("Keks", "Loyalty card", 1, None, 1),
+        ("Keks", "AKCIJA", None, None, 1),
+    ],
+)
+def test_town_search_limit_skips_ineligible_offers(
+    monkeypatch, name, sale, special, reviewed, expected
+):
+    """Run the actual pre-limit filter on two fresh, equally ranked matches."""
+    reader = AsyncMock()
+    reader.fetch.return_value = []
+    monkeypatch.setattr(v2, "_v2db", lambda: reader)
+    asyncio.run(
+        v2._search_matched_product_ids(
+            "keks", 1, None, False, store_ids=[7], price_date=dt.date.today()
+        )
+    )
+    sql = reader.fetch.await_args.args[0]
+    before_limit, _ = sql.split("LIMIT $3")
+    predicate = before_limit.split("offer.eff_price > 0")[1].split("OFFSET 0")[0]
+    with closing(sqlite3.connect(":memory:")) as db:
+        db.execute("ATTACH ':memory:' AS cjena")
+        db.execute(
+            "CREATE TABLE cjena.offer_pack_active(chain_product_id, wholesale_case)"
+        )
+        if reviewed is not None:
+            db.execute("INSERT INTO cjena.offer_pack_active VALUES (1, ?)", (reviewed,))
+        # PostgreSQL uses \y for a word boundary.
+        db.create_function("immutable_unaccent", 1, v2.fold_name)
+        db.create_function(
+            "regexp_like",
+            2,
+            lambda text, pattern: bool(re.search(pattern.replace(r"\y", r"\b"), text)),
+        )
+        winner = db.execute(
+            f"""
+            WITH cp(id, name) AS (VALUES (1, ?), (2, 'Keks 500 g')),
+                 offer(id, special_sale_type, special_price, regular_price)
+                 AS (VALUES (1, ?, ?, 3), (2, NULL, NULL, 3))
+            SELECT cp.id FROM cp JOIN offer USING (id)
+            WHERE TRUE {predicate}
+            ORDER BY cp.id LIMIT 1
+            """,
+            (name, sale, special),
+        ).fetchone()
+    assert winner == (expected,)
+
+
+def test_missing_pack_view_keeps_name_and_sale_filters(monkeypatch):
+    reader = AsyncMock()
+    reader.fetch.side_effect = [v2.UndefinedTableError(), []]
+    monkeypatch.setattr(v2, "_v2db", lambda: reader)
+    asyncio.run(
+        v2._search_matched_product_ids(
+            "keks", 1, None, True, store_ids=[7], price_date=dt.date.today()
+        )
+    )
+    primary, fallback = reader.fetch.await_args_list
+    assert primary.args[1:] == fallback.args[1:]
+    assert "offer_pack_active" not in fallback.args[0]
+    assert v2.RetailEligibility.search_sql("offer") in fallback.args[0]
+
+
+def test_staple_search_checks_retail_before_both_limits():
+    sql = v2._staple_candidate_sql(0, "kava", [])
+    lexical, fuzzy = sql.split("UNION ALL")
+    for mode in (lexical, fuzzy):
+        before_limit, _ = mode.split("LIMIT $")
+        assert "unnest(scope.store_ids)" in before_limit
+        assert v2.RetailEligibility.search_sql("p") in before_limit
 
 
 @pytest.fixture

@@ -2489,7 +2489,12 @@ _SEARCH_PRICE_SCOPE_SQL = """
           AND ({unavailable}::bool OR offer.available IS DISTINCT FROM FALSE)
           AND offer.price_date >= {date}::date - 7
           AND offer.eff_price > 0
+          {retail}
 """
+_REVIEWED_WHOLESALE_SQL = (
+    "(SELECT wholesale_case FROM cjena.offer_pack_active "
+    "WHERE chain_product_id = cp.id)"
+)
 
 
 def _escape_like(s: str) -> str:
@@ -2553,6 +2558,7 @@ def _search_match_sql(
     fuzzy: bool,
     *,
     price_scope: str | None = None,
+    reviewed_wholesale: str = "NULL",
     scoped: bool,
     basket_patterns: tuple[str, str] | None,
     ranked: bool,
@@ -2794,6 +2800,7 @@ def _search_match_sql(
             )
         price_scope = _SEARCH_PRICE_SCOPE_SQL.format(
             offer=_offer_as_of(date),
+            retail=RetailEligibility.search_sql("offer", reviewed_wholesale),
             stores=eligible_stores,
             date=date,
             eff=_EFF.format(a="p"),
@@ -2889,6 +2896,7 @@ async def _search_matched_product_ids(
         chain_ids,
         fuzzy,
         scoped=store_ids is not None,
+        reviewed_wholesale=_REVIEWED_WHOLESALE_SQL,
         basket_patterns=basket_patterns,
         ranked=relevance is not None,
         exclude_products=bool(exclude_product_ids),
@@ -2904,7 +2912,17 @@ async def _search_matched_product_ids(
     if store_ids is not None:
         # JIT compilation can dominate these short index-driven lookups.
         set_config += (("jit", "off"),)
-    if set_config:
+        try:
+            rows = await _v2db().fetch(sql, *args, set_config=set_config)
+        except (UndefinedTableError, InsufficientPrivilegeError):
+            # Like _reviewed_packs, fall back to listing names on databases
+            # without a readable facts view.
+            rows = await _v2db().fetch(
+                sql.replace(_REVIEWED_WHOLESALE_SQL, "NULL"),
+                *args,
+                set_config=set_config,
+            )
+    elif set_config:
         rows = await _v2db().fetch(sql, *args, set_config=set_config)
     else:
         rows = await _v2db().fetch(sql, *args)
@@ -5059,6 +5077,7 @@ _STAPLE_PRICE_SCOPE_SQL = f"""
     WHERE p.available IS DISTINCT FROM FALSE
       AND p.price_date >= scope.price_date::date - 7
       AND {_EFF.format(a="p")} > 0
+      {RetailEligibility.search_sql("p")}
 """
 
 

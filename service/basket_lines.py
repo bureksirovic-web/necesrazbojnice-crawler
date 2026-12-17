@@ -860,6 +860,24 @@ class RetailEligibility:
     chain_by_id: dict[int, str] = field(default_factory=dict)
     chain_by_store: dict[int, str] = field(default_factory=dict)
 
+    @staticmethod
+    def search_sql(offer: str, reviewed_wholesale: str = "NULL") -> str:
+        r"""Check the latest positive quote before capping search candidates.
+
+        Share the name and sale markers with quote(). PostgreSQL spells a
+        word boundary \y. Only code-owned SQL expressions are interpolated.
+        """
+        wholesale = _WHOLESALE_NAME_RE.pattern.replace(r"\b", r"\y")
+        loyalty = _LOYALTY_COND_RE.pattern.replace(r"\b", r"\y")
+        conditional = "|".join(map(re.escape, _LOYALTY_CONDITIONAL_TOKENS))
+        return f"""
+          AND NOT COALESCE({reviewed_wholesale}, regexp_like(lower(cp.name), '{wholesale}'))
+          AND NOT regexp_like(lower(immutable_unaccent(cp.name)), '{loyalty}')
+          AND ({offer}.special_sale_type IS NULL
+               OR ({offer}.special_price IS NOT NULL AND {offer}.regular_price > 0)
+               OR NOT regexp_like(lower(immutable_unaccent({offer}.special_sale_type)), '{conditional}'))
+        """
+
     def pack(
         self, cp: dict[str, Any], row: dict[str, Any], chain: str | None
     ) -> tuple[QuantityFamily, Decimal, bool] | None:

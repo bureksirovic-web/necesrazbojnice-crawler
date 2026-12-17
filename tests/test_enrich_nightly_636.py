@@ -11,7 +11,7 @@ import json
 import os
 import subprocess
 import uuid
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime
 
 from scripts.enrich.nightly import (
     _psql,
