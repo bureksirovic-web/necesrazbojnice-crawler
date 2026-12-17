@@ -1,4 +1,5 @@
 ## [Unreleased]
+- cr#625 stage-2 oracle retry scoping (Luna #626 r7 finding 6, PR #626; same fix as #640 r3): the `test_stage2_exact_carts` retry loop retried EVERY 5xx up to four attempts, hiding persistent failures. It now retries ONLY the transient statement-timeout 503 (`detail == "Basket comparison timed out"`); any other 5xx — and a persistent timeout — fails the first attempt. Prove: `uv run pytest tests/test_stage2_exact_carts.py -q` -> 1 passed; ruff clean. Rollback: `git revert`.
 - CI (timeout scoping, shared across the tier-2 lanes): the asyncpg connect timeout is 180 s only under CI (live keeps the 60 s default so an unavailable PostgreSQL fails fast); the shared test client keeps httpx's 5 s default and only `test_stage2_exact_carts` gets a module-scoped 60 s `slow_client`. Prove: `uv run pytest tests/test_stage2_exact_carts.py -q` -> green; ruff clean. Rollback: `git revert`.
 
 
