@@ -144,6 +144,21 @@ def client(v2_dsn):
         yield c
 
 
+@pytest.fixture(scope="session", autouse=True)
+def _warm_v2_pool(client):
+    """Create the session v2 pool at session start against a fresh DB.
+
+    cr#669: the full CI suite runs ~5700 tests before the first DB-backed slow
+    test (test_search_trgm) requests the session ``client`` fixture; by then
+    the test DB has absorbed ~12 min of load and asyncpg.create_pool timed out
+    at 60 s (three consecutive CI failures on the lane head). Depending on
+    ``client`` here builds the pool against the fresh DB before any test load.
+    When no test DSN is available ``client`` skips and nothing is warmed (the
+    fail-closed guard at the bottom of the file still enforces the require
+    flags)."""
+    yield
+
+
 # Luna FIX (cr#669 r-final): tests in the slow groups (stage2 basket,
 # search_trgm, live radius) carry the ``slow`` marker; the autouse fixture
 # below raises statement_timeout to 15 s for them so ONE full-suite pytest run
