@@ -1,5 +1,13 @@
 ## [Unreleased]
 
+## [0.1.10] - 2026-12-17
+
+### Fixed
+- `/v2/freshness/` no longer answers 503 on prod: the bounded completeness probe now
+  descends the UNIQUE (chain_product_id, store_id, price_date) index once per listing
+  instead of skip-scanning (price_date, chain_product_id); 0.96–1.3 s → 0.25 s for a chain
+  with 80k listings and no prices (#683). Rollback: v0.1.9.
+
 ## [0.1.9] - 2026-12-17
 
 Staging candidate for the scanner release train (#1791/#1911). It is not deployed to production; prod stays on v0.1.6. The tags v0.1.7 and v0.1.8 (11.12) had no changelog section of their own, so the entries below cover everything since 0.1.6.
