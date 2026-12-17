@@ -1082,14 +1082,12 @@ def test_basket_picks_are_byte_identical(monkeypatch):
     import service.routers.v2 as v2
     from service.config import settings
 
-    # monkeypatch.setattr restores the setting after the test (no shared-state
-    # leak). Provenance of the pin: the committed baseline
-    # ``tests/fixtures/basket_baseline_410.json`` was generated at gh/main
-    # 5127d8fee3cdbd6f0bf6b3a0da2f7b5e3e658e27 (the pre-#410 main) and is
-    # byte-identical to the response at this branch head — the basket route is
-    # untouched by #410 (``git diff gh/main HEAD -- service/routers/v2.py``
-    # shows only the ``search_products`` groups wiring). This test compares the
-    # live basket response against that committed baseline, not a bare constant.
+    class SnapshotDate(dt.date):
+        @classmethod
+        def today(cls):
+            return PRICE_DATE
+
+    monkeypatch.setattr(v2, "dt", types.SimpleNamespace(date=SnapshotDate))
     monkeypatch.setattr(settings, "v2_rate_limit_per_min", 100_000, raising=False)
     data = json.loads(FIXTURE_PATH.read_text(encoding="utf-8"))
     monkeypatch.setattr(v2, "_v2db", lambda: _basket_db(data))
@@ -1102,18 +1100,18 @@ def test_basket_picks_are_byte_identical(monkeypatch):
     )
     assert out["items_requested"] == 30
     assert out["unknown_eans"] == []
-    # The single clock-derived field (as_of) is normalised; every other byte
-    # of the basket response is pinned against the committed pre-change
-    # baseline. Identical pre- and post-#410.
     out["as_of"] = "PINNED"
-    digest = hashlib.sha256(
-        json.dumps(out, ensure_ascii=False, sort_keys=True).encode()
-    ).hexdigest()
-    # Integrity check on the committed baseline itself, then the live response
-    # against that baseline.
     baseline = json.loads(BASKET_BASELINE_PATH.read_text(encoding="utf-8"))
     baseline_digest = hashlib.sha256(
         json.dumps(baseline, ensure_ascii=False, sort_keys=True).encode()
     ).hexdigest()
     assert baseline_digest == BASKET_PIN_SHA256
-    assert digest == BASKET_PIN_SHA256
+    # #679 changes exactly one offer in this pre-eligibility snapshot.
+    # The sole GASTRO listing has no reviewed retail override.
+    store = next(s for s in baseline["stores"] if s["chain"] == "konzum")
+    ean = "konzum:90403766"
+    index = next(i for i, item in enumerate(store["items"]) if item["ean"] == ean)
+    store["items"][index] = {"ean": ean, "price": None}
+    store["missing_eans"].append(ean)
+    store["missing_count"] += 1
+    assert json.dumps(out, sort_keys=True) == json.dumps(baseline, sort_keys=True)

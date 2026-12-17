@@ -12,10 +12,9 @@ basket-lines response (single-item mode included — the shape hr
   keyed by the request's chain ids, null when the probe fails
   (/health/info probe-failure pattern, service/main.py).
 
-The selection logic itself ships in the hr companion lane (the
-``web/lib/scan-prices.ts`` age check); this file pins the DATA contract:
-given the rows below, the ordinary payable price wins the "cheapest"
-selection in all five cases, with real field names and exact values.
+Check both the API ranking and the scan consumer's payable selection.
+An ineligible offer must never enter the ranking, even when it is the
+only quote at its store.
 
 Offline by construction: the same fake-DB pattern as
 tests/test_basket_lines.py (``_v2db`` + ``_search_matched_product_ids`` +
@@ -25,7 +24,7 @@ the #608 probe query.
 
 from __future__ import annotations
 
-from datetime import date
+from datetime import date, timedelta
 from decimal import Decimal
 
 import pytest
@@ -37,8 +36,8 @@ from service.config import settings
 from service.ratelimit import SlidingWindowRateLimiter
 
 TOWN = {"id": 1, "slug": "fakestown", "name": "Fakestown", "lat": 45.0, "lon": 18.0}
-D_NEW = date(2026, 12, 13)
-D_OLD = date(2026, 12, 1)
+D_NEW = date.today()
+D_OLD = D_NEW - timedelta(days=8)
 
 
 # ---------------------------------------------------------------------------
@@ -257,7 +256,7 @@ CASES = [
         expect_chain="konzum",
         expect_price=6.90,
         decoy_chain="lidl",
-        decoy_payable=True,  # payable retail — it loses on staleness alone
+        decoy_payable=False,
     ),
     # (d) Unavailable row never wins.
     dict(
@@ -347,19 +346,12 @@ def test_payable_wins_each_case(monkeypatch, case):
         # The decoy never wins the payable selection.
         assert decoy["chain"] != winner["chain"], rows
         assert decoy["payable"] is case["decoy_payable"], rows
-        if case["id"] == "stale_row_never_wins":
-            # Payable but stale: the data lets the consumer decide — the row
-            # publishes its own older price_date against the chain's newer
-            # chain_data_date.
-            assert decoy["price_date"] == D_OLD.isoformat()
-            assert decoy["chain_data_date"] == D_NEW.isoformat()
-        if case["id"] == "unavailable_row_never_wins":
-            assert decoy["missing"] is True
-            assert decoy["price"] is None
-        if case["id"] == "wholesale_case_never_wins":
-            # Wholesale case rows still render labelled (not removed).
-            assert decoy["missing"] is False
-            assert decoy["price"] == pytest.approx(4.50)
+        # #679: an ineligible offer also loses when unopposed in its store.
+        assert payload["ranking"] == [
+            {"store_id": winner["store_id"], "total": winner["price"]}
+        ]
+        assert decoy["missing"] is True
+        assert decoy["price"] is None
 
 
 @pytest.mark.usefixtures("fresh_basket_limiter")

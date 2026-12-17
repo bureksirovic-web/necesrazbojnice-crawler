@@ -102,7 +102,7 @@ class _CatalogFixture:
                     store_id=pid,
                     eff_price=Decimal("2.39"),
                     unit_price=None,
-                    price_date=dt.date(2026, 12, 8),
+                    price_date=dt.date.today(),
                 )
                 for pid in args[0]
             ]

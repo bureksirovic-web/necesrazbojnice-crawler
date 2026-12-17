@@ -27,6 +27,7 @@ def quote(cp_id, store, price, *, regular=None, special=None, unit_price=None):
     return {
         "chain_product_id": cp_id,
         "store_id": store,
+        "price_date": DAY,
         "eff_price": price,
         "regular_price": price if regular is None else regular,
         "special_price": special,
@@ -42,6 +43,7 @@ class CheckedQuote(dict):
         "regular_price",
         "special_price",
         "unit_price",
+        "_unit_price_unproven",
         # crawler#596: the evaluator reads the loyalty/coupon flag source.
         "special_sale_type",
     }
@@ -140,6 +142,21 @@ def test_repeated_quotes_share_one_evaluation_per_distinct_price(monkeypatch):
     assert [row["eff_price"] for row, _, _ in calls] == [D("2.50"), D("2.70")] * 2
 
 
+def test_equal_regular_prices_keep_unproven_club_pack_separate(monkeypatch):
+    # After removing the club discount only the unit evidence differs.
+    club = quote(10, 1, D("2.00"), regular=D("2.50"), special=D("2.00"))
+    club["special_sale_type"] = "Club"
+    lookup, calls = stub_line(
+        monkeypatch,
+        [listing(10, 100, "Kava mljevena 250 g", "kg", "0.25 kg")],
+        [club, quote(10, 2, D("2.50"))],
+        {1: "lidl", 2: "lidl"},
+    )
+    winners, _ = lookup()
+    assert list(winners) == [2]
+    assert len(calls) == 2
+
+
 def test_pivac_quote_basis_and_interleaved_ties_keep_distinct_store_order(monkeypatch):
     # The same unit quote is a fallback when it equals the regular or
     # special price. Neither equivalence nor chain can be inferred from eff_price.
@@ -193,7 +210,8 @@ def test_pivac_quote_basis_and_interleaved_ties_keep_distinct_store_order(monkey
             "wholesale_case": False,
         }
     ]
-    assert sorted(row["store_id"] for row, _, _ in calls) == [1, 3, 4, 5, 6, 7, 8, 9]
+    # Invalid prices (stores 6 and 8) never reach pack evaluation.
+    assert sorted(row["store_id"] for row, _, _ in calls) == [1, 3, 4, 5, 7, 9]
 
 
 def test_family_uses_distinct_stores_and_keeps_winner_and_suggestion_ties(monkeypatch):

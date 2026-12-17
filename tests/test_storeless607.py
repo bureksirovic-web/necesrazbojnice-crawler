@@ -187,6 +187,8 @@ class FakePool:
             return [r for r in self.chains_rows if r["code"] in codes]
         if "SELECT id, code FROM public.chains" in sql:
             return [dict(r) for r in self.chains_rows]
+        if "AS distance_m" in sql and "earth_box" in sql:
+            return []  # no national fallback fixture
         # --- latest prices (checked BEFORE chain_products: since cr#507 the
         # ordinary path's price SQL carries the store-chain EXISTS, so it
         # mentions public.chain_products too and would land in the branch

@@ -179,7 +179,7 @@ def test_product_nearby_fallback_is_explicitly_geocoded_only(monkeypatch):
     class _CaptureDB:
         async def fetch(self, sql, *args):
             captured.append(sql)
-            return [{"id": 101}]
+            return [] if "earth_box" in sql else [{"id": 101}]
 
         async def fetchrow(self, sql, *args):
             captured.append(sql)

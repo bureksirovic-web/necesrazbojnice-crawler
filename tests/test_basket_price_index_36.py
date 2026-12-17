@@ -49,7 +49,7 @@ def _row(chain_product_id: int, store_id: int, eff, **over):
     row = {
         "chain_product_id": chain_product_id,
         "store_id": store_id,
-        "price_date": dt.date(2026, 12, 7),
+        "price_date": dt.date.today(),
         "eff_price": eff,
         "regular_price": eff,
         "special_price": None,
@@ -261,7 +261,7 @@ class TestBasketEndpointShapeUnchanged:
             assert item["canonical_pack"] is None
             assert item["price"] == 3.5
             assert item["special_price"] == 3.5
-            assert item["price_date"] == "2026-12-07"
+            assert item["price_date"] == dt.date.today().isoformat()
             assert out["ranking"] == [
                 {
                     "chain": "stu",
