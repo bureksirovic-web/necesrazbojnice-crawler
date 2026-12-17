@@ -187,9 +187,28 @@ def _warm_v2_pool(request):
     if _resolve_ro_dsn() is None and os.environ.get("CJENA_V2_TEST_DSN") is None:
         yield
         return
-    # Lazy: only resolve the session client fixture when the gate is on, so
-    # pytest invocations without a postgres service never build it.
-    request.getfixturevalue("client")
+    # Luna cr#681 r6: modules that define their own function-scoped ``client``
+    # (e.g. test_security_614's stubbed client) shadow the conftest session
+    # fixture; a plain getfixturevalue then raises ScopeMismatch and errors
+    # every one of their tests. Warm the conftest SESSION client directly in
+    # that case: run its fixturedef with the session v2_dsn and hold the
+    # TestClient (and its generator, which closes it at session end) alive.
+    try:
+        request.getfixturevalue("client")
+    except pytest.fail.Exception as exc:
+        if "ScopeMismatch" not in str(exc):
+            raise
+        fm = request.session._fixturemanager
+        items = request.session.items
+        defs = fm.getfixturedefs("client", items[0]) if items else ()
+        sess = [d for d in defs if getattr(d, "scope", None) == "session"]
+        if not sess:
+            yield
+            return
+        dsn = request.getfixturevalue("v2_dsn")
+        gen = sess[0].func(dsn)
+        warmed = next(gen)  # enters the TestClient lifespan: builds the pool
+        request.session._warmed_client = (gen, warmed)
     yield
 
 
