@@ -11,7 +11,7 @@ import json
 import os
 import subprocess
 import uuid
-from datetime import UTC, date, datetime
+from datetime import UTC, datetime
 
 from scripts.enrich.nightly import (
     build_scoreboard,
@@ -274,7 +274,7 @@ def test_scoreboard_written_per_field_and_chain(tmp_path):
     md_path, json_path = write_scoreboard(tmp_path, report)
     assert md_path.exists() and json_path.exists()
     parsed = json.loads(json_path.read_text())
-    assert parsed["snapshot_date"] == "2026-12-16"
+    assert parsed["snapshot_date"] == RUN_DATE.isoformat()
     md = md_path.read_text()
     assert "| boso |" in md and "| ntl |" in md
     assert "label_facts" in md and "photo" in md
