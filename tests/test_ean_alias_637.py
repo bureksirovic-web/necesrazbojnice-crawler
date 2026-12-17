@@ -691,6 +691,21 @@ def test_alias_resolves_without_canonical_product_row(offers):
     assert item["alias_of"] == SCAN.ean and item["chain_ean"] == CARTON.ean
 
 
+def test_retailer_barcode_without_product_row_is_priced(offers):
+    # Luna #638 r2: the REQUESTED barcode is the retailer (alias chain_ean)
+    # and has no product row — the alias still loads and prices under the
+    # canonical identity instead of staying unknown/unpriced.
+    db, get = offers
+    db.no_products = True
+    basket = asyncio.run(get(eans=CARTON.ean))
+    assert basket["unknown_eans"] == []
+    store = basket["stores"][0]
+    assert store["missing_eans"] == [] and store["complete"]
+    item = store["items"][0]
+    assert item["ean"] == SCAN.ean and item["price"] == 1.29
+    assert item["alias_of"] == SCAN.ean and item["chain_ean"] == CARTON.ean
+
+
 def test_zero_price_exact_does_not_outrank_alias(offers):
     # Luna #638: with aliases enabled, positive-price filtering covers ALL
     # exact ranking candidates — a zero-price exact offer on a chain that is
@@ -938,7 +953,9 @@ def test_chain_scope_and_one_way_lookup(offers):
     db, _ = offers
     lookup = _load_v2()._alias_listings
     assert asyncio.run(lookup([SCAN.ean], ["spar"])) == []
-    assert asyncio.run(lookup([CARTON.ean], None)) == []
+    # Luna #638 r2: the retailer barcode resolves too — the alias loads via
+    # its chain_ean so a requested barcode with no product row still prices.
+    assert [r["id"] for r in asyncio.run(lookup([CARTON.ean], None))] == [42]
     assert [r["id"] for r in asyncio.run(lookup([SCAN.ean], None))] == [42]
 
 

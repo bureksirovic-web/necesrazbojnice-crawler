@@ -3704,7 +3704,7 @@ async def _alias_listings(
               ON original.product_id = requested.id AND original.chain_id = source.id
              AND original.code = a.canonical_code
              AND jsonb_build_array(original.name, original.brand, original.quantity, original.unit) = a.canonical_pack
-            WHERE a.canonical_ean = ANY($1::text[])
+            WHERE (a.canonical_ean = ANY($1::text[]) OR a.chain_ean = ANY($1::text[]))
               AND ($2::text[] IS NULL OR a.chain = ANY($2::text[]))
               AND a.snapshot_day IS NOT NULL
               AND a.confidence >= $3
@@ -6427,11 +6427,17 @@ async def _basket_prices(
         # the canonical EAN stays the basket item identity.
         aliases = await _alias_listings(sorted(all_candidates), chain_filter)
         alias_canonical_eans = {r["alias_of"] for r in aliases}
+        # Luna #638 r2: a REQUESTED retailer barcode (the alias's chain_ean)
+        # with no product row of its own resolves to the alias canonical —
+        # without this the alias never loads and the offer stays unknown.
+        alias_chain_to_canonical = {r["chain_ean"]: r["alias_of"] for r in aliases}
         resolved_identity = found_eans | alias_canonical_eans
         unknown_eans = []
         resolved_list: list[str] = []
         for e in ean_list:
             hit = next((c for c in cand_by_ean[e] if c in resolved_identity), None)
+            if hit is None:
+                hit = alias_chain_to_canonical.get(e)
             if hit is None:
                 unknown_eans.append(e)
                 resolved_list.append(e)  # raw key keeps the item visible, price null
