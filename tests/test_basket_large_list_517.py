@@ -43,6 +43,7 @@ class CheckedQuote(dict):
         "regular_price",
         "special_price",
         "unit_price",
+        "_unit_price_unproven",
         # crawler#596: the evaluator reads the loyalty/coupon flag source.
         "special_sale_type",
     }
@@ -139,6 +140,21 @@ def test_repeated_quotes_share_one_evaluation_per_distinct_price(monkeypatch):
     assert again == winners
     assert suggestions[0]["pack_count"] == 2
     assert [row["eff_price"] for row, _, _ in calls] == [D("2.50"), D("2.70")] * 2
+
+
+def test_equal_regular_prices_keep_unproven_club_pack_separate(monkeypatch):
+    # After removing the club discount only the unit evidence differs.
+    club = quote(10, 1, D("2.00"), regular=D("2.50"), special=D("2.00"))
+    club["special_sale_type"] = "Club"
+    lookup, calls = stub_line(
+        monkeypatch,
+        [listing(10, 100, "Kava mljevena 250 g", "kg", "0.25 kg")],
+        [club, quote(10, 2, D("2.50"))],
+        {1: "lidl", 2: "lidl"},
+    )
+    winners, _ = lookup()
+    assert list(winners) == [2]
+    assert len(calls) == 2
 
 
 def test_pivac_quote_basis_and_interleaved_ties_keep_distinct_store_order(monkeypatch):

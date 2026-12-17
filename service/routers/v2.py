@@ -5040,26 +5040,13 @@ _STAPLE_PRICE_FIELDS = (
 )
 
 
-# The batch plans with a store array produced by SQL, so PostgreSQL cannot
-# estimate its size from a bound parameter. Use the same latest-row probes as
-# hydration; a broad scan by date can otherwise read every historical row for
-# each candidate before checking availability or moving to the next listing.
-# The leading probe skips store lookups for listings that have no price history.
-_STAPLE_LATEST_ROW_SQL = _LATEST_LISTING_STORE_SQL.format(
-    listing_id="priced_listing.chain_product_id",
-    store_id="store.id",
+# Apply town search's freshness and price checks before each tile's LIMIT.
+_STAPLE_PRICE_SCOPE_SQL = _SEARCH_PRICE_SCOPE_SQL.format(
+    offer=_offer_as_of("scope.price_date"),
+    stores="scope.store_ids",
     date="scope.price_date",
+    unavailable="FALSE",
 )
-_STAPLE_PRICE_SCOPE_SQL = f"""
-    FROM (
-        SELECT chain_product_id FROM public.prices
-        WHERE chain_product_id = cp.id
-        LIMIT 1
-    ) priced_listing
-    CROSS JOIN unnest(scope.store_ids) AS store(id)
-    CROSS JOIN LATERAL ({_STAPLE_LATEST_ROW_SQL}) p
-    WHERE p.available IS DISTINCT FROM FALSE AND {_EFF.format(a="p")} IS NOT NULL
-"""
 
 
 def _staple_candidate_sql(index: int, query: str, args: list[Any]) -> str:
@@ -5184,7 +5171,8 @@ async def staples(
     town = town.strip()
     if not town:
         raise HTTPException(status_code=422, detail="Town is required")
-    sql, args = _staple_batch_sql(town, dt.date.today())
+    today = dt.date.today()
+    sql, args = _staple_batch_sql(town, today)
     try:
         # Reuse the fixed statement's generic plan across towns. The
         # transaction-local matching settings mirror the individual searches.
@@ -5216,6 +5204,10 @@ async def staples(
     offers = [
         dict(zip(_STAPLE_PRICE_FIELDS, offer, strict=True)) for offer in row["offers"]
     ]
+    # A fresh candidate can still have stale or conditional prices at other stores.
+    offers = RetailEligibility(
+        today, {cp["id"]: cp for cp in listings}, chain_by_id=chain_codes
+    ).quotes(offers)
     matches: list[dict[int, int]] = [{} for _ in _HOME_STAPLES]
     for index, product_id, tier in row["matches"]:
         matches[index][product_id] = tier

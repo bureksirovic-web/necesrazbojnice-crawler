@@ -1,5 +1,9 @@
 """Regression coverage for the home grid's batched town search."""
 
+import asyncio
+from datetime import timedelta
+from unittest.mock import AsyncMock
+
 import pytest
 from asyncpg import QueryCanceledError
 from fastapi import FastAPI
@@ -66,6 +70,34 @@ def test_staples_matches_home_grid(client, town, monkeypatch):
     assert response.status_code == 200, response.text
     assert response.json() == {"town": town, "tiles": expected, "outage": False}
     assert len(statements) == 1
+
+
+def test_staples_filters_each_store_before_choosing_minimum(monkeypatch):
+    async def batch(sql, town, today, *args, **kwargs):
+        stale = today - timedelta(days=8)
+        cutoff = today - timedelta(days=7)
+        return [
+            {
+                "matches": [(0, 1, 3)],
+                "products": [(1, "3858001000003", None, "Mlijeko", 1, "L", None)],
+                "listings": [
+                    (10, 2, 1, "milk", "Mlijeko", None, None, "L", "1", "lidl")
+                ],
+                "offers": [
+                    (10, 1, stale, 1, 1, None, None, None, None, None, None),
+                    (10, 2, today, 2, 4, 2, None, None, None, "Club", None),
+                    (10, 3, cutoff, 3, 3, None, None, None, None, None, None),
+                ],
+            }
+        ]
+
+    db = AsyncMock()
+    db.fetch.side_effect = batch
+    monkeypatch.setattr(v2, "_v2db", lambda: db)
+    tile = asyncio.run(v2.staples("zagreb")).tiles[0]
+    assert tile.status == "hit"
+    assert tile.hit.cheapest.price == 3
+    db.fetch.assert_awaited_once()
 
 
 def test_staples_openapi():

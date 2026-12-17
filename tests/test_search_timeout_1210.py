@@ -13,6 +13,7 @@ this file pins the same convention for the two previously unguarded steps.
 from __future__ import annotations
 
 from contextlib import asynccontextmanager, contextmanager
+from datetime import date
 
 import pytest
 from asyncpg import PostgresError
@@ -35,7 +36,7 @@ SEED_EAN = "1210000000001"
 SEED_CHAIN = "s1210"
 SEED_STORE = "s1210"
 SEED_CP_CODE = "CP-1210"
-SEED_PRICE_DATE = "2026-01-01"  # strictly in the past => always <= any run date
+SEED_PRICE_DATE = date.today().isoformat()  # Must reach price assembly under #679.
 
 # SQL markers for the injection points, all verified unique to the intended
 # call sites in service/routers/v2.py at the time of writing:
@@ -225,6 +226,7 @@ def test_town_scoped_search_baseline_returns_priced_product(seeded_pg, monkeypat
     body = r.json()
     assert "degraded" not in body
     assert [product["ean"] for product in body["products"]] == [SEED_EAN]
+    assert body["products"][0]["chains"][0]["price_date"] == SEED_PRICE_DATE
     priced = [
         ch["min_price"]
         for ch in body["products"][0]["chains"]
