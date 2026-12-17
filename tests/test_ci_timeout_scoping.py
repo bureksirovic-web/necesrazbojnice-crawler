@@ -42,19 +42,29 @@ def test_conftest_raises_timeout_for_slow_marked_tests():
 
 
 def test_the_slow_groups_run_with_the_relaxed_timeout():
-    # Luna FIX (cr#669 r3): the slow-group gate names the slow modules
-    # explicitly and carries NO process-wide CJENA_V2_TEST_TIMEOUT_MS — the
-    # conftest ``slow`` marker raises their statement_timeout to 15 s inside the
-    # run, so a global override here would leak 15 s into the shared pool for
-    # every other test in the step.
-    slow = [
+    # Luna cr#681 r5 (findings 1+2): ONE guarded full-suite run — the separate
+    # 3-file slow-group gate was removed because it duplicated the slow modules
+    # that the full suite already runs. The full-suite step must carry the
+    # warm-pool gate and NO process-wide CJENA_V2_TEST_TIMEOUT_MS (the conftest
+    # ``slow`` marker raises statement_timeout to 15 s inside the run; a global
+    # override would leak 15 s into the shared pool for every other test).
+    full = [
+        s
+        for s in _steps()
+        if "uv run pytest" in s.get("run", "")
+        and ".py" not in s.get("run", "")
+        and s.get("env", {}).get("CJENA_WARM_V2_POOL") == "1"
+        and not s.get("env", {}).get("CJENA_V2_TEST_TIMEOUT_MS")
+    ]
+    assert full, "no warm-pool-gated full-suite step without override found"
+    # The slow modules must not run in a second, duplicated step.
+    scoped = [
         s
         for s in _steps()
         if "test_stage2_exact_carts.py" in s.get("run", "")
         and "test_search_trgm.py" in s.get("run", "")
-        and not s.get("env", {}).get("CJENA_V2_TEST_TIMEOUT_MS")
     ]
-    assert slow, "no scoped slow-group step found"
+    assert not scoped, "slow-group modules run in a duplicated scoped step"
 
 
 def test_no_step_runs_the_bulk_suite_with_the_override():

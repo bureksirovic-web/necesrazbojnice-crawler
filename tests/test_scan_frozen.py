@@ -798,8 +798,10 @@ def test_load_product_equiv_parameterizes_ean_lookup():
         assert "3850000000015" not in sql and THIRD_EAN not in sql
 
 
-@pytest.mark.parametrize("dsn", ["", "postgresql://localhost/other"])
+@pytest.mark.parametrize("dsn", ["", "postgresql://localhost/cjena_stage_scan"])
 def test_load_product_equiv_connects_to_requested_stage(monkeypatch, dsn):
+    # Luna cr#681 r5 (finding 4): the DSN's actual database must match --db;
+    # a matching (or absent) DSN connects to the validated cjena_stage_* db.
     from unittest.mock import AsyncMock
 
     import asyncpg
@@ -811,6 +813,44 @@ def test_load_product_equiv_connects_to_requested_stage(monkeypatch, dsn):
     monkeypatch.setattr(loader, "load_pairs", AsyncMock())
     loader.main(["--db", "cjena_stage_scan", "--dsn", dsn])
     connect.assert_awaited_once_with(dsn or None, database="cjena_stage_scan")
+
+
+def test_load_product_equiv_rejects_dsn_database_mismatch(monkeypatch):
+    # Luna cr#681 r5 (finding 4): a DSN naming a different database than --db
+    # is refused before connecting — --db alone does not enforce staging-only.
+    from unittest.mock import AsyncMock
+
+    import asyncpg
+
+    from scripts import load_product_equiv as loader
+
+    connect = AsyncMock()
+    monkeypatch.setattr(asyncpg, "connect", connect)
+    monkeypatch.setattr(loader, "load_pairs", AsyncMock())
+    with pytest.raises(SystemExit):
+        loader.main(
+            ["--db", "cjena_stage_scan", "--dsn", "postgresql://localhost/other"]
+        )
+    connect.assert_not_awaited()
+
+
+def test_load_product_equiv_rejects_empty_register(monkeypatch, tmp_path):
+    # Luna cr#681 r5 (finding 3): an empty TSV register is rejected before
+    # connecting — a 0-row "successful" load would silently drop the approvals.
+    from unittest.mock import AsyncMock
+
+    import asyncpg
+
+    from scripts import load_product_equiv as loader
+
+    connect = AsyncMock()
+    monkeypatch.setattr(asyncpg, "connect", connect)
+    monkeypatch.setattr(loader, "load_pairs", AsyncMock())
+    empty = tmp_path / "empty.tsv"
+    empty.write_text("\t".join(loader.HEADER) + "\n", encoding="utf-8")
+    with pytest.raises(SystemExit):
+        loader.main(["--db", "cjena_stage_scan", "--tsv", str(empty)])
+    connect.assert_not_awaited()
 
 
 def test_load_product_equiv_rejects_identical_and_self_resolving_pairs():
