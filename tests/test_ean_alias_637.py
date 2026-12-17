@@ -1110,3 +1110,32 @@ def test_preview_bands_and_samples(tmp_path, monkeypatch, capsys):
     assert matched["retailer"]["ean"] == rice.ean
     assert blocked["band"] == "high" and blocked["blocked"]
     assert blocked["canonical"]["ean"] == SCAN.ean
+
+
+def test_alias_savepoint_failure_leaves_snapshot_usable(v2_dsn):
+    # Luna #638 r3: with aliases enabled the basket runs inside a
+    # repeatable-read snapshot. A failing alias lookup (undefined table) is
+    # rolled back to a SAVEPOINT (recoverable=True), so the OUTER snapshot must
+    # stay usable for the exact-price fallback — it must NOT be left aborted.
+    # Measured against the real ReadOnlyDatabase pool, not the in-memory shim.
+    async def scenario():
+        db = ReadOnlyDatabase(v2_dsn)
+        await db.connect()
+        try:
+            async with db.repeatable_read():
+                try:
+                    await db.fetch(
+                        "SELECT * FROM cjena.ean_alias_missing_xyz",
+                        recoverable=True,
+                    )
+                except Exception:
+                    pass  # the alias lookup is optional; exact prices follow
+                rows = await db.fetch("SELECT id FROM public.products LIMIT 1")
+                # If the savepoint rollback had aborted the outer snapshot this
+                # fetch would raise InFailedSqlTransaction; returning a list is
+                # the proof the snapshot survived.
+                assert isinstance(rows, list)
+        finally:
+            await db.close()
+
+    asyncio.run(scenario())
