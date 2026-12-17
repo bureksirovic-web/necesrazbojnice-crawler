@@ -145,7 +145,7 @@ def client(v2_dsn):
 
 
 @pytest.fixture(scope="session", autouse=True)
-def _warm_v2_pool(client):
+def _warm_v2_pool(request):
     """Create the session v2 pool at session start against a fresh DB.
 
     cr#669: the full CI suite runs ~5700 tests before the first DB-backed slow
@@ -153,9 +153,19 @@ def _warm_v2_pool(client):
     the test DB has absorbed ~12 min of load and asyncpg.create_pool timed out
     at 60 s (three consecutive CI failures on the lane head). Depending on
     ``client`` here builds the pool against the fresh DB before any test load.
-    When no test DSN is available ``client`` skips and nothing is warmed (the
-    fail-closed guard at the bottom of the file still enforces the require
-    flags)."""
+
+    Gated behind CJENA_WARM_V2_POOL=1 (set only on the full-suite CI step):
+    other pytest invocations (e.g. the grocery-scope job, which has no postgres
+    service) must NOT force the client fixture — the rig-fallback DSN
+    127.0.0.1:55432 would refuse the connection and error every setup. When the
+    gate is off, or no test DSN is available (``client`` skips), nothing is
+    warmed; the fail-closed require-flag guard at the bottom is unchanged."""
+    if os.getenv("CJENA_WARM_V2_POOL") != "1":
+        yield
+        return
+    # Lazy: only resolve the session client fixture when the gate is on, so
+    # pytest invocations without a postgres service never build it.
+    request.getfixturevalue("client")
     yield
 
 

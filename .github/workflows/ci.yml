@@ -290,6 +290,13 @@ jobs:
         # single run, so every test gets production coverage and the slow
         # groups still pass. The scoped 15 s run above is kept as the explicit
         # slow-group gate.
+        # cr#669: warm the session v2 pool at session start (fresh DB) so the
+        # first DB-backed slow test (test_search_trgm, ~12 min in) does not
+        # create the pool against a loaded DB (asyncpg create_pool 60 s
+        # timeout, three consecutive lane failures). Gated so other pytest
+        # invocations (grocery-scope, no postgres service) never build it.
+        env:
+          CJENA_WARM_V2_POOL: "1"
         run: uv run pytest
 
   # ---------------------------------------------------------------------------
