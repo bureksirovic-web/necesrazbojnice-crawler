@@ -6,6 +6,7 @@ from datetime import date
 from decimal import Decimal
 import hashlib
 import json
+import os
 import subprocess
 from urllib.parse import quote
 
@@ -472,14 +473,14 @@ def test_scan_alias0_frozen_baseline(replay, case):
     )
 
 
-def test_scan_alias0_frozen_baseline_env_unset(monkeypatch):
+def test_scan_alias0_frozen_baseline_env_unset():
     # The flag defaults off: unset must reproduce every baseline case too.
-    monkeypatch.delenv("SCAN_ALIAS", raising=False)
     assert len(BASELINE["cases"]) == 370
     with asyncio.Runner() as runner:
-        session = scan.client_for(MANIFEST["db"], scan_alias="0")
+        session = scan.client_for(MANIFEST["db"], scan_alias=None)
         client, _ = runner.run(session.__aenter__())
         try:
+            assert "SCAN_ALIAS" not in os.environ
             for case in BASELINE["cases"]:
                 keys = ("request", "status", "response")
                 actual = scan.canonical(
@@ -519,6 +520,33 @@ def test_load_product_equiv_pairs_and_idempotence():
             )
         ).values()
         assert (a, b) == (51, 52)  # stored sorted numerically, a < b
+
+
+def test_load_product_equiv_rejects_conflicting_approvals_atomically():
+    from scripts import load_product_equiv as loader
+
+    with scan.scratch(scan.DB) as db:
+        _seed_third_product(db)
+        first = ("3850000000015", THIRD_EAN, "E1", "ref", "reviewer")
+        existing = (
+            "38000001086",
+            "3850000000015",
+            "E2",
+            "fixture:38000001086+3850000000015",
+            "fixture-reviewer",
+        )
+        for row in (existing, first):
+            for index, value in enumerate(("E3", "new-ref", "new-reviewer"), start=2):
+                conflict = (row[1], row[0], *row[2:index], value, *row[index + 1 :])
+                with pytest.raises(ValueError, match="conflicting approval"):
+                    asyncio.run(loader.load_pairs(db, [first, conflict]))
+                saved = asyncio.run(
+                    db.fetch(
+                        "SELECT product_id_a, product_id_b, evidence_class, "
+                        "evidence_ref, approved_by FROM cjena.product_equiv"
+                    )
+                )
+                assert [tuple(r.values()) for r in saved] == [(49, 51, *existing[2:])]
 
 
 def test_load_product_equiv_rejects_pack_mismatch_atomically():
@@ -692,6 +720,8 @@ def test_load_product_equiv_parameterizes_ean_lookup():
     conn = RecordingConn()
     row = ("3850000000015", THIRD_EAN, "E1", "hr#1837", "owner 2026-12-15")
     asyncio.run(loader.load_pairs(conn, [row]))
+    assert conn.calls[0] == ("BEGIN;", ())
+    assert conn.calls[-1] == ("COMMIT;", ())
     lookups = [(sql, args) for sql, args in conn.calls if "public.products" in sql]
     assert len(lookups) == 2  # each input resolved on its own
     assert [args for _, args in lookups] == [("3850000000015",), (THIRD_EAN,)]
@@ -699,6 +729,21 @@ def test_load_product_equiv_parameterizes_ean_lookup():
     for sql, _ in lookups:
         assert "$1" in sql
         assert "3850000000015" not in sql and THIRD_EAN not in sql
+
+
+@pytest.mark.parametrize("dsn", ["", "postgresql://localhost/other"])
+def test_load_product_equiv_connects_to_requested_stage(monkeypatch, dsn):
+    from unittest.mock import AsyncMock
+
+    import asyncpg
+
+    from scripts import load_product_equiv as loader
+
+    connect = AsyncMock()
+    monkeypatch.setattr(asyncpg, "connect", connect)
+    monkeypatch.setattr(loader, "load_pairs", AsyncMock())
+    loader.main(["--db", "cjena_stage_scan", "--dsn", dsn])
+    connect.assert_awaited_once_with(dsn or None, database="cjena_stage_scan")
 
 
 def test_load_product_equiv_rejects_identical_and_self_resolving_pairs():

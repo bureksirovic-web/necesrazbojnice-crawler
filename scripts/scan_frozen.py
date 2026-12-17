@@ -218,9 +218,14 @@ def scratch(database, *, supplemental=False):
 async def client_for(database, *, supplemental=False, scan_alias="0"):
     # Set the switch before importing the router as well as during requests.
     with (
-        patch.dict(os.environ, SCAN_ALIAS=scan_alias),
+        patch.dict(os.environ),
         scratch(database, supplemental=supplemental) as db,
     ):
+        if scan_alias is None:
+            os.environ.pop("SCAN_ALIAS", None)
+        else:
+            os.environ["SCAN_ALIAS"] = scan_alias
+
         from service.db.ro import ReadOnlyDatabase
         from service.routers import v2
 

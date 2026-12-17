@@ -55,7 +55,16 @@ async def _exec(conn, sql):
 
 async def load_pairs(conn, rows):
     """Insert reviewed pairs transactionally; a raise rolls the load back."""
-    plan = []
+    await _exec(conn, "BEGIN;")
+    try:
+        await _insert_pairs(conn, rows)
+        await _exec(conn, "COMMIT;")
+    except BaseException:
+        await _exec(conn, "ROLLBACK;")
+        raise
+
+
+async def _insert_pairs(conn, rows):
     for ean_a, ean_b, cls, ref, by in rows:
         if ean_a == ean_b:
             raise ValueError(f"identical EANs in pair {ean_a}/{ean_b}")
@@ -76,20 +85,26 @@ async def load_pairs(conn, rows):
         ok = await conn.fetch(f"SELECT cjena.product_equiv_valid({a}, {b}) AS ok")
         if ok[0]["ok"] is not True:
             raise ValueError(f"incompatible or unverified barcode pair ({a}, {b})")
-        plan.append(
+        await _exec(
+            conn,
             "INSERT INTO cjena.product_equiv "
             "(product_id_a, product_id_b, evidence_class, evidence_ref, approved_by) "
             f"VALUES ({a}, {b}, {_literal(cls)}, {_literal(ref)}, {_literal(by)}) "
-            "ON CONFLICT (product_id_a, product_id_b) DO NOTHING;"
+            "ON CONFLICT (product_id_a, product_id_b) DO NOTHING;",
         )
-    await _exec(conn, "BEGIN;")
-    try:
-        for sql in plan:
-            await _exec(conn, sql)
-        await _exec(conn, "COMMIT;")
-    except BaseException:
-        await _exec(conn, "ROLLBACK;")
-        raise
+        # Check the winning row even when a concurrent insert won the race.
+        saved = await conn.fetch(
+            "SELECT (evidence_class, evidence_ref, approved_by) = ($3, $4, $5) AS ok "
+            "FROM cjena.product_equiv WHERE product_id_a = $1 AND product_id_b = $2 "
+            "FOR UPDATE",
+            a,
+            b,
+            cls,
+            ref,
+            by,
+        )
+        if not saved or saved[0]["ok"] is not True:
+            raise ValueError(f"conflicting approval for barcode pair ({a}, {b})")
 
 
 def main(argv=None):
@@ -101,11 +116,10 @@ def main(argv=None):
     if not STAGE_NAME.fullmatch(args.db):
         parser.error("--db must be a cjena_stage_* name")
     rows = read_tsv(args.tsv)
-    dsn = args.dsn or f"dbname={args.db}"
     import asyncpg
 
     async def run():
-        conn = await asyncpg.connect(dsn)
+        conn = await asyncpg.connect(args.dsn or None, database=args.db)
         try:
             await load_pairs(conn, rows)
         finally:
