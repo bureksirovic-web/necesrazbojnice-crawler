@@ -84,9 +84,13 @@ def artifact_paths(
     Other databases opt in with --qwen-dir containing a .database file
     naming the target and their own facts_overrides.tsv, if any.
     """
+    explicit = directory is not None
     if database == STAGING_DB:
         directory = directory or DEFAULT_QWEN_DIR
-        if not (directory / ".database").exists():
+        # Luna #626 r10 f2: an explicitly supplied --qwen-dir must carry a
+        # matching .database marker too; only the implicit default grocery
+        # dir (which shares IDs with the legacy snapshot) keeps the shortcut.
+        if not explicit and not (directory / ".database").exists():
             return directory, OVERRIDES
     elif directory is None:
         return None, None
