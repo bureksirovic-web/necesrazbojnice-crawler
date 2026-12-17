@@ -281,25 +281,30 @@ def slow_statement_timeout(request):
         yield
         return
     _SLOW_TIMEOUT_MS = 15000
-    # Only slow tests force the TestClient (and its DB) to exist; non-slow tests
-    # never touch the portal. getfixturevalue keeps the dependency lazy.
-    client = request.getfixturevalue("client")
-    from service.config import settings
+    # Only rebuild the v2 pool for slow tests that actually USE the TestClient.
+    # Pure-unit slow tests (e.g. the search_trgm override pin) never touch the
+    # DB, and forcing a TestClient on them made the FIRST slow test of the full
+    # CI suite hang in asyncpg.create_pool for 60 s (the DB is under load after
+    # ~12 min of suite time). getfixturevalue keeps the dependency lazy;
+    # request.fixturenames tells us whether client/dbq are in effect.
+    if "client" in request.fixturenames:
+        client = request.getfixturevalue("client")
+        from service.config import settings
 
-    ro = settings.get_v2_db()
-    if not _V2_POOL_RAISED:
-        ro.statement_timeout_ms = 15000
+        ro = settings.get_v2_db()
+        if not _V2_POOL_RAISED:
+            ro.statement_timeout_ms = 15000
 
-        async def _rebuild():
-            await ro.close()
-            await ro.connect()
+            async def _rebuild():
+                await ro.close()
+                await ro.connect()
 
-        # Rebuild ONCE on the app's event loop (the TestClient portal) so the
-        # pool's connections belong to the loop the requests run on. Rebuilding
-        # per slow test exhausted the test DB's connections (create_pool timed
-        # out at 60 s); one rebuild per session is enough — the pool stays at
-        # 15 s for the rest of the run.
-        client.portal.call(_rebuild)
-        _V2_POOL_RAISED = True
+            # Rebuild ONCE on the app's event loop (the TestClient portal) so
+            # the pool's connections belong to the loop the requests run on.
+            # Rebuilding per slow test exhausted the test DB's connections
+            # (create_pool timed out at 60 s); one rebuild per session is
+            # enough — the pool stays at 15 s for the rest of the run.
+            client.portal.call(_rebuild)
+            _V2_POOL_RAISED = True
     yield
     _SLOW_TIMEOUT_MS = None
