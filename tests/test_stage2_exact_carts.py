@@ -162,9 +162,18 @@ def test_stage2_exact_carts(slow_client, dbq, monkeypatch, tmp_path):
             # statement_timeout and the basket answers 503. Retry ONLY that
             # transient timeout response (Luna #640 r2) — a genuine 500/504
             # fails here immediately and can never be hidden by a retry.
+            # Luna #640 r3: scope the retry to the transient-timeout 503 detail
+            # so a PERSISTENT timeout (or any other 503) is not hidden — a
+            # non-timeout 503 breaks out and fails the first attempt.
             r = slow_client.post(URL, json={"town": town, "lines": cart["lines"]})
             for _attempt in range(3):
                 if r.status_code != 503:
+                    break
+                try:
+                    detail = r.json().get("detail")
+                except ValueError:
+                    detail = None
+                if detail != "Basket comparison timed out":
                     break
                 r = slow_client.post(URL, json={"town": town, "lines": cart["lines"]})
             assert r.status_code == 200, (
