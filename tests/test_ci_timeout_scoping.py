@@ -34,7 +34,9 @@ def test_the_bulk_pytest_step_is_the_full_suite_without_override():
 def test_conftest_raises_timeout_for_slow_marked_tests():
     # The full-suite run only works because conftest raises statement_timeout
     # to 15 s for ``slow``-marked tests (the slow CI modules).
-    conftest = (Path(__file__).resolve().parents[1] / "tests" / "conftest.py").read_text()
+    conftest = (
+        Path(__file__).resolve().parents[1] / "tests" / "conftest.py"
+    ).read_text()
     assert "slow" in conftest and "15000" in conftest
     assert "SLOW_MODULES" in conftest
 
