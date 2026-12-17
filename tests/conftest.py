@@ -113,14 +113,16 @@ def client(v2_dsn):
     # Shape tests issue many requests; the threat tests build their own tiny
     # limiter when they need 429s.
     settings.v2_rate_limit_per_min = 100_000
-    # Luna FIX (cr#669): the v2 pool stays at the PRODUCTION statement_timeout
-    # (2 s, plan-v2 §11) unless CJENA_V2_TEST_TIMEOUT_MS is set. The CI test DB
-    # is slow/under load, so the stage2 multi-line basket query and the
+    # Luna FIX (cr#669 r3): the v2 pool is built at the PRODUCTION
+    # statement_timeout (2 s, plan-v2 §11) for EVERY test. The CI test DB is
+    # slow/under load, so the stage2 multi-line basket query and the
     # search_trgm issue queries intermittently exceed 2 s -> asyncpg
-    # QueryTimeoutError. Those slow groups run in their own pytest process with
-    # CJENA_V2_TEST_TIMEOUT_MS=15000 (see .github/workflows/ci.yml); every other
-    # test still exercises the 2 s production timeout, so a latency regression
-    # fails the shared pool as before.
+    # QueryTimeoutError; the ``slow`` marker (pytest_collection_modifyitems +
+    # slow_statement_timeout) raises those modules to 15 s by rebuilding the
+    # pool once for them, inside every pytest run. No process-wide override:
+    # a global CJENA_V2_TEST_TIMEOUT_MS here leaked 15 s into the shared pool
+    # for the rest of the step, so non-slow tests lost the 2 s production
+    # check. The env var remains a local/manual escape hatch (unset -> 2 s).
     settings.v2_statement_timeout_ms = int(
         os.getenv("CJENA_V2_TEST_TIMEOUT_MS", "2000")
     )
