@@ -314,14 +314,18 @@ def pytest_collection_modifyitems(config, items):
             item.add_marker(pytest.mark.slow)
 
 
-def _close_pool_on_its_loop(old_pool, build_loop):
+async def _close_pool_on_its_loop(old_pool, build_loop):
     """Close ``old_pool`` on the loop its connections were built on.
 
     asyncpg pool connections carry protocol waiters bound to the loop that
     created them; closing the pool from a DIFFERENT loop raises "Future
     attached to a different loop" / "Event loop is closed" (CI build job,
-    Luna cr#681 r3). Run the close on ``build_loop`` when it is still running;
-    otherwise detach the pool and let its connections be reclaimed."""
+    Luna cr#681 r3). Luna cr#681 r6: AWAIT the close when the caller runs on
+    ``build_loop`` (the portal rebuild path) so the old connections are gone
+    before later tests create theirs — fire-and-forget left up to 20 old
+    connections open while the new pool's connections accumulated, risking the
+    DB connection cap. When the caller is on a different (still-running) loop,
+    schedule on the owning loop and do not block it; otherwise detach."""
     import asyncio
 
     async def _close():
@@ -341,11 +345,11 @@ def _close_pool_on_its_loop(old_pool, build_loop):
         # Do not block the caller; fire-and-forget, exceptions surface in GC.
         fut.add_done_callback(lambda f: f.exception() if not f.cancelled() else None)
         return
-    if running is not None:
-        running.create_task(_close())
-        return
-    # No live loop available: detach; asyncpg reclaims on GC.
-    old_pool._should_close = True
+    # Caller runs on (or shares) the owning loop: await the close inline.
+    await _close()
+    # No live loop available: nothing can run the close. asyncpg's Pool has no
+    # __dict__ (slots), so a detach flag cannot be set; the connections die with
+    # the loop and the server reclaims them on socket close.
 
 
 @pytest.fixture(autouse=True)
@@ -395,7 +399,7 @@ def slow_statement_timeout(request):
                     old_pool = ro._pool
                     ro._pool = new_pool
                     if old_pool is not None:
-                        _close_pool_on_its_loop(old_pool, build_loop)
+                        await _close_pool_on_its_loop(old_pool, build_loop)
                     return
 
             client.portal.call(_restore)
@@ -447,7 +451,7 @@ def slow_statement_timeout(request):
                     old_pool = ro._pool
                     ro._pool = new_pool
                     if old_pool is not None:
-                        _close_pool_on_its_loop(old_pool, build_loop)
+                        await _close_pool_on_its_loop(old_pool, build_loop)
                     return
 
             # Rebuild ONCE on the app's event loop (the TestClient portal) so
