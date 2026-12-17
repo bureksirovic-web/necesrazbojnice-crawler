@@ -124,6 +124,21 @@ def client(v2_dsn):
     settings.v2_statement_timeout_ms = int(
         os.getenv("CJENA_V2_TEST_TIMEOUT_MS", "2000")
     )
+    # cr#669: the CI test DB is a single postgres:16 container at the default
+    # max_connections=100. The production-shaped pools (v2 budget 40 -> min=max=40,
+    # main db 5-20, reg 1-5) plus the ~99 direct asyncpg.connect test sites and
+    # the warm-up pool exhaust the cap (TooManyConnectionsError "sorry, too many
+    # clients already", measured on the full-suite run). Size the pools down for
+    # the test session: TestClient is single-worker and serial, so a small pool is
+    # served from idle holders; the direct connects are short-lived. 40+20+5+head-
+    # room stays under 100.
+    settings.v2_db_connection_budget = 20
+    settings.v2_db_min_connections = 5
+    settings.v2_db_max_connections = 20
+    settings.db_min_connections = 2
+    settings.db_max_connections = 8
+    settings.reg_db_min_connections = 1
+    settings.reg_db_max_connections = 3
 
     # Any module imported during collection (e.g. tests/service/db imports
     # service.db.import, whose module level calls settings.get_db()) may have
