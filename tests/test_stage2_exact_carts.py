@@ -92,34 +92,21 @@ def _synthetic_control_zip(tmp_path):
     return str(zpath)
 
 
-@pytest.fixture(scope="module")
-def slow_client(v2_dsn):
-    """A TestClient with a raised httpx timeout, scoped to this suite only.
+@pytest.fixture
+def slow_client(client):
+    """Raise the shared client's httpx timeout for THIS module only.
 
     Luna #640 r2: the shared conftest client keeps httpx's 5 s default so a
     stall in any other endpoint still fails fast. This suite issues ~63
     town-scoped basket requests against the seeded DB; under loaded CI a single
-    request can exceed 5 s, so only here the timeout is raised."""
-    from service.config import settings
-
-    settings.v2_db_dsn = v2_dsn
-    settings.db_dsn = v2_dsn
-    settings.skip_create_tables = True
-    settings.v2_rate_limit_per_min = 100_000
-    settings._db = None
-    settings._v2_db = None
-
+    request can exceed 5 s, so only here the timeout is raised — then restored,
+    leaving every other endpoint at the 5 s default."""
     import httpx
-    from fastapi.testclient import TestClient
 
-    import service.main as main
-
-    main.db = settings.get_db()
-    main.v2_db = settings.get_v2_db()
-
-    with TestClient(main.app) as c:
-        c.timeout = httpx.Timeout(60.0)
-        yield c
+    old = client.timeout
+    client.timeout = httpx.Timeout(60.0)
+    yield client
+    client.timeout = old
 
 
 def test_stage2_exact_carts(slow_client, dbq, monkeypatch, tmp_path):

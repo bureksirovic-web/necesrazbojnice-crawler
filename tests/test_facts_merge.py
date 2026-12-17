@@ -706,11 +706,15 @@ def test_prod_gate_requires_every_overlay_input(capsys):
     with pytest.raises(SystemExit) as exc:
         merge.main(
             [
-                "--dsn", "postgresql:///cjena",
+                "--dsn",
+                "postgresql:///cjena",
                 "--prod",
-                "--leaf", "leaf.tsv",
-                "--qwen", "kind_qwen.tsv",
-                "--overrides", "overrides.tsv",
+                "--leaf",
+                "leaf.tsv",
+                "--qwen",
+                "kind_qwen.tsv",
+                "--overrides",
+                "overrides.tsv",
                 "--no-pack",
             ]
         )
