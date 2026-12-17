@@ -885,6 +885,57 @@ class RetailEligibility:
     def quotes(self, rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
         return [quote for row in rows if (quote := self.quote(row)) is not None]
 
+    def label(self, row: dict[str, Any]) -> str:
+        """#679 AC2: the dominant rejection reason of an ineligible row.
+
+        Mirrors ``quote``'s rejection order: an undated/stale/zero-priced
+        observation is ``stale``, a wholesale-case row/listing/pack is
+        ``wholesale``, a conditional promotion without an independently
+        payable price is ``conditional``. Used only to LABEL listed losers;
+        the eligibility decision itself stays ``quote``.
+        """
+        observed = row.get("price_date")
+        if (
+            observed is None
+            or not 0 <= (self.as_of - observed).days <= 7
+            or row.get("eff_price") is None
+            or row["eff_price"] <= 0
+        ):
+            return "stale"
+        if row.get("wholesale_case"):
+            return "wholesale"
+        cp_id = row["chain_product_id"]
+        reviewed = self.packs.get(cp_id)
+        if reviewed and reviewed.wholesale_case:
+            return "wholesale"
+        cp = self.listings.get(cp_id)
+        if cp is None and self.listings:
+            return "wholesale"
+        cp = cp or {}
+        if not is_payable_retail(
+            cp.get("name"),
+            cp.get("wholesale_case", False),
+            True,
+            reviewed=reviewed is not None,
+        ):
+            return "wholesale"
+        chain = self.chain_by_store.get(row["store_id"]) or self.chain_by_id.get(
+            cp.get("chain_id", -1)
+        )
+        if not reviewed and cp:
+            canonical = _pack(
+                cp.get("name") or "",
+                cp.get("quantity"),
+                cp.get("unit"),
+                chain,
+                chain == "pivac" and is_missing_or_fallback_unit_price(row),
+            )
+            if canonical.wholesale_case:
+                return "wholesale"
+        if _is_conditional_sale(row.get("special_sale_type")):
+            return "conditional"
+        return "stale"
+
     def quote(self, row: dict[str, Any]) -> dict[str, Any] | None:
         """Return the payable quote without changing the source observation."""
         observed = row.get("price_date")

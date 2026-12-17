@@ -3731,6 +3731,9 @@ async def _build_products_response(
     )
     chain_id_to_code = await _chain_id_to_code()
     eligible = None
+    # #679 AC2: ineligible observations are LISTED (not vanished) with a
+    # label, alongside the eligible winners assembled below.
+    ineligible: list[tuple[dict[str, Any], str]] = []
     if with_akcija or town_slug is not None:
         # Scan detail and town search share the basket's eligible minimum.
         # Filter before a local price can suppress an eligible nearby offer.
@@ -3738,7 +3741,13 @@ async def _build_products_response(
         eligible = RetailEligibility(
             date, listings, await _reviewed_packs(sorted(listings)), chain_id_to_code
         )
-        quotes = eligible.quotes(latest)
+        quotes: list[dict[str, Any]] = []
+        for row in latest:
+            quote = eligible.quote(row)
+            if quote is None:
+                ineligible.append((row, eligible.label(row)))
+            else:
+                quotes.append(quote)
         if rejected is not None and len(quotes) < len(latest):
             # Preserve catalogue-only matches. Refill only when filtering
             # removed every quote for a previously priced product.
@@ -3830,7 +3839,59 @@ async def _build_products_response(
         canonical_names=canonical_names,
         national_product_ids=national_product_ids,
         packs_by_cp=packs_by_cp,
+        ineligible_rows=ineligible,
     )
+
+
+def _ineligible_chain_rows(
+    cps: list[dict[str, Any]],
+    ineligible_rows: list[tuple[dict[str, Any], str]],
+    chain_id_to_code: dict[int, str],
+    ean: str | None,
+) -> list[dict[str, Any]]:
+    """#679 AC2: one listed row per (store_id, ean) for ineligible rows.
+
+    Additive sibling of the eligible chain rows: the LOSING observation's
+    raw price and price_date plus the dominant ``eligibility`` label
+    (stale/wholesale/conditional), so a client can see why an offer lost.
+    The cheapest ineligible observation per key wins, mirroring
+    ``_cheapest_price_rows``' ranking. The eligible headline rows never
+    change — these entries are extra.
+    """
+    cp_by_id = {cp["id"]: cp for cp in cps}
+    best: dict[tuple[int, Any], tuple[dict[str, Any], str, dict[str, Any]]] = {}
+    for row, label in ineligible_rows:
+        cp = cp_by_id.get(row["chain_product_id"])
+        if cp is None:
+            continue
+        key = (row["store_id"], ean if ean else cp["code"])
+        rank = (row.get("eff_price") or 0, row["chain_product_id"])
+        current = best.get(key)
+        if current is None or rank < (
+            current[0].get("eff_price") or 0,
+            current[0]["chain_product_id"],
+        ):
+            best[key] = (row, label, cp)
+    out: list[dict[str, Any]] = []
+    for row, label, cp in best.values():
+        code = chain_id_to_code.get(cp["chain_id"], "unknown")
+        out.append(
+            {
+                "chain": code,
+                "chain_name": chain_display_name(code),
+                "code": cp["code"],
+                "name": cp["name"],
+                "store_id": row["store_id"],
+                "eligibility": label,
+                "min_price": _f(row.get("eff_price")),
+                "price_date": (
+                    row["price_date"].isoformat() if row.get("price_date") else None
+                ),
+                "wholesale_case": bool(row.get("wholesale_case")),
+            }
+        )
+    out.sort(key=lambda r: (r["chain"], r["store_id"], r["code"]))
+    return out
 
 
 def _assemble_products(
@@ -3850,6 +3911,7 @@ def _assemble_products(
     canonical_names: dict[str, tuple[str, str | None]] | None = None,
     national_product_ids: frozenset[int] = frozenset(),
     packs_by_cp: dict[int, OfferPack] | None = None,
+    ineligible_rows: list[tuple[dict[str, Any], str]] | None = None,
 ) -> list[dict[str, Any]]:
     listings_by_product: dict[int, list[dict[str, Any]]] = {}
     for cp in cp_rows:
@@ -3890,6 +3952,13 @@ def _assemble_products(
         )
         chains_rows = [row for code in sorted(grouped) for row in grouped[code]]
         payload = _product_payload(product, chains_rows)
+        # #679 AC2: additive sibling list — ineligible observations stay
+        # visible with their label and raw price/date; absent when every
+        # observation of the group was eligible (shape unchanged then).
+        if ineligible_rows:
+            listed = _ineligible_chain_rows(cps, ineligible_rows, chain_id_to_code, ean)
+            if listed:
+                payload["ineligible"] = listed
         # cr#578: the private product id survives EAN grouping so the facts
         # ranker can look the group up in product_facts; stripped before
         # serialization together with the other private search fields.

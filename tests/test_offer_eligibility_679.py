@@ -505,3 +505,145 @@ def test_search_refills_rejected_page_before_nearby(monkeypatch, fresh_store, re
     assert product["ean"] == SECOND_EAN
     assert product["chains"][0]["min_price"] == 3
     assert product["has_town_offer"] == (fresh_store == 11)
+
+
+def _detail_client(monkeypatch, rows, name_202, packs=None):
+    product = {
+        "id": 501,
+        "ean": EAN,
+        "brand": None,
+        "unit": "kg",
+        "quantity": "0.5",
+        "name": "BRAŠNO 500 g",
+    }
+    listings = [
+        dict(
+            product,
+            id=cp_id,
+            name=name_202 if cp_id == 202 else product["name"],
+            chain_id=1,
+            product_id=501,
+            code=str(cp_id),
+            category=None,
+        )
+        for cp_id in EAN_BY_CP
+    ]
+    db = _scripted_basket_db(rows)
+    db.script[:0] = [
+        ("FROM public.products", [product]),
+        ("FROM public.chain_products", listings),
+        ("FROM public.prices", []),
+        ("cjena.chain_latest_price", []),
+    ]
+    monkeypatch.setattr(v2, "_v2db", lambda: db)
+    monkeypatch.setattr(v2, "_latest_prices", AsyncMock(return_value=rows))
+    monkeypatch.setattr(v2, "_canonical_names_for_products", AsyncMock(return_value={}))
+    monkeypatch.setattr(v2, "fetch_product_info", AsyncMock(return_value=None))
+    monkeypatch.setattr(v2, "pack_for", AsyncMock(return_value=packs or []))
+    monkeypatch.setenv("SCAN_ALIAS", "0")
+    app = FastAPI()
+    app.include_router(v2.router, prefix="/v2")
+    app.dependency_overrides[v2.enforce_rate_limit] = lambda: None
+    return TestClient(app)
+
+
+def test_stale_offer_is_listed_with_label_and_raw_values(monkeypatch):
+    # #679 AC2: the ineligible offer no longer vanishes — it is listed with
+    # its dominant reason and its RAW price/date, while the eligible offer
+    # keeps the headline.
+    today = dt.date.today()
+    stale_date = today - dt.timedelta(days=8)
+    rows = [
+        _row(202, 7, Decimal("1"), price_date=stale_date),
+        _row(
+            101,
+            7,
+            Decimal("3"),
+            price_date=today - dt.timedelta(days=7),
+            special_sale_type="AKCIJA",
+        ),
+    ]
+    client = _detail_client(monkeypatch, rows, "BRAŠNO 500 g")
+    detail = client.get(f"/v2/products/{EAN}/").json()
+    (chain,) = detail["chains"]
+    assert chain["min_price"] == 3 and chain["code"] == "101"
+    (entry,) = detail["ineligible"]
+    assert entry["eligibility"] == "stale"
+    assert entry["min_price"] == 1
+    assert entry["price_date"] == stale_date.isoformat()
+    assert entry["store_id"] == 7
+
+
+def test_wholesale_case_offer_is_listed_with_label(monkeypatch):
+    today = dt.date.today()
+    rows = [
+        _row(202, 7, Decimal("1"), price_date=today),
+        _row(
+            101,
+            7,
+            Decimal("3"),
+            price_date=today - dt.timedelta(days=7),
+            special_sale_type="AKCIJA",
+        ),
+    ]
+    client = _detail_client(monkeypatch, rows, "BRAŠNO 500 g GASTRO 4/1")
+    detail = client.get(f"/v2/products/{EAN}/").json()
+    (chain,) = detail["chains"]
+    assert chain["min_price"] == 3
+    (entry,) = detail["ineligible"]
+    assert entry["eligibility"] == "wholesale"
+    assert entry["min_price"] == 1
+    assert entry["price_date"] == today.isoformat()
+
+
+def test_conditional_offer_is_listed_with_label(monkeypatch):
+    today = dt.date.today()
+    rows = [
+        _row(202, 7, Decimal("1"), price_date=today, special_sale_type="2+1"),
+        _row(
+            101,
+            7,
+            Decimal("3"),
+            price_date=today - dt.timedelta(days=7),
+            special_sale_type="AKCIJA",
+        ),
+    ]
+    client = _detail_client(monkeypatch, rows, "BRAŠNO 500 g")
+    detail = client.get(f"/v2/products/{EAN}/").json()
+    assert detail["chains"][0]["min_price"] == 3
+    (entry,) = detail["ineligible"]
+    assert entry["eligibility"] == "conditional"
+
+
+def test_all_eligible_group_has_no_ineligible_key(monkeypatch):
+    today = dt.date.today()
+    rows = [
+        _row(101, 7, Decimal("3"), price_date=today - dt.timedelta(days=7)),
+    ]
+    client = _detail_client(monkeypatch, rows, "BRAŠNO 500 g")
+    detail = client.get(f"/v2/products/{EAN}/").json()
+    assert detail["chains"][0]["min_price"] == 3
+    assert "ineligible" not in detail
+
+
+def test_town_search_lists_ineligible_offers(offers, monkeypatch):
+    # Search shares _build_products_response, so the additive labels ride
+    # along on town-scoped search results too.
+    client, rows = offers
+    monkeypatch.setattr(v2._lemma_lookup, "ensure_loaded", AsyncMock(return_value={}))
+    monkeypatch.setattr(
+        v2, "_town_store_rows", AsyncMock(return_value=[{"store_id": 7}])
+    )
+    monkeypatch.setattr(
+        v2, "_search_matched_product_ids", AsyncMock(return_value=[(501, 0.9)])
+    )
+    search = client.get(
+        "/v2/search/", params={"town": "zagreb", "q": "brasno", "limit": 1}
+    ).json()
+    (product,) = search["products"]
+    assert product["chains"][0]["min_price"] == 3
+    (entry,) = product["ineligible"]
+    cheap = rows[0]
+    assert entry["store_id"] == cheap["store_id"]
+    assert entry["min_price"] == float(cheap["eff_price"])
+    assert entry["eligibility"] in {"stale", "wholesale", "conditional"}
