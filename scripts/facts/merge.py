@@ -463,9 +463,27 @@ def _read_qwen_union(
         with pass2.open(encoding="utf-8") as fh:
             for line in fh:
                 if line.strip():
-                    decision = json.loads(line)
+                    # Luna #640 r2: one malformed row must not crash the merge
+                    # before facts load — skip (and report) bad JSON and bad
+                    # product IDs instead.
+                    try:
+                        decision = json.loads(line)
+                    except json.JSONDecodeError:
+                        print(
+                            f"Skipping malformed Qwen decision row: {line!r}",
+                            file=sys.stderr,
+                        )
+                        continue
+                    try:
+                        pid = int(decision["product_id"])
+                    except (KeyError, TypeError, ValueError):
+                        print(
+                            f"Skipping Qwen decision with invalid product_id: {decision!r}",
+                            file=sys.stderr,
+                        )
+                        continue
                     if _rejected(decision):
-                        rejected.add(int(decision["product_id"]))
+                        rejected.add(pid)
     except FileNotFoundError:
         print(f"Skipping missing Qwen decisions: {pass2}", file=sys.stderr)
     for pid in rejected:

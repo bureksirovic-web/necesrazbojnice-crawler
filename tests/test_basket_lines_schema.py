@@ -11,6 +11,7 @@ conditional=False. A ``complete=True`` store must carry a non-null total.
 
 from __future__ import annotations
 
+import asyncio
 import copy
 from decimal import Decimal
 
@@ -349,6 +350,18 @@ def test_basket_timeout_group_maps_to_503_not_500():
     # the case the old `split(QueryCanceledError)[1] is None` guard missed.
     assert bl._basket_group_is_timeout(
         ExceptionGroup("g", [QueryCanceledError("c"), TimeoutError("t")])
+    )
+    # Luna #640 r2: a cancelled sibling (asyncio.CancelledError) mixed with the
+    # query timeout is still timeout-driven -> 503, not an unhandled 500.
+    # CancelledError is a BaseException, so the TaskGroup surfaces a
+    # BaseExceptionGroup — the classifier must accept that too.
+    assert bl._basket_group_is_timeout(
+        BaseExceptionGroup(
+            "g", [QueryCanceledError("c"), TimeoutError("t"), asyncio.CancelledError()]
+        )
+    )
+    assert bl._basket_group_is_timeout(
+        BaseExceptionGroup("g", [asyncio.CancelledError(), TimeoutError("t")])
     )
     # A genuine non-timeout error -> re-raised (500).
     assert not bl._basket_group_is_timeout(

@@ -646,6 +646,34 @@ def test_retry_confirmation_replaces_equal_confidence_quarantine(tmp_path):
     assert overlay[1]["leaf"] == "voce.banane"
 
 
+def test_pass2_malformed_rows_are_skipped_not_fatal(tmp_path):
+    # Luna #640 r2: one malformed pass-2 row must not crash the merge before
+    # facts load — bad JSON, a missing product_id and a non-integer id are
+    # skipped (reported), while a valid rejection in the same file still vetoes.
+    header = "product_id\tleaf\tconfidence\treview_status\tsource\n"
+    base = tmp_path / "kind_qwen.tsv"
+    base.write_text(
+        header + "1\tvoce.banane\t0.9\tpublished\tqwen\n"
+        "2\tmeso.piletina\t0.9\tpublished\tqwen\n"
+    )
+    pass2 = tmp_path / "verify-pass2.jsonl"
+    pass2.write_text(
+        "{not json\n"
+        '{"match": false}\n'
+        '{"product_id": "abc", "match": false}\n'
+        '{"product_id": 2, "match": false}\n'
+    )
+    overlay = merge._read_qwen_union(
+        base,
+        tmp_path / "kind_qwen_v3.tsv",
+        tmp_path / "kind_qwen_v4.tsv",
+        tmp_path / "kind_qwen_verified.tsv",
+        pass2,
+    )
+    assert overlay[1]["leaf"] == "voce.banane"  # untouched by the bad rows
+    assert 2 not in overlay  # the valid rejection still applies
+
+
 def test_custom_overlay_paths_and_missing_files(tmp_path, monkeypatch, capsys):
     args = _seed_inputs(tmp_path)
     retry = tmp_path / "custom-retry.tsv"

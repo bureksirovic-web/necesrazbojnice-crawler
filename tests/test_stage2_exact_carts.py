@@ -159,13 +159,14 @@ def test_stage2_exact_carts(slow_client, dbq, monkeypatch, tmp_path):
         for town in TOWNS:
             expected = artifact["carts"][cart["id"]][town]
             # Loaded CI runners: a seeded trgm statement can exceed the 2 s
-            # statement_timeout and the basket answers 503 (or a torn-down
-            # TaskGroup 500s). Retry transient server errors before asserting.
-            r = None
-            for attempt in range(4):
-                r = slow_client.post(URL, json={"town": town, "lines": cart["lines"]})
-                if r.status_code < 500:
+            # statement_timeout and the basket answers 503. Retry ONLY that
+            # transient timeout response (Luna #640 r2) — a genuine 500/504
+            # fails here immediately and can never be hidden by a retry.
+            r = slow_client.post(URL, json={"town": town, "lines": cart["lines"]})
+            for _attempt in range(3):
+                if r.status_code != 503:
                     break
+                r = slow_client.post(URL, json={"town": town, "lines": cart["lines"]})
             assert r.status_code == 200, (
                 f"{cart['id']} {town}: {r.status_code} {r.text[:200]}"
             )
