@@ -28,6 +28,7 @@ read-only" is enforced by the code surface, not by review alone.
 from __future__ import annotations
 
 import logging
+import os
 import re
 from collections.abc import Sequence
 from contextlib import asynccontextmanager, nullcontext
@@ -127,6 +128,13 @@ class ReadOnlyDatabase:
             # Keep the fixed eight-term staple statement in asyncpg's bounded
             # cache. Its shared search predicates exceed the 15 KiB default.
             max_cacheable_statement_size=64 * 1024,
+            # Luna #640 r2: keep asyncpg's 60 s default for live requests so a
+            # unavailable PostgreSQL fails fast, but loaded CI runners need a
+            # longer connect window (the postgres service container can exceed
+            # 60 s under load — tests/test_search_trgm.py and
+            # tests/test_stage2_exact_carts.py timed out on 2026-12-16 CI).
+            # Connect only — statement_timeout still bounds every query.
+            timeout=180 if os.environ.get("CI") else 60,
             server_settings=self._server_settings(),
         )
 

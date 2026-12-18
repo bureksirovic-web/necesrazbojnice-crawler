@@ -11,6 +11,7 @@ conditional=False. A ``complete=True`` store must carry a non-null total.
 
 from __future__ import annotations
 
+import asyncio
 import copy
 from decimal import Decimal
 
@@ -333,3 +334,37 @@ def test_conditional_token_ruling():
     assert bl._is_conditional_sale("Akcija") is False
     assert bl._is_conditional_sale(None) is False
     assert bl._is_conditional_sale(" Loyalty Club ") is True
+
+
+def test_basket_timeout_group_maps_to_503_not_500():
+    """cjena-crawler#638 (Luna FIX): a basket TaskGroup blowup driven by the
+    server statement_timeout is a transient 503 even when the cancelled
+    statement (QueryCanceledError) is mixed with bare TimeoutError siblings —
+    the old guard re-raised that mix as a 500, which is what loaded CI runners
+    hit on the seeded trgm queries."""
+    from asyncpg import QueryCanceledError
+
+    # Pure cancellation -> timeout (503).
+    assert bl._basket_group_is_timeout(ExceptionGroup("g", [QueryCanceledError("c")]))
+    # Cancellation + bare TimeoutError siblings -> still timeout (503). This is
+    # the case the old `split(QueryCanceledError)[1] is None` guard missed.
+    assert bl._basket_group_is_timeout(
+        ExceptionGroup("g", [QueryCanceledError("c"), TimeoutError("t")])
+    )
+    # Luna #640 r2: a cancelled sibling (asyncio.CancelledError) mixed with the
+    # query timeout is still timeout-driven -> 503, not an unhandled 500.
+    # CancelledError is a BaseException, so the TaskGroup surfaces a
+    # BaseExceptionGroup — the classifier must accept that too.
+    assert bl._basket_group_is_timeout(
+        BaseExceptionGroup(
+            "g", [QueryCanceledError("c"), TimeoutError("t"), asyncio.CancelledError()]
+        )
+    )
+    assert bl._basket_group_is_timeout(
+        BaseExceptionGroup("g", [asyncio.CancelledError(), TimeoutError("t")])
+    )
+    # A genuine non-timeout error -> re-raised (500).
+    assert not bl._basket_group_is_timeout(
+        ExceptionGroup("g", [QueryCanceledError("c"), ValueError("v")])
+    )
+    assert not bl._basket_group_is_timeout(ExceptionGroup("g", [ValueError("v")]))

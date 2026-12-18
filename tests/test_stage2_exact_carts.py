@@ -33,6 +33,8 @@ import zipfile
 from decimal import Decimal
 from pathlib import Path
 
+import pytest
+
 FIXTURE = Path(__file__).parent / "fixtures" / "stage2_exact_carts.json"
 ORACLE = Path("stage2-oracle.json")
 ARCHIVE = "/mnt/e/cjena/archive/2026-12-11.zip"
@@ -90,7 +92,24 @@ def _synthetic_control_zip(tmp_path):
     return str(zpath)
 
 
-def test_stage2_exact_carts(client, dbq, monkeypatch, tmp_path):
+@pytest.fixture
+def slow_client(client):
+    """Raise the shared client's httpx timeout for THIS module only.
+
+    Luna #640 r2: the shared conftest client keeps httpx's 5 s default so a
+    stall in any other endpoint still fails fast. This suite issues ~63
+    town-scoped basket requests against the seeded DB; under loaded CI a single
+    request can exceed 5 s, so only here the timeout is raised — then restored,
+    leaving every other endpoint at the 5 s default."""
+    import httpx
+
+    old = client.timeout
+    client.timeout = httpx.Timeout(60.0)
+    yield client
+    client.timeout = old
+
+
+def test_stage2_exact_carts(slow_client, dbq, monkeypatch, tmp_path):
     import service.basket_lines as bl
 
     monkeypatch.setattr(
@@ -139,7 +158,24 @@ def test_stage2_exact_carts(client, dbq, monkeypatch, tmp_path):
     for cart in carts:
         for town in TOWNS:
             expected = artifact["carts"][cart["id"]][town]
-            r = client.post(URL, json={"town": town, "lines": cart["lines"]})
+            # Loaded CI runners: a seeded trgm statement can exceed the 2 s
+            # statement_timeout and the basket answers 503. Retry ONLY that
+            # transient timeout response (Luna #640 r2) — a genuine 500/504
+            # fails here immediately and can never be hidden by a retry.
+            # Luna #640 r3: scope the retry to the transient-timeout 503 detail
+            # so a PERSISTENT timeout (or any other 503) is not hidden — a
+            # non-timeout 503 breaks out and fails the first attempt.
+            r = slow_client.post(URL, json={"town": town, "lines": cart["lines"]})
+            for _attempt in range(3):
+                if r.status_code != 503:
+                    break
+                try:
+                    detail = r.json().get("detail")
+                except ValueError:
+                    detail = None
+                if detail != "Basket comparison timed out":
+                    break
+                r = slow_client.post(URL, json={"town": town, "lines": cart["lines"]})
             assert r.status_code == 200, (
                 f"{cart['id']} {town}: {r.status_code} {r.text[:200]}"
             )
@@ -178,7 +214,9 @@ def test_stage2_exact_carts(client, dbq, monkeypatch, tmp_path):
     assert checked == 60, f"expected 60 cart×town results, checked {checked}"
 
     # --- explicit zero-complete town: Gornji Bogičevci ---------------------
-    r = client.post(URL, json={"town": "gornji-bogicevci", "lines": carts[0]["lines"]})
+    r = slow_client.post(
+        URL, json={"town": "gornji-bogicevci", "lines": carts[0]["lines"]}
+    )
     assert r.status_code == 200
     body = r.json()
     assert all(not s["complete"] for s in body["stores"]), (
@@ -191,7 +229,7 @@ def test_stage2_exact_carts(client, dbq, monkeypatch, tmp_path):
     cart20 = next(c for c in carts if c["id"] == "cart-20")
     for town in TOWNS:
         expected = artifact["carts"]["cart-20"][town]
-        r = client.post(URL, json={"town": town, "lines": cart20["lines"]})
+        r = slow_client.post(URL, json={"town": town, "lines": cart20["lines"]})
         assert r.status_code == 200
         body = r.json()
         live_complete = [s for s in body["stores"] if s["complete"]]

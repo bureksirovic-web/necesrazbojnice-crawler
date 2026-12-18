@@ -1748,6 +1748,22 @@ def _compute_split(
 # ---------------------------------------------------------------------------
 
 
+def _basket_group_is_timeout(exc: BaseExceptionGroup) -> bool:
+    """True when a basket TaskGroup blowup is timeout-driven.
+
+    A statement past the server statement_timeout is cancelled
+    (QueryCanceledError) and its siblings are torn down — some surface as a
+    bare TimeoutError, and a cancelled sibling surfaces as
+    asyncio.CancelledError (Luna #640 r2: a cancellation mixed with the
+    query timeout is still timeout-driven). If EVERY exception is one of
+    those, the request is a transient 503; a genuine non-timeout error is
+    re-raised (500)."""
+    _timeouts, others = exc.split(
+        (QueryCanceledError, TimeoutError, asyncio.CancelledError)
+    )
+    return others is None
+
+
 async def basket_lines_response(
     town: str, lines: list[Any], radius_km: float | None = None
 ) -> dict[str, Any]:
@@ -1806,8 +1822,16 @@ async def basket_lines_response(
                 key: group.create_task(ean_result(line))
                 for key, line in dict(zip(ean_keys, ean_lines)).items()
             }
-    except ExceptionGroup as exc:
-        if exc.split(QueryCanceledError)[1] is None:
+    except BaseExceptionGroup as exc:
+        # A statement that exceeds the server statement_timeout is cancelled
+        # (QueryCanceledError) and its TaskGroup siblings are torn down — some
+        # surface as a bare TimeoutError, and a cancelled sibling surfaces as
+        # asyncio.CancelledError (a BaseException, so the group is a
+        # BaseExceptionGroup — Luna #640 r2). Treat ANY timeout-driven blowup
+        # as a 503; only a genuine non-timeout error is re-raised. (Loaded CI
+        # runners make the seeded trgm queries exceed the 2 s budget, so this
+        # path is exercised under load.)
+        if _basket_group_is_timeout(exc):
             raise HTTPException(
                 status_code=503, detail="Basket comparison timed out"
             ) from exc
