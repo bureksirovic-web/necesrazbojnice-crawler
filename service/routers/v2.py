@@ -56,10 +56,10 @@ import os
 import re
 import time
 from collections import OrderedDict
-from collections.abc import Mapping, Sequence
+from collections.abc import Container, Mapping, Sequence
+from contextlib import AsyncExitStack, nullcontext
 from ipaddress import IPv4Address, IPv6Address, ip_address
 import unicodedata
-from contextlib import nullcontext
 from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 from pathlib import Path
 from typing import Annotated, Any, Literal
@@ -67,12 +67,14 @@ from typing import Annotated, Any, Literal
 from asyncpg import (
     InsufficientPrivilegeError,
     QueryCanceledError,
+    UndefinedColumnError,
     UndefinedTableError,
 )
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 from pydantic import BaseModel, BeforeValidator, Field
 
 from common.barcodes import (
+    MIN_ALIAS_CONFIDENCE,
     global_ean_key,
     is_degenerate_ean,
     normalize_barcode,
@@ -1270,6 +1272,7 @@ def _flag_payload(result: FlagResult) -> dict[str, Any]:
 def _chain_akcija(
     rows: list[dict[str, Any]],
     history_by_cp: dict[int, list[tuple[int | None, HistoryRow]]],
+    snapshot_day: dt.date | None = None,
 ) -> dict[str, Any] | None:
     """Fake-discount verdict for one chain's displayed akcija price (#104).
 
@@ -1313,12 +1316,23 @@ def _chain_akcija(
         candidates,
         key=lambda r: (r["eff_price"], -r["price_date"].toordinal(), r["store_id"]),
     )
+    # A published low spanning unreviewed days cannot be attributed to this
+    # pack. For such claims use only the branch's filtered history below.
+    reference_rows = rows
+    if snapshot_day is not None:
+        first_full_window = snapshot_day + dt.timedelta(days=HISTORY_WINDOW_DAYS)
+        reference_rows = [
+            r
+            for r in rows
+            if claim["price_date"] >= first_full_window
+            and r["price_date"] >= first_full_window
+        ]
     # #38 (F07): the branch's OWN published 30-day low first — the claim is
     # this branch's sale, so this branch's figures are the reference.
     claim_store = claim.get("store_id")
     store_published = [
         r["best_price_30"]
-        for r in rows
+        for r in reference_rows
         if r.get("store_id") == claim_store
         and r.get("best_price_30") is not None
         and r["best_price_30"] > 0
@@ -1328,7 +1342,7 @@ def _chain_akcija(
     # chain-wide published minimum is the only available evidence.
     published = [
         r["best_price_30"]
-        for r in rows
+        for r in reference_rows
         if r.get("best_price_30") is not None and r["best_price_30"] > 0
     ]
     chain_best = min(published) if published else None
@@ -1345,7 +1359,6 @@ def _chain_akcija(
             price_date=claim["price_date"],
             regular_price=claim.get("regular_price"),
             special_price=claim.get("special_price"),
-            best_price_30=claim.get("best_price_30"),
         ),
         history,
         best_price_30=reference_best,
@@ -1599,6 +1612,24 @@ def _aggregate_chains(
     out: dict[str, list[dict[str, Any]]] = {}
     for chain_id, rows in by_chain.items():
         code = chain_id_to_code.get(chain_id, "unknown")
+        # A resolved chain must quote only one barcode. An exact priced
+        # listing wins even if a retailer alias would be cheaper.
+        if any("alias_of" in cp_by_id[r["chain_product_id"]] for r in rows):
+            exact = [
+                r for r in rows if "alias_of" not in cp_by_id[r["chain_product_id"]]
+            ]
+            fallback = [
+                r
+                for r in rows
+                if "alias_of" in cp_by_id[r["chain_product_id"]]
+                and (r["eff_price"] or 0) > 0
+            ]
+            if any((r["eff_price"] or 0) > 0 for r in exact):
+                rows = exact
+            else:
+                rows = fallback or exact
+            if not rows:
+                continue
         if search_store_id is not None:
             branch_rows = [row for row in rows if row["store_id"] == search_store_id]
             if any(
@@ -1737,6 +1768,7 @@ def _aggregate_chains(
             "chain": code,
             "chain_name": chain_display_name(code),
             "code": head["code"],
+            **_alias_fields(head),
             "name": name,
             "raw_name": raw_name,
             "brand": head["brand"],
@@ -1828,7 +1860,7 @@ def _aggregate_chains(
                 )
             row.update(_offer_location(locations.get(representative["store_id"], {})))
         if history_by_cp is not None:
-            row["akcija"] = _chain_akcija(rows, history_by_cp)
+            row["akcija"] = _chain_akcija(rows, history_by_cp, head.get("snapshot_day"))
             if scan_detail:
                 # The promotion verdict may refer to a different store.
                 row["best_price_30"] = (
@@ -3044,6 +3076,14 @@ _PRODUCT_OFFER_ITEM_SCHEMA = {
     "properties": {
         **_OFFER_LOCATION_SCHEMA["properties"],
         **_CANONICAL_PACK_PROPERTIES,
+        "alias_of": {
+            "type": "string",
+            "description": "Requested canonical EAN, only on an aliased basket or product offer.",
+        },
+        "chain_ean": {
+            "type": "string",
+            "description": "Retailer barcode actually priced on an aliased offer.",
+        },
         "store_id": {
             "type": "integer",
             "description": "On priced search offers, ID of the branch supplying min_price.",
@@ -3393,22 +3433,25 @@ def _nearby_merge_rank(
     )
 
 
+def _eligible_offer(row: Mapping[str, Any], earliest: dt.date | None) -> bool:
+    """Only alias comparisons require positive prices and a reviewed date floor."""
+    if earliest is None:
+        return row["eff_price"] is not None
+    return (row["eff_price"] or 0) > 0 and row["price_date"] >= earliest
+
+
 async def _scan_missing_price_batches(
     candidates: list[dict[str, Any]],
-    pending: list[Any],
-    key_by_listing: dict[int, Any],
+    pending: dict[int, dict[Any, dt.date | None]],
     date: dt.date,
     include_unavailable: bool,
     stores: dict[int, dict[str, Any]],
-) -> list[dict[str, Any]]:
+) -> dict[Any, dict[str, Any]]:
     """The nearest-first batching price scan (cjena-crawler#272).
 
-    Extracted verbatim from ``_nearby_prices_for_missing`` so the #313
-    municipality widening can run the SAME scan on a second candidate set.
-    Batches are walked in order and a listing stops being queried once its
-    EAN has an offer somewhere (stop-when-resolved). ``stores`` maps every
-    candidate store_id to its row — ``rank`` reads ``distance_m`` from it,
-    so callers must register any candidate they pass in here.
+    Radius and municipality scans each start with the same missing keys.
+    A listing stays pending until all its requested keys have prices.
+    Register candidates in ``stores`` so ``rank`` can read their distances.
     """
     latest_row = _LATEST_LISTING_STORE_SQL.format(
         listing_id="listing.id", store_id="store.id", date="$2"
@@ -3419,12 +3462,8 @@ async def _scan_missing_price_batches(
         return _nearby_row_rank(stores, row)
 
     # Pick a concrete branch per item. Within that branch the cheapest listing
-    # wins, with stable IDs breaking ties. Batches are walked nearest-first and
-    # a listing stops being queried once its EAN has an offer somewhere, so a
-    # dense town is never scanned past the branch that first fills the gap
-    # (cjena-crawler#272: stop-when-resolved, hard ceiling NEARBY_STORE_CEILING).
+    # wins, with stable IDs breaking ties.
     nearest: dict[Any, dict[str, Any]] = {}
-    resolved: set[Any] = set()
     for start in range(0, len(candidates), NEARBY_STORE_BATCH_SIZE):
         if not pending:
             break
@@ -3442,19 +3481,30 @@ async def _scan_missing_price_batches(
               AND ($4::bool OR p.available IS DISTINCT FROM FALSE)
               AND {eff} IS NOT NULL
             """,
-            pending,
+            list(pending),
             date,
             batch_store_ids,
             include_unavailable,
         )
         for row in rows:
-            key = key_by_listing[row["chain_product_id"]]
-            current = nearest.get(key)
-            if current is None or rank(row) < rank(current):
-                nearest[key] = dict(row)
-            resolved.add(key)
-        pending = [cid for cid in pending if key_by_listing[cid] not in resolved]
-    return list(nearest.values())
+            for key, floor in pending[row["chain_product_id"]].items():
+                if not _eligible_offer(row, floor):
+                    continue
+                current = nearest.get(key)
+                if current is None or rank(row) < rank(current):
+                    nearest[key] = dict(row)
+        pending = _unpriced_keys(pending, nearest)
+    return nearest
+
+
+def _unpriced_keys(
+    targets: dict[int, dict[Any, dt.date | None]], priced: Container[Any]
+) -> dict[int, dict[Any, dt.date | None]]:
+    return {
+        cid: {key: floor for key, floor in keys.items() if key not in priced}
+        for cid, keys in targets.items()
+        if any(key not in priced for key in keys)
+    }
 
 
 async def _nearby_prices_for_missing(
@@ -3463,13 +3513,24 @@ async def _nearby_prices_for_missing(
     latest: list[dict[str, Any]],
     date: dt.date,
     include_unavailable: bool,
+    min_dates: dict[int, dt.date] | None = None,
+    aliases: Sequence[Mapping[str, Any]] = (),
 ) -> list[dict[str, Any]]:
-    priced = {
-        key_by_listing.get(row["chain_product_id"])
-        for row in latest
-        if row["eff_price"] is not None
+    # One listing can price both requested barcodes. A pre-review price
+    # resolves only the exact key, even across successive nearby batches.
+    targets = {
+        cid: {key: min_dates.get(cid) if min_dates else None}
+        for cid, key in key_by_listing.items()
     }
-    missing = [cid for cid, key in key_by_listing.items() if key not in priced]
+    for alias in aliases:
+        targets.setdefault(alias["id"], {})[alias["alias_of"]] = alias["snapshot_day"]
+    priced = {
+        key
+        for row in latest
+        for key, floor in targets.get(row["chain_product_id"], {}).items()
+        if _eligible_offer(row, floor)
+    }
+    missing = _unpriced_keys(targets, priced)
     if not missing:
         return []
     stores = await scope.nearby_stores()
@@ -3484,7 +3545,11 @@ async def _nearby_prices_for_missing(
         key=lambda row: (row["distance_m"], row["store_id"]),
     )[:NEARBY_STORE_CEILING]
     nearest = await _scan_missing_price_batches(
-        candidates, list(missing), key_by_listing, date, include_unavailable, stores
+        candidates,
+        missing,
+        date,
+        include_unavailable,
+        stores,
     )
     # cjena-crawler#313 part 2 (Luna FIX, PR #371): ALSO consider stores in
     # polygon-adjacent municipalities. Additive and fail-open. The widened
@@ -3529,8 +3594,7 @@ async def _nearby_prices_for_missing(
             stores[row["store_id"]] = row
         widened_hits = await _scan_missing_price_batches(
             widened,
-            list(missing),
-            key_by_listing,
+            missing,
             date,
             include_unavailable,
             stores,
@@ -3541,17 +3605,17 @@ async def _nearby_prices_for_missing(
             # (Luna FIX round 6, finding 1 — distance is only a tie-break),
             # so a farther adjacent store with a lower price replaces a
             # nearer, more expensive radius offer.
-            best: dict[Any, dict[str, Any]] = {}
-            for row in nearest + widened_hits:
-                key = key_by_listing[row["chain_product_id"]]
-                current = best.get(key)
+            for key, row in widened_hits.items():
+                current = nearest.get(key)
                 if current is None or (
                     _nearby_merge_rank(stores, row)
                     < _nearby_merge_rank(stores, current)
                 ):
-                    best[key] = row
-            nearest = list(best.values())
-    return nearest
+                    nearest[key] = row
+    # One price may have resolved both keys.
+    return list(
+        {(r["chain_product_id"], r["store_id"]): r for r in nearest.values()}.values()
+    )
 
 
 async def _canonical_names_for_products(
@@ -3608,6 +3672,87 @@ async def _canonical_names_for_products(
     return canonical_names
 
 
+def _alias_snapshot(resolve_aliases: bool = True):
+    """Keep both reviewed listing identities and all price reads on one import."""
+    if resolve_aliases and settings.v2_ean_aliases:
+        return _v2db().repeatable_read()
+    return nullcontext()
+
+
+async def _alias_listings(
+    eans: list[str], chains: list[str] | None
+) -> list[dict[str, Any]]:
+    """Resolve one hop to real listings, retaining the requested product identity."""
+    if not settings.v2_ean_aliases or not eans:
+        return []
+    try:
+        rows = await _v2db().fetch(
+            """
+            -- Luna #638 r5: the quoted listing is the retailer's chain_product
+            -- when the retailer barcode has a product row, else the reviewed
+            -- canonical (original) listing. A retailer barcode with NO product
+            -- row used to drop the whole alias (INNER JOIN), leaving the item
+            -- unknown/unpriced even though the canonical listing exists.
+            SELECT COALESCE(cp.id, original.id) AS id,
+                   COALESCE(cp.chain_id, original.chain_id) AS chain_id,
+                   requested.id AS product_id,
+                   COALESCE(cp.code, original.code) AS code,
+                   COALESCE(cp.name, original.name) AS name,
+                   COALESCE(cp.brand, original.brand) AS brand,
+                   COALESCE(cp.category, original.category) AS category,
+                   COALESCE(cp.unit, original.unit) AS unit,
+                   COALESCE(cp.quantity, original.quantity) AS quantity,
+                   a.canonical_ean AS alias_of, a.chain_ean, a.snapshot_day
+            FROM cjena.ean_alias a
+            LEFT JOIN public.products requested ON requested.ean = a.canonical_ean
+            LEFT JOIN public.products retailer ON retailer.ean = a.chain_ean
+            JOIN public.chains c ON c.code = a.chain
+            LEFT JOIN public.chain_products cp
+              ON cp.product_id = retailer.id AND cp.chain_id = c.id
+             AND cp.code = a.retailer_code
+             AND jsonb_build_array(cp.name, cp.brand, cp.quantity, cp.unit) = a.retailer_pack
+            LEFT JOIN public.chains source ON source.code = a.canonical_chain
+            LEFT JOIN public.chain_products original
+              ON original.product_id = requested.id AND original.chain_id = source.id
+             AND original.code = a.canonical_code
+             AND jsonb_build_array(original.name, original.brand, original.quantity, original.unit) = a.canonical_pack
+            WHERE (a.canonical_ean = ANY($1::text[]) OR a.chain_ean = ANY($1::text[]))
+              AND ($2::text[] IS NULL OR a.chain = ANY($2::text[]))
+              AND a.snapshot_day IS NOT NULL
+              AND a.confidence >= $3
+              -- Quote iff at least one real listing exists. The two listings
+              -- are a binding: when BOTH products exist, each side's fingerprint
+              -- must match (drift on either invalidates the alias). A product
+              -- absent on one side falls back to the other side's listing —
+              -- Luna #638 r5: a retailer barcode with no product row still
+              -- quotes the reviewed canonical listing, and vice versa.
+              AND (cp.id IS NOT NULL OR original.id IS NOT NULL)
+              AND (original.id IS NOT NULL OR requested.id IS NULL)
+              AND (cp.id IS NOT NULL OR retailer.id IS NULL)
+            """,
+            eans,
+            chains,
+            Decimal(str(MIN_ALIAS_CONFIDENCE)),
+            recoverable=True,
+        )
+    except (
+        UndefinedColumnError,
+        UndefinedTableError,
+        InsufficientPrivilegeError,
+        QueryCanceledError,
+        TimeoutError,
+    ):
+        logger.warning("EAN aliases unavailable, using exact listings only")
+        return []
+    return [dict(row) for row in rows]
+
+
+def _alias_fields(listing: Mapping[str, Any], ean: str | None = None) -> dict[str, str]:
+    if "alias_of" in listing and (ean is None or listing["alias_of"] == ean):
+        return {"alias_of": listing["alias_of"], "chain_ean": listing["chain_ean"]}
+    return {}
+
+
 async def _build_products_response(
     product_ids: list[int],
     date: dt.date,
@@ -3627,6 +3772,7 @@ async def _build_products_response(
     national_store_ids: list[int] | None = None,
     national_locations: dict[int, dict[str, Any]] | None = None,
     national_product_ids: frozenset[int] = frozenset(),
+    resolve_aliases: bool = False,
 ) -> list[dict[str, Any]]:
     """Assemble product payloads with per-chain town-scoped prices.
 
@@ -3660,103 +3806,119 @@ async def _build_products_response(
         )
         chain_ids = [r["id"] for r in rows]
 
-    products = await _v2db().fetch(
-        """
-        SELECT id, ean, brand, name, quantity, unit,
-               to_jsonb(products)->>'display_name' AS display_name
-        FROM public.products WHERE id = ANY($1::int[])
-        """,
-        product_ids,
-    )
-    products = [dict(p) for p in products]
-    cp_rows = await _v2db().fetch(
-        """
-        SELECT id, chain_id, product_id, code, name, brand, category, unit, quantity
-        FROM public.chain_products
-        WHERE product_id = ANY($1::int[])
-          AND ($2::int[] IS NULL OR chain_id = ANY($2::int[]))
-        """,
-        product_ids,
-        chain_ids,
-    )
-    cp_rows = [
-        dict(row)
-        for row in cp_rows
-        if listing_filter is None
-        or listing_filter.accepts(row["name"], row.get("category"))
-    ]
-    # RC7-T3a (#297) / RC7-T3b (#298): ONE batched identity query for the
-    # canonical display name — shared with the /products/list/ endpoint.
-    canonical_names = await _canonical_names_for_products(products)
-    # cr#507: a price row references its listing and its store
-    # independently, so a malformed reference can point a chain's listing
-    # at another chain's store; the ordinary path then attributes that
-    # foreign price as the chain minimum. Apply the SAME store-chain
-    # membership predicate the opt-in identity path already uses, on
-    # every path — validation is independent of identity enrichment.
-    latest = await _latest_prices(
-        [cp["id"] for cp in cp_rows],
-        date,
-        store_ids,
-        include_unavailable,
-        validate_store_chain=True,
-    )
-    locations = scope.stores if scope is not None else None
-    if scope is not None and search_store_id is None:
-        ean_by_id = {p["id"]: global_ean_key(p["ean"]) or p["id"] for p in products}
-        nearby_prices = await _nearby_prices_for_missing(
-            scope,
-            {row["id"]: ean_by_id[row["product_id"]] for row in cp_rows},
-            latest,
-            date,
-            include_unavailable,
+    async with _alias_snapshot(resolve_aliases):
+        products = await _v2db().fetch(
+            """
+            SELECT id, ean, brand, name, quantity, unit,
+                   to_jsonb(products)->>'display_name' AS display_name
+            FROM public.products WHERE id = ANY($1::int[])
+            """,
+            product_ids,
         )
-        if nearby_prices:
-            # Drop unpriced local rows for products now carrying a nearby offer.
-            nearby_listing_ids = {row["chain_product_id"] for row in nearby_prices}
-            nearby_items = {
-                ean_by_id[cp["product_id"]]
-                for cp in cp_rows
-                if cp["id"] in nearby_listing_ids
-            }
-            unpriced_listings = {
-                cp["id"]
-                for cp in cp_rows
-                if ean_by_id[cp["product_id"]] in nearby_items
-            }
-            latest = [
-                row
-                for row in latest
-                if row["chain_product_id"] not in unpriced_listings
-            ]
-            latest.extend(nearby_prices)
-            locations = (scope.nearby or {}) | scope.stores
-            if store_ids is not None:
-                store_ids = store_ids + [row["store_id"] for row in nearby_prices]
-    if national_locations and locations is not None:
-        # #544: national fallback stores rank below town/nearby locations.
-        locations = {**national_locations, **locations}
-    history_by_cp: dict[int, list[tuple[int | None, HistoryRow]]] | None = None
-    if with_akcija:
-        history_by_cp = {}
-        hist_rows = await _v2db().fetch(
-            _HISTORY_PRICES_SQL.format(eff=_EFF.format(a="p")),
+        products = [dict(p) for p in products]
+        cp_rows = await _v2db().fetch(
+            """
+            SELECT id, chain_id, product_id, code, name, brand, category, unit, quantity
+            FROM public.chain_products
+            WHERE product_id = ANY($1::int[])
+              AND ($2::int[] IS NULL OR chain_id = ANY($2::int[]))
+            """,
+            product_ids,
+            chain_ids,
+        )
+        cp_rows = [
+            dict(row)
+            for row in cp_rows
+            if listing_filter is None
+            or listing_filter.accepts(row["name"], row.get("category"))
+        ]
+        aliases = (
+            await _alias_listings([p["ean"] for p in products], chain_codes)
+            if resolve_aliases
+            else []
+        )
+        cp_rows.extend(aliases)
+        alias_days = {cp["id"]: cp["snapshot_day"] for cp in aliases}
+        # cr#507: a price row references its listing and its store
+        # independently, so a malformed reference can point a chain's listing
+        # at another chain's store; the ordinary path then attributes that
+        # foreign price as the chain minimum. Apply the SAME store-chain
+        # membership predicate the opt-in identity path already uses, on
+        # every path — validation is independent of identity enrichment.
+        latest = await _latest_prices(
             [cp["id"] for cp in cp_rows],
-            date - dt.timedelta(days=2 * HISTORY_WINDOW_DAYS),
             date,
             store_ids,
             include_unavailable,
+            validate_store_chain=True,
         )
-        for r in hist_rows:
-            # #38 (F07): keep the store attribution — the verdict must be
-            # built on the claimed branch's OWN history. Synthetic rows
-            # without store_id (tests) attribute as None and are kept.
-            history_by_cp.setdefault(r["chain_product_id"], []).append(
-                (
-                    r.get("store_id"),
-                    HistoryRow(price_date=r["price_date"], price=r["eff_price"]),
-                )
+        if alias_days:
+            latest = [
+                r
+                for r in latest
+                if r["chain_product_id"] not in alias_days
+                or _eligible_offer(r, alias_days[r["chain_product_id"]])
+            ]
+        locations = scope.stores if scope is not None else None
+        if scope is not None and search_store_id is None:
+            ean_by_id = {p["id"]: global_ean_key(p["ean"]) or p["id"] for p in products}
+            # Keep each chain's exact and fallback scans independent through
+            # batching and widening. _aggregate_chains chooses the exact offer.
+            keys: dict[int, Any] = {
+                cp["id"]: ean_by_id[cp["product_id"]] for cp in cp_rows
+            }
+            min_dates = {}
+            if aliases:
+                competing = {(cp["product_id"], cp["chain_id"]) for cp in aliases}
+                for cp in cp_rows:
+                    group = (cp["product_id"], cp["chain_id"])
+                    if group in competing:
+                        cid = cp["id"]
+                        keys[cid] = (*group, cid in alias_days)
+                        min_dates[cid] = alias_days.get(cid, dt.date.min)
+            nearby_prices = await _nearby_prices_for_missing(
+                scope, keys, latest, date, include_unavailable, min_dates
             )
+            if nearby_prices:
+                # Drop only the unpriced local rows for the resolved keys.
+                nearby_items = {keys[r["chain_product_id"]] for r in nearby_prices}
+                latest = [
+                    r for r in latest if keys[r["chain_product_id"]] not in nearby_items
+                ]
+                latest.extend(nearby_prices)
+                locations = (scope.nearby or {}) | scope.stores
+                if store_ids is not None:
+                    store_ids = store_ids + [row["store_id"] for row in nearby_prices]
+        if national_locations and locations is not None:
+            # #544: national fallback stores rank below town/nearby locations.
+            locations = {**national_locations, **locations}
+        history_by_cp: dict[int, list[tuple[int | None, HistoryRow]]] | None = None
+        if with_akcija:
+            history_by_cp = {}
+            hist_rows = await _v2db().fetch(
+                _HISTORY_PRICES_SQL.format(eff=_EFF.format(a="p")),
+                [cp["id"] for cp in cp_rows],
+                date - dt.timedelta(days=2 * HISTORY_WINDOW_DAYS),
+                date,
+                store_ids,
+                include_unavailable,
+            )
+            for r in hist_rows:
+                floor = alias_days.get(r["chain_product_id"])
+                if floor is not None and r["price_date"] < floor:
+                    continue
+                # #38 (F07): keep the store attribution — the verdict must be
+                # built on the claimed branch's OWN history. Synthetic rows
+                # without store_id (tests) attribute as None and are kept.
+                history_by_cp.setdefault(r["chain_product_id"], []).append(
+                    (
+                        r.get("store_id"),
+                        HistoryRow(price_date=r["price_date"], price=r["eff_price"]),
+                    )
+                )
+    # RC7-T3a (#297) / RC7-T3b (#298): ONE batched identity query for the
+    # canonical display name — shared with the /products/list/ endpoint.
+    canonical_names = await _canonical_names_for_products(products)
     chain_id_to_code = await _chain_id_to_code()
     # cr#597: ONE request-scoped reviewed-pack read keyed by the listings
     # that can actually be QUOTED — the chain_product_ids of the price rows
@@ -5560,6 +5722,7 @@ async def _product_detail(
         include_unavailable,
         with_akcija=True,
         store_meta=store_meta,
+        resolve_aliases=True,
     )
     if not products:
         raise HTTPException(
@@ -6182,7 +6345,13 @@ async def basket(
     if not ean_list:
         raise HTTPException(status_code=400, detail="At least one EAN is required")
     scan = len(ean_list) == 1 and os.getenv("SCAN_ALIAS") == "1"
-    async with _v2db().snapshot() if scan else nullcontext():
+    ean_aliases = settings.v2_ean_aliases
+
+    async with AsyncExitStack() as stack:
+        if scan:
+            await stack.enter_async_context(_v2db().snapshot())
+        if ean_aliases:
+            await stack.enter_async_context(_v2db().repeatable_read())
         return await _basket_prices(
             town, ean_list, chains, include_unavailable, scan, format
         )
@@ -6272,96 +6441,141 @@ async def _basket_prices(
     # name/quantity/unit are the pack inputs canonicalise_pack needs, so the
     # basket quotes the same canonical pack as /v2/search for the same
     # listing (parity rule, issue #285).
-    prod_rows = await _v2db().fetch(
-        "SELECT id, ean, name FROM public.products WHERE ean = ANY($1::text[])",
-        all_candidates,
-    )
-    ean_by_product = {r["id"]: r["ean"] for r in prod_rows}
-    found_eans = {r["ean"] for r in prod_rows}
-    unknown_eans = []
-    resolved_list: list[str] = []
-    for e in ean_list:
-        hit = next((c for c in cand_by_ean[e] if c in found_eans), None)
-        if hit is None:
-            unknown_eans.append(e)
-            resolved_list.append(e)  # raw key keeps the item visible, price null
-        else:
-            resolved_list.append(hit)
-    # Luna #652 r4 P2: equivalent scans ("03810806" and "0038000001086")
-    # resolve to the same barcode — deduplicate while preserving order so
-    # one product is never priced/counted twice in one basket.
-    ean_list = list(dict.fromkeys(resolved_list))
-    # Luna #652 r1 P1: keep only the SELECTED product row per scan — a
-    # raw/expanded UPC-E collision (both the EAN-8 and its UPC-A product
-    # existing) must not put offers for both candidates in one basket.
-    selected_eans = {e for e in ean_list if e in found_eans}
-    prod_rows = [r for r in prod_rows if r["ean"] in selected_eans]
-    ean_by_product = {r["id"]: r["ean"] for r in prod_rows}
-    product_name_by_ean = {r["ean"]: r.get("name") for r in prod_rows}
-
-    # Only expand a scan's one-item basket, never a multi-item list.
-    aliases: dict[int, dict[str, Any]] = {}
-    if scan and prod_rows:
-        aliases = await _scan_aliases(prod_rows[0]["id"], ean_list[0])
-        for pid, alias in aliases.items():
-            ean_by_product[pid] = alias["ean"]
-            product_name_by_ean[alias["ean"]] = alias["name"]
-
-    cp_rows = await _v2db().fetch(
-        """
-        SELECT id, chain_id, product_id, name, quantity, unit
-        FROM public.chain_products
-        WHERE product_id = ANY($1::int[])
-        """,
-        list(ean_by_product.keys()),
-    )
-    source_by_cp = {r["id"]: ean_by_product.get(r["product_id"]) for r in cp_rows}
-    # Collapse aliases for coverage and the basket item lookup (the scanned
-    # key). Pack parity and product metadata use the physical source.
-    ean_by_cp: dict[int, str | None] = (
-        {cp_id: ean_list[0] for cp_id in source_by_cp} if aliases else source_by_cp
-    )
-    cp_by_id = {r["id"]: r for r in cp_rows}
-
-    today = dt.date.today()
-    store_ids = [r["store_id"] for r in store_rows]
-    price_rows: list[dict[str, Any]] = []
-    if ean_by_cp:
-        price_rows = await _latest_prices(
-            list(ean_by_cp.keys()), today, store_ids, include_unavailable
+    async with _alias_snapshot():
+        prod_rows = await _v2db().fetch(
+            "SELECT id, ean, name FROM public.products WHERE ean = ANY($1::text[])",
+            all_candidates,
         )
+        ean_by_product = {r["id"]: r["ean"] for r in prod_rows}
+        found_eans = {r["ean"] for r in prod_rows}
+        # Luna #638: resolve EAN aliases for the REQUESTED candidate barcodes,
+        # not just exact products. A scanned canonical barcode with no product
+        # row of its own still resolves to its reviewed retailer listing, and
+        # the canonical EAN stays the basket item identity.
+        aliases = await _alias_listings(sorted(all_candidates), chain_filter)
+        alias_canonical_eans = {r["alias_of"] for r in aliases}
+        # Luna #638 r2: a REQUESTED retailer barcode (the alias's chain_ean)
+        # with no product row of its own resolves to the alias canonical —
+        # without this the alias never loads and the offer stays unknown.
+        alias_chain_to_canonical = {r["chain_ean"]: r["alias_of"] for r in aliases}
+        resolved_identity = found_eans | alias_canonical_eans
+        unknown_eans = []
+        resolved_list: list[str] = []
+        for e in ean_list:
+            hit = next((c for c in cand_by_ean[e] if c in resolved_identity), None)
+            if hit is None:
+                hit = alias_chain_to_canonical.get(e)
+            if hit is None:
+                unknown_eans.append(e)
+                resolved_list.append(e)  # raw key keeps the item visible, price null
+            else:
+                resolved_list.append(hit)
+        # Luna #652 r4 P2: equivalent scans ("03810806" and "0038000001086")
+        # resolve to the same barcode — deduplicate while preserving order so
+        # one product is never priced/counted twice in one basket.
+        ean_list = list(dict.fromkeys(resolved_list))
+        # Luna #652 r1 P1: keep only the SELECTED product row per scan — a
+        # raw/expanded UPC-E collision (both the EAN-8 and its UPC-A product
+        # existing) must not put offers for both candidates in one basket.
+        selected_eans = {e for e in ean_list if e in found_eans}
+        prod_rows = [r for r in prod_rows if r["ean"] in selected_eans]
+        ean_by_product = {r["id"]: r["ean"] for r in prod_rows}
+        product_name_by_ean = {r["ean"]: r.get("name") for r in prod_rows}
 
-    nearby_prices = await _nearby_prices_for_missing(
-        scope, ean_by_cp, price_rows, today, include_unavailable
-    )
-    # cjena-crawler#285 (RC3-T3a) + Luna FIX #7 (PR #383): the parity pool
-    # is the SAME row set a town-scoped /v2/search aggregates for this town
-    # — the town-scope latest prices plus the nearby gap-scan rows for EANs
-    # the town scope does not price. /v2/basket requires a town, so its
-    # parity fields must agree with /v2/search?town=X (and with
-    # /v2/products/{ean}/?town=X), never with the global-minimum variant:
-    # a chain minimum outside the town scope must not leak into the basket.
-    # Captured BEFORE the nearby-join replacement below rewrites price_rows
-    # (that replacement fetches ALL EANs at joined nearby stores, a superset
-    # of the gap scan, which would let out-of-town rows leak in).
-    parity_pool = list(price_rows) + nearby_prices
-    nearby = scope.nearby or {}
-    nearby_ids = dict.fromkeys(row["store_id"] for row in nearby_prices)
-    if nearby_ids:
-        # cjena-crawler#273 (RC1-T1b): the gap scan above prices nearby stores
-        # ONLY for the globally missing EANs, so a nearby store that carries
-        # the whole basket joined stores[] looking incomplete. Once a nearby
-        # store joins, fetch the latest price for ALL requested EANs there in
-        # ONE batched query; complete/total/ranking are computed from that
-        # full set. The partial gap-scan rows for these stores are a subset
-        # of the full fetch, so they are replaced, not appended.
-        joined_ids = list(nearby_ids)
-        full_nearby_prices = await _latest_prices(
-            list(ean_by_cp.keys()), today, joined_ids, include_unavailable
+        # Only expand a scan's one-item basket, never a multi-item list.
+        scan_aliases: dict[int, dict[str, Any]] = {}
+        if scan and prod_rows:
+            scan_aliases = await _scan_aliases(prod_rows[0]["id"], ean_list[0])
+            for pid, alias in scan_aliases.items():
+                ean_by_product[pid] = alias["ean"]
+                product_name_by_ean[alias["ean"]] = alias["name"]
+
+        cp_rows = await _v2db().fetch(
+            """
+            SELECT id, chain_id, product_id, name, quantity, unit
+            FROM public.chain_products
+            WHERE product_id = ANY($1::int[])
+            """,
+            list(ean_by_product.keys()),
         )
-        price_rows = [
-            row for row in price_rows if row["store_id"] not in nearby_ids
-        ] + full_nearby_prices
+        source_by_cp = {r["id"]: ean_by_product.get(r["product_id"]) for r in cp_rows}
+        # Collapse scan aliases for coverage and the basket item lookup (the
+        # scanned key). Pack parity and product metadata use the physical
+        # source. The EAN-alias feature's own ean_by_cp is built below.
+        ean_by_cp: dict[int, str | None] = (
+            {cp_id: ean_list[0] for cp_id in source_by_cp}
+            if scan_aliases
+            else source_by_cp
+        )
+        cp_by_id = {r["id"]: r for r in cp_rows}
+        alias_by_cp = {r["id"]: r["alias_of"] for r in aliases}
+        alias_days = {r["id"]: r["snapshot_day"] for r in aliases}
+        # A directly requested retailer barcode keeps its own price history.
+        # Restrict positive-only ranking to exact listings competing with an alias.
+        competing = {(r["chain_id"], r["alias_of"]) for r in aliases}
+        min_dates = {
+            cid: day for cid, day in alias_days.items() if cid not in ean_by_cp
+        }
+        if aliases:
+            min_dates.update(
+                {
+                    cid: dt.date.min
+                    for cid, ean in ean_by_cp.items()
+                    if (cp_by_id[cid]["chain_id"], ean) in competing
+                }
+            )
+        cp_by_id.update({r["id"]: r for r in aliases})
+        listing_ids = list(cp_by_id)
+        # Match the product reader's store-chain guard when expanding listings.
+        price_options = {"validate_store_chain": True} if aliases else {}
+
+        today = dt.date.today()
+        store_ids = [r["store_id"] for r in store_rows]
+        price_rows: list[dict[str, Any]] = []
+        if listing_ids:
+            price_rows = await _latest_prices(
+                listing_ids,
+                today,
+                store_ids,
+                include_unavailable,
+                **price_options,
+            )
+
+        nearby_prices = await _nearby_prices_for_missing(
+            scope, ean_by_cp, price_rows, today, include_unavailable, min_dates, aliases
+        )
+        # cjena-crawler#285 (RC3-T3a) + Luna FIX #7 (PR #383): the parity pool
+        # is the SAME row set a town-scoped /v2/search aggregates for this town
+        # — the town-scope latest prices plus the nearby gap-scan rows for EANs
+        # the town scope does not price. /v2/basket requires a town, so its
+        # parity fields must agree with /v2/search?town=X (and with
+        # /v2/products/{ean}/?town=X), never with the global-minimum variant:
+        # a chain minimum outside the town scope must not leak into the basket.
+        # Captured BEFORE the nearby-join replacement below rewrites price_rows
+        # (that replacement fetches ALL EANs at joined nearby stores, a superset
+        # of the gap scan, which would let out-of-town rows leak in).
+        parity_pool = list(price_rows) + nearby_prices
+        nearby = scope.nearby or {}
+        nearby_ids = dict.fromkeys(row["store_id"] for row in nearby_prices)
+        if nearby_ids:
+            # cjena-crawler#273 (RC1-T1b): the gap scan above prices nearby stores
+            # ONLY for the globally missing EANs, so a nearby store that carries
+            # the whole basket joined stores[] looking incomplete. Once a nearby
+            # store joins, fetch the latest price for ALL requested EANs there in
+            # ONE batched query; complete/total/ranking are computed from that
+            # full set. The partial gap-scan rows for these stores are a subset
+            # of the full fetch, so they are replaced, not appended.
+            joined_ids = list(nearby_ids)
+            full_nearby_prices = await _latest_prices(
+                listing_ids,
+                today,
+                joined_ids,
+                include_unavailable,
+                **price_options,
+            )
+            price_rows = [
+                row for row in price_rows if row["store_id"] not in nearby_ids
+            ] + full_nearby_prices
     store_rows.extend(nearby[sid] for sid in nearby_ids)
     locations = nearby | scope.stores
     if not store_rows:
@@ -6380,9 +6594,31 @@ async def _basket_prices(
     # codes map to one global product, the same key can appear more than
     # once; the CHEAPEST row wins deterministically (see _cheapest_price_rows)
     # instead of the old last-row-wins overwrite.
+    # Luna #638: with EAN aliases enabled, positive-price filtering applies to
+    # ALL exact ranking candidates — a zero/negative exact offer must not outrank
+    # a valid alias fallback even when no exact barcode competes with the alias.
+    if aliases:
+        price_rows = [r for r in price_rows if (r["eff_price"] or 0) > 0]
+    if min_dates:
+        price_rows = [
+            r
+            for r in price_rows
+            if _eligible_offer(r, min_dates.get(r["chain_product_id"]))
+        ]
     price_index: dict[tuple[int, str], dict[str, Any]] = _cheapest_price_rows(
         price_rows, ean_by_cp
     )
+    if aliases:
+        fallback = _cheapest_price_rows(
+            [
+                r
+                for r in price_rows
+                if _eligible_offer(r, alias_days.get(r["chain_product_id"]))
+            ],
+            alias_by_cp,
+        )
+        for key, row in fallback.items():
+            price_index.setdefault(key, row)
     # cr#597: ONE request-scoped reviewed-pack read keyed by the listings
     # that can actually be QUOTED for an item — the chain_product_ids of
     # the parity pool and of the item price rows (Luna FIX: not every cp
@@ -6402,29 +6638,41 @@ async def _basket_prices(
     # nearby gap rows), no unscoped fetch. The selection mirrors
     # _aggregate_chains: priced rows only (eff_price > 0), the cheapest
     # eff_price wins, ties by chain_product_id then store_id.
-    chain_min_by_key: dict[tuple[str, str], dict[str, Any]] = {}
-    if ean_by_cp:
+    chain_min_by_key: dict[tuple[str, str | int], dict[str, Any]] = {}
+    if listing_ids:
         code_by_chain_id = await _chain_id_to_code()
         for grow in parity_pool:
             eff = grow["eff_price"]
             if eff is None or eff <= 0:
                 continue
-            ean = source_by_cp.get(grow["chain_product_id"])
-            cp = cp_by_id.get(grow["chain_product_id"])
+            cid = grow["chain_product_id"]
+            cp = cp_by_id.get(cid)
+            ean = (
+                source_by_cp.get(cid)
+                if scan_aliases
+                else ean_by_cp.get(cid) or alias_by_cp.get(cid)
+            )
             if not ean or cp is None:
                 continue
-            key = (code_by_chain_id.get(cp["chain_id"], "unknown"), ean)
-            current = chain_min_by_key.get(key)
-            if current is None or (
-                eff,
-                grow["chain_product_id"],
-                grow["store_id"],
-            ) < (
-                current["eff_price"],
-                current["chain_product_id"],
-                current["store_id"],
-            ):
-                chain_min_by_key[key] = grow
+            # The exact barcode can have other listings, even in a basket
+            # requesting both barcodes. Alias parity stays on the reviewed ID.
+            chain_code = code_by_chain_id.get(cp["chain_id"], "unknown")
+            keys: list[str | int] = [cp.get("chain_ean", ean)]
+            if cid in alias_by_cp and _eligible_offer(grow, alias_days[cid]):
+                keys.append(cid)
+            for identity in keys:
+                key = (chain_code, identity)
+                current = chain_min_by_key.get(key)
+                if current is None or (
+                    eff,
+                    grow["chain_product_id"],
+                    grow["store_id"],
+                ) < (
+                    current["eff_price"],
+                    current["chain_product_id"],
+                    current["store_id"],
+                ):
+                    chain_min_by_key[key] = grow
 
     stores_out = []
     for sr in store_rows:
@@ -6458,13 +6706,25 @@ async def _basket_prices(
                 # priced row for this chain/EAN, the item's own row is the
                 # quote: the fields stay non-null, but they then mirror
                 # search only if search itself quoted this store's row.
+                # Two alias systems share this emission: the EAN-alias
+                # feature (#638, cjena.ean_alias via _alias_fields) keeps the
+                # reviewed listing identity on the quote key, and the scan
+                # product_equiv expansion (#652, main) quotes the physical
+                # source EAN. Both can be active on one request.
+                alias = _alias_fields(cp_by_id[row["chain_product_id"]], ean)
                 source = source_by_cp.get(row["chain_product_id"]) or ean
-                quote_row = chain_min_by_key.get((sr["chain_code"], source), row)
+                quote_row = chain_min_by_key.get(
+                    (
+                        sr["chain_code"],
+                        row["chain_product_id"] if alias else source,
+                    ),
+                    row,
+                )
                 parity = _pack_parity_fields(
                     cp_by_id.get(quote_row["chain_product_id"]),
                     chain_code=sr["chain_code"],
                     price_row=quote_row,
-                    product_name=product_name_by_ean.get(source),
+                    product_name=product_name_by_ean.get(ean if alias else source),
                     pack=packs_by_cp.get(quote_row["chain_product_id"]),
                 )
                 if scan:
@@ -6484,7 +6744,10 @@ async def _basket_prices(
                 items.append(
                     {
                         "ean": ean,
-                        **({"alias_ean": source} if source != ean else {}),
+                        **alias,
+                        **(
+                            {"alias_ean": source} if source != ean and not alias else {}
+                        ),
                         **parity,
                         "price": _f(eff),
                         "unit_price": _f(row["unit_price"]),

@@ -21,6 +21,9 @@ import hashlib
 import re
 from logging import getLogger
 
+# Minimum reviewed identity score for publication and serving (#637).
+MIN_ALIAS_CONFIDENCE = 0.98
+
 # products.ean is VARCHAR(50); the importer (service/db/import.py, issue #717)
 # SKIPS any product row whose barcode exceeds this, and with it every price row
 # for that product ("Skipping price for unknown product"). A synthesized
