@@ -295,29 +295,6 @@ class TestRetryAfter:
         assert sleeps == [60.0]
         assert len(requested) == 2
 
-    def test_cooldown_shared_across_host_case_and_port_alias(self, sleeps):
-        """
-        A 429 from one spelling of the authority holds off every alias of
-        the same server: raw-netloc keys would let example.test slip past
-        the 60s cooldown earned by EXAMPLE.TEST:443.
-        """
-        crawler, requested = make_crawler(
-            {
-                "/a.csv": [httpx.Response(429, headers={"Retry-After": "60"})],
-                "/b.csv": [httpx.Response(200, text="ok")],
-            },
-            MAX_RETRIES=1,
-        )
-
-        with pytest.raises(httpx.HTTPStatusError):
-            crawler.fetch_text("https://EXAMPLE.TEST:443/a.csv")
-        assert sleeps == []
-
-        # Same server, other spelling: the 60s cooldown must still apply.
-        assert crawler.fetch_text("https://example.test/b.csv") == "ok"
-        assert sleeps == [60.0]
-        assert len(requested) == 2
-
     def test_cooldown_is_not_waited_twice(self, sleeps):
         """The in-call sleep already satisfies the cooldown it recorded."""
         crawler, _ = make_crawler(
@@ -410,25 +387,6 @@ class TestPacing:
         crawler.fetch_text("https://two.test/b.csv")
 
         assert sleeps == []
-
-    def test_paces_requests_across_host_case_and_port_alias(self, sleeps):
-        """
-        EXAMPLE.TEST:443 and example.test are one authority: raw-netloc
-        keys would not share the REQUEST_DELAY interval, and the second
-        request would fire without waiting out the 0.25s pace.
-        """
-        crawler, _ = make_crawler(
-            {
-                "/a.csv": [httpx.Response(200, text="ok")],
-                "/b.csv": [httpx.Response(200, text="ok")],
-            },
-            REQUEST_DELAY=0.25,
-        )
-
-        crawler.fetch_text("https://EXAMPLE.TEST:443/a.csv")
-        crawler.fetch_text("https://example.test/b.csv")
-
-        assert sleeps == [0.25]
 
     def test_retry_wait_is_max_not_sum(self, sleeps):
         """

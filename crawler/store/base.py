@@ -338,41 +338,12 @@ class BaseCrawler:
 
         return coord
 
-    # Schemes whose default port the canonical authority drops (see
-    # _canonical_authority); any other scheme keeps its explicit port.
-    _DEFAULT_PORTS = {"http": 80, "https": 443}
-
-    @staticmethod
-    def _canonical_authority(url: str) -> str:
-        """
-        Canonical authority used for the pacing and cooldown keys.
-
-        Lowercase hostname with the effective port; an explicit default port
-        (443 for https, 80 for http) is dropped, so "https://TIFON.HR:443/x"
-        and "https://tifon.hr/x" share one entry, while a non-default port
-        stays distinct. Userinfo is dropped (hostname/port never carry it).
-        """
-        try:
-            parts = urlsplit(url)
-            host = (parts.hostname or "").lower()
-            port = parts.port
-        except ValueError:
-            # A malformed port makes .port raise; fall back to the raw
-            # (lowercased) authority so nothing is conflated with it.
-            return urlsplit(url).netloc.lower()
-        default = BaseCrawler._DEFAULT_PORTS.get(parts.scheme.lower())
-        if port is None or port == default:
-            return host
-        return f"{host}:{port}"
-
     def _throttle(self, url: str) -> None:
         """
         Wait until this host may be requested again.
 
         Two clocks, whichever is later: REQUEST_DELAY since the last request,
-        and any cooldown a 429 asked for. Keyed per canonical authority
-        (_canonical_authority: lowercase host, default port dropped), so host
-        case and an explicit :443/:80 alias share one entry; several
+        and any cooldown a 429 asked for. Keyed per host, because several
         crawlers read their index from one host and the price lists from another
         and would otherwise pay for both.
 
@@ -380,7 +351,7 @@ class BaseCrawler:
         max(REQUEST_DELAY, backoff), since the backoff sleep already counts
         towards the interval measured here.
         """
-        host = self._canonical_authority(url)
+        host = urlsplit(url).netloc
         now = monotonic()
         ready = now
 
@@ -509,7 +480,6 @@ class BaseCrawler:
             CrawlerBlocked: The status says we are banned.
         """
         retry_after = None
-        authority = self._canonical_authority(url)
 
         if isinstance(err, httpx.HTTPStatusError):
             status = err.response.status_code
@@ -519,7 +489,7 @@ class BaseCrawler:
                 self.blocked = True
                 raise CrawlerBlocked(
                     f"{self.CHAIN}: blocked with HTTP {status} by "
-                    f"{authority} (server: {server}) on {url}"
+                    f"{urlsplit(url).netloc} (server: {server}) on {url}"
                 ) from err
 
             if status == 429:
@@ -528,15 +498,16 @@ class BaseCrawler:
                 if retry_after is not None and retry_after > self.RETRY_AFTER_MAX:
                     self.blocked = True
                     raise CrawlerBlocked(
-                        f"{self.CHAIN}: {authority} asks us to wait "
+                        f"{self.CHAIN}: {urlsplit(url).netloc} asks us to wait "
                         f"{retry_after:.0f}s, over the "
                         f"{self.RETRY_AFTER_MAX:.0f}s cap; abandoning the chain"
                     ) from err
 
                 if retry_after is not None:
-                    self._cooldown[authority] = monotonic() + retry_after
+                    host = urlsplit(url).netloc
+                    self._cooldown[host] = monotonic() + retry_after
                     logger.info(
-                        f"{self.CHAIN}: holding off {authority} for {retry_after:.0f}s"
+                        f"{self.CHAIN}: holding off {host} for {retry_after:.0f}s"
                     )
 
         if not self.is_retryable(err):

@@ -78,23 +78,22 @@ def test_field_mapping_and_prices():
     assert first.unit_price == Decimal("99.29")  # Cijena za jedinicu
     assert first.anchor_price == Decimal("1.39")  # Bazna cijena
     assert first.barcode == "50173204"  # valid GTIN preserved as-is
-    # Contract docs/crawler.md:578: the DA/NE flag is BOOL_MAP on_special
-    # (popped in fix_product_data, not a Product field); the sale NAME
-    # column maps to special_sale_type. This NE row publishes no sale
-    # name, so it is None — never the literal "NE" token.
-    assert first.special_sale_type is None
+    # Guide mapping: the "Poseban oblik prodaje (DA / NE)" DA/NE flag is
+    # recorded as published in special_sale_type. This NE row keeps the
+    # literal "NE" token (not the sale-name column, not None).
+    assert first.special_sale_type == "NE"
     assert first.special_price is None
     assert first.available is True  # dostupnost (dostupan ili nedostupan)
     last = items[-1]
     assert last.barcode == "4895247405161"  # valid EAN preserved
 
 
-def test_sale_row_da_mirrors_price_and_ne_row_has_none():
+def test_sale_row_da_carries_flag_and_ne_row_carries_ne():
     # Parse-level NN 101/2026 sale contract on the recorded capture:
-    # product_id 188 is an explicit DA row — the DA/NE flag drives
-    # BOOL_MAP on_special, the published price is mirrored into
-    # special_price by fix_product_data, and the sale name column is
-    # special_sale_type.
+    # product_id 188 is an explicit DA row — special_sale_type records
+    # the published DA/NE flag verbatim ("DA"); no special_price
+    # mirroring (the guide maps the flag column, not the sale-name
+    # column, and no price mirror is defined).
     crawler = TifonCrawler()
     text = open(SAMPLE, encoding="utf-8").read()
     items = crawler.parse_csv(text, delimiter=";")
@@ -104,19 +103,18 @@ def test_sale_row_da_mirrors_price_and_ne_row_has_none():
     assert sale.price == Decimal("5.49")
     assert sale.unit_price == Decimal("1.83")
     assert sale.anchor_price == Decimal("5.29")
-    assert sale.special_sale_type == "Akcija"
-    assert sale.special_price == Decimal("5.49")  # DA mirrors the price
-    # A normal NE row carries no sale price and no sale-type token.
+    assert sale.special_sale_type == "DA"
+    assert sale.special_price is None  # no price mirroring on DA rows
+    # A normal NE row carries no sale price and the NE flag token.
     ne = next(i for i in items if i.product_id == "100")
     assert ne.special_price is None
-    assert ne.special_sale_type is None
+    assert ne.special_sale_type == "NE"
 
 
-def test_ne_row_with_sale_name_stays_unspecial():
-    # Explicit NE row whose sale-NAME column is filled: the row must NOT
-    # become a sale. The name is preserved in special_sale_type, the
-    # price is not mirrored into special_price, and the DA/NE flag is
-    # consumed (popped) by fix_product_data — no on_special leaks out.
+def test_ne_row_with_sale_name_keeps_flag_token():
+    # Explicit NE row whose sale-NAME column is filled: special_sale_type
+    # records the flag as published ("NE"), never the sale-name text
+    # ("Akcija"), and the price is not mirrored into special_price.
     crawler = TifonCrawler()
     header = (
         "Naziv proizvoda;Šifra;Marka;Neto količina;Jedinica mjere;"
@@ -128,11 +126,12 @@ def test_ne_row_with_sale_name_stays_unspecial():
     items = crawler.parse_csv(header + "\n" + row, delimiter=";")
     assert len(items) == 1
     parsed = items[0]
-    assert parsed.special_sale_type == "Akcija"
+    assert parsed.special_sale_type == "NE"
     assert parsed.special_price is None
     assert parsed.price == Decimal("2.50")
 
-    # fix_product_data consumes the DA/NE flag: no on_special leaks out.
+    # The base fix_product_data leaves the flag token as published and
+    # does not mirror the price.
     fixed = crawler.fix_product_data(
         {
             "product": "NE Artikal",
@@ -142,22 +141,20 @@ def test_ne_row_with_sale_name_stays_unspecial():
             "unit": "KOM",
             "unit_price": Decimal("1.00"),
             "price": Decimal("2.50"),
-            "on_special": False,  # explicit NE
-            "special_sale_type": "Akcija",
+            "special_sale_type": "NE",
             "anchor_price": Decimal("2.50"),
             "barcode": "5038483159941",
             "available": True,
         }
     )
-    assert "on_special" not in fixed  # flag popped by fix_product_data
-    assert fixed["special_sale_type"] == "Akcija"
+    assert fixed["special_sale_type"] == "NE"
     assert fixed["special_price"] is None
 
 
 def test_parse_csv_exact_comma_decimal_sale_row():
     # Parse-level mapping test through parse_csv (not direct keep_row):
-    # PRICE_MAP, FIELD_MAP, BOOL_MAP and fix_product_data must all hold
-    # or this fails. COMMA decimals, exact values.
+    # PRICE_MAP, FIELD_MAP and BOOL_MAP must all hold or this fails.
+    # COMMA decimals, exact values.
     crawler = TifonCrawler()
     header = (
         "Naziv proizvoda;Šifra;Marka;Neto količina;Jedinica mjere;"
@@ -176,8 +173,8 @@ def test_parse_csv_exact_comma_decimal_sale_row():
     assert item.price == Decimal("5.49")
     assert item.unit_price == Decimal("1.83")
     assert item.anchor_price == Decimal("5.29")
-    assert item.special_sale_type == "Akcija"
-    assert item.special_price == Decimal("5.49")  # explicit DA mirrors price
+    assert item.special_sale_type == "DA"  # DA/NE flag as published
+    assert item.special_price is None  # no price mirroring on DA rows
     assert item.available is True
     assert item.barcode == "5038483159941"
 
