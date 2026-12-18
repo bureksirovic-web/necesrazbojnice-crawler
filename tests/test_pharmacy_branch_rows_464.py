@@ -1,0 +1,427 @@
+"""Offline data tests for the #464 pharmacy branch rows (lane qwen-crawler-464).
+
+Covers the rows appended to enrichment/stores.csv for Ljekarne Talan
+(#449) and Ljekarne Skupnjak (#445), the measured EXPECTED floors in
+crawler/cli/daily.py for talan and skupnjak (evidence/pharmacy-geo-464b/
+<chain>/counts.txt), and the staging measurement script
+evidence/pharmacy-geo-464b/scratch_counts.py.
+
+Acceptance rules under test (continuation guide, Luna findings from #570):
+- one row per (chain_code, code); codes are the adapters' exact store_ids
+  (produced by the adapters' own fixture pages, never invented);
+- coordinates: two finite Croatia-bbox values or both blank (#93: no
+  centroid, no invented coordinate); PJ-02 stays blank: the census node
+  n14382708461 is house 94/42104 and the saved Nominatim way 277854142
+  is building-level (addresstype=building, place_rank=30), not exact
+  house-level evidence (evidence/pharmacy-geo-464b/unresolved.txt);
+- LF endings, ten-column Čakovec schema, ids unique and above the
+  previous maximum (10711);
+- the two hand-updated EXPECTED tuples equal the measured counts;
+- the staging script crawls through crawler.crawl.crawl_chain into a
+  daily.Paths staging layout, gates the raw export (count_rows == the
+  CrawlResult counters, raw store IDs == the listed IDs, every listed
+  ID has price rows) and copies to --out only when all gates pass.
+
+The staging-script tests mock fetch_text at the adapter CLASS level (the
+crawlers crawl_chain instantiates are built inside the production path),
+using the adapters' own fixture constants; no test touches the network.
+"""
+
+import csv
+import datetime
+import importlib.util
+import json
+import re
+from pathlib import Path
+
+import pytest
+
+from crawler.cli import daily
+from crawler.cli.daily import EXPECTED
+from crawler.store.skupnjak import SkupnjakCrawler
+from crawler.store.talan import TalanCrawler
+
+ROOT = Path(__file__).resolve().parents[1]
+STORES_CSV = ROOT / "enrichment" / "stores.csv"
+EVIDENCE = ROOT / "evidence" / "pharmacy-geo-464b"
+SCRIPT = EVIDENCE / "scratch_counts.py"
+
+HEADER = "id,chain_code,code,type,address,city,zipcode,lat,lon,phone"
+# The previous maximum id in stores.csv before this lane's appends.
+LAST_PREVIOUS_ID = 10711
+# Chains whose rows this lane appends.
+NEW_CHAINS = {"talan", "skupnjak"}
+# Croatia bbox from the geo-177 shared contract (geocoder_client.py).
+LAT_MIN, LAT_MAX = 42.4, 46.6
+LON_MIN, LON_MAX = 13.4, 19.5
+
+
+def _rows() -> list[dict[str, str]]:
+    with open(STORES_CSV, newline="", encoding="utf-8") as f:
+        return list(csv.DictReader(f))
+
+
+def _load_test_module(name: str):
+    """Import tests/<name>.py as a module to reuse its fixture constants."""
+    path = ROOT / "tests" / f"{name}.py"
+    spec = importlib.util.spec_from_file_location(name, path)
+    assert spec is not None and spec.loader is not None
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def _load_script():
+    """Import evidence/pharmacy-geo-464b/scratch_counts.py as a module."""
+    spec = importlib.util.spec_from_file_location("scratch_counts_464b", SCRIPT)
+    assert spec is not None and spec.loader is not None
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def test_rows_schema_unique_lf():
+    raw = STORES_CSV.read_bytes()
+    assert b"\r" not in raw, "stores.csv must keep LF endings"
+    first_line = raw.split(b"\n", 1)[0].decode("utf-8")
+    assert first_line == HEADER
+
+    rows = _rows()
+    # Legacy rows predate the id column (1749 rows carry an empty id and
+    # tommy carries duplicate (chain_code, code) keys); the guarantees
+    # below apply to the populated ids and to the pharmacy chains this
+    # lane touches.
+    ids = [int(r["id"]) for r in rows if r["id"]]
+    assert len(ids) == len(set(ids)), "populated ids must be unique"
+
+    pharmacy_rows = [r for r in rows if r["chain_code"] in NEW_CHAINS]
+    keys = [(r["chain_code"], r["code"]) for r in pharmacy_rows]
+    assert len(keys) == len(set(keys)), "(chain_code, code) must be unique"
+
+    new_rows = [r for r in rows if r["chain_code"] in NEW_CHAINS]
+    assert any(r["chain_code"] == "talan" for r in new_rows), "talan rows missing"
+    assert any(r["chain_code"] == "skupnjak" for r in new_rows), "skupnjak rows missing"
+    for r in new_rows:
+        assert r["id"], "new rows must carry an id"
+        assert int(r["id"]) > LAST_PREVIOUS_ID
+        assert r["type"] == "pharmacy"
+        assert len(r) == 10
+
+
+def test_rows_coordinates_in_croatia_or_blank():
+    for r in _rows():
+        if r["chain_code"] not in NEW_CHAINS:
+            continue
+        lat, lon = r["lat"], r["lon"]
+        if lat == "" and lon == "":
+            continue  # unverified: blank is the #93-compliant state
+        assert lat != "" and lon != "", "lat/lon must be both present or both blank"
+        assert LAT_MIN <= float(lat) <= LAT_MAX, f"{r['code']}: lat out of bbox"
+        assert LON_MIN <= float(lon) <= LON_MAX, f"{r['code']}: lon out of bbox"
+
+
+def test_pj02_coordinates_stay_blank():
+    """Regression: PJ-02 Zagrebačka 13 keeps blank coords. The census
+    node n14382708461 is house 94/42104 (not this house), and the saved
+    Nominatim way 277854142 is building-level (addresstype=building,
+    place_rank=30), not exact house-level evidence (#93: no centroid)."""
+    pj02 = [
+        r for r in _rows() if r["chain_code"] == "skupnjak" and r["code"] == "PJ-02"
+    ]
+    assert len(pj02) == 1
+    assert pj02[0]["lat"] == "", "PJ-02 lat must be blank"
+    assert pj02[0]["lon"] == "", "PJ-02 lon must be blank"
+
+
+def test_rows_codes_match_adapter_fixtures():
+    """Every enrichment code is a store_id the adapter's fixtures produce."""
+    rows = _rows()
+
+    # Talan: the fixture test's file_name/_page helpers build the chain's
+    # published file names; parse them through the real index parser.
+    talan_mod = _load_test_module("test_talan")
+    talan_src = (ROOT / "tests" / "test_talan.py").read_text(encoding="utf-8")
+    crawler = TalanCrawler()
+    produced: set[str] = set()
+    for token in sorted(set(re.findall(r"\bP-\d+\b", talan_src))):
+        name = talan_mod.file_name(token, "20261211")
+        entries = crawler.get_index_page(
+            talan_mod._page([f"/cjenici/{name}"]), datetime.date(2026, 12, 11)
+        )
+        produced.update(store.store_id for _url, store in entries)
+    talan_codes = {r["code"] for r in rows if r["chain_code"] == "talan"}
+    assert talan_codes, "no talan rows in enrichment"
+    assert talan_codes <= produced, (
+        f"talan codes not produced: {talan_codes - produced}"
+    )
+
+    # Skupnjak: the fixture test's three real-shape URLs (PJ-01/02/03).
+    skupnjak_mod = _load_test_module("test_skupnjak")
+    entries = SkupnjakCrawler().get_index_page(
+        skupnjak_mod.index_html(
+            skupnjak_mod.PJ01_URL, skupnjak_mod.PJ02_URL, skupnjak_mod.PJ03_URL
+        ),
+        datetime.date(2026, 12, 11),
+    )
+    # skupnjak's index parser yields (url, store, published) triples.
+    skupnjak_produced = {store.store_id for _url, store, _pub in entries}
+    skupnjak_codes = {r["code"] for r in rows if r["chain_code"] == "skupnjak"}
+    assert skupnjak_codes, "no skupnjak rows in enrichment"
+    assert skupnjak_codes <= skupnjak_produced, (
+        f"skupnjak codes not produced: {skupnjak_codes - skupnjak_produced}"
+    )
+
+
+def test_talan_p5_coords_match_exact_pharmacy_node():
+    """P-5 Trg slobode 1 carries the coordinates of the exact house-level
+    OSM pharmacy hit (node 13233284774, "Adiva Lekarna, 1, Trg slobode,
+    ... Varaždin ... 42000" in talan/nominatim-P-5.json), not the
+    building-level way 229126022 hit (the PJ-02 exact-house rule)."""
+    hits = json.loads((EVIDENCE / "talan" / "nominatim-P-5.json").read_text())
+    node = next(
+        h for h in hits if h["osm_type"] == "node" and h["osm_id"] == 13233284774
+    )
+    assert node["type"] == "pharmacy"
+    assert "1, Trg slobode" in node["display_name"]
+    p5 = [r for r in _rows() if r["chain_code"] == "talan" and r["code"] == "P-5"]
+    assert len(p5) == 1
+    assert p5[0]["lat"] == node["lat"]
+    assert p5[0]["lon"] == node["lon"]
+
+
+def test_expected_floors_not_below_measured_evidence():
+    """The hand-updated tuples equal the measured counts exactly."""
+    for chain in ("talan", "skupnjak"):
+        counts_file = EVIDENCE / chain / "counts.txt"
+        assert counts_file.exists(), f"missing {counts_file}"
+        text = counts_file.read_text(encoding="utf-8")
+        m = re.search(
+            r"n_stores=(\d+) n_products\(distinct product_id\)=(\d+) "
+            r"n_prices\(rows kept\)=(\d+)",
+            text,
+        )
+        assert m, f"no measured counts line in {counts_file}"
+        measured = tuple(int(g) for g in m.groups())
+        assert EXPECTED[chain] == measured, (
+            f"{chain}: EXPECTED {EXPECTED[chain]} != measured {measured}"
+        )
+
+
+# --- staging script (offline, class-level fetch_text mocks) --------------
+
+
+def _fake_fetch(pages: dict[str, str | Exception]):
+    """A fetch_text replacement dispatching on the URL; a value that is
+    an Exception instance is raised, as a failed download would be.
+    Patched at the adapter CLASS level, so the bound call carries self."""
+
+    def fetch(self_or_url, url=None, **kwargs):
+        target = url if url is not None else self_or_url
+        if target not in pages:
+            raise OSError(f"unexpected URL requested: {target}")
+        value = pages[target]
+        if isinstance(value, Exception):
+            raise value
+        return value
+
+    return fetch
+
+
+SKUPNJAK_ROBOTS = "https://ljekarne-skupnjak.hr/robots.txt"
+ROBOTS_OK = "User-agent: *\nDisallow: /private\n"
+
+
+def test_scratch_counts_talan_success(tmp_path, monkeypatch, capsys):
+    """The production crawl path exports the real fixture file: one store
+    (P-6), the three raw CSVs land in --out, and the counts line equals
+    count_rows on the raw export."""
+    script = _load_script()
+    talan_mod = _load_test_module("test_talan")
+    csv_text = talan_mod.FIXTURE.read_text(encoding="utf-8-sig")
+    file_url = f"https://ljekarnatalan.hr/cjenici/{talan_mod.REAL_FILE_NAME}"
+    pages = {
+        TalanCrawler.INDEX_URL: talan_mod._page(
+            [f"/cjenici/{talan_mod.REAL_FILE_NAME}"]
+        ),
+        file_url: csv_text,
+    }
+    monkeypatch.setattr(TalanCrawler, "fetch_text", _fake_fetch(pages))
+
+    scratch = tmp_path / "scratch"
+    out = tmp_path / "out"
+    rc = script.main(
+        ["talan", "--date", "2026-12-11", "--scratch", str(scratch), "--out", str(out)]
+    )
+    assert rc == 0
+
+    for name in ("stores.csv", "products.csv", "prices.csv"):
+        assert (out / name).is_file(), f"{name} not copied to --out"
+    counts = daily.count_rows(out)
+    assert counts is not None and counts.stores == 1
+
+    text = capsys.readouterr().out
+    m = re.search(
+        r"n_stores=(\d+) n_products\(distinct product_id\)=(\d+) "
+        r"n_prices\(rows kept\)=(\d+)",
+        text,
+    )
+    assert m, f"no counts line in output: {text}"
+    assert tuple(int(g) for g in m.groups()) == tuple(counts)
+
+    with open(out / "stores.csv", newline="", encoding="utf-8") as f:
+        assert [r["store_id"] for r in csv.DictReader(f)] == ["P-6"]
+
+
+def test_scratch_counts_partial_branch_fails_closed(tmp_path, monkeypatch, capsys):
+    """A failing branch file (PJ-03) keeps the stores crawled before it,
+    so the raw store IDs no longer equal the listed IDs: the run fails
+    closed and copies nothing to --out."""
+    script = _load_script()
+    skupnjak_mod = _load_test_module("test_skupnjak")
+    csv_text = skupnjak_mod.FIXTURE.read_text(encoding="utf-8-sig")
+    pages = {
+        SKUPNJAK_ROBOTS: ROBOTS_OK,
+        SkupnjakCrawler.INDEX_URL: skupnjak_mod.index_html(
+            skupnjak_mod.PJ01_URL, skupnjak_mod.PJ02_URL, skupnjak_mod.PJ03_URL
+        ),
+        skupnjak_mod.PJ01_URL: csv_text,
+        skupnjak_mod.PJ02_URL: csv_text,
+        skupnjak_mod.PJ03_URL: OSError("PJ-03 download failed"),
+    }
+    monkeypatch.setattr(SkupnjakCrawler, "fetch_text", _fake_fetch(pages))
+
+    scratch = tmp_path / "scratch"
+    out = tmp_path / "out"
+    rc = script.main(
+        [
+            "skupnjak",
+            "--date",
+            "2026-12-12",
+            "--scratch",
+            str(scratch),
+            "--out",
+            str(out),
+        ]
+    )
+    assert rc == 1
+    assert not (out / "stores.csv").exists(), "output accepted despite partial crawl"
+    text = capsys.readouterr().out
+    assert "PJ-03" in text, f"failure does not name the missing branch: {text}"
+
+
+def test_scratch_counts_steps_back_only_on_valueerror(tmp_path, monkeypatch, capsys):
+    """Date stepping happens only for the adapter's get_index ValueError
+    ("no goods files for that date"): the 20261211-dated skupnjak files
+    are stale on 2026-12-14 (age 3 > MAX_STALE_DAYS) and current on
+    2026-12-13 (age 2), so the run measures 2026-12-13. A non-ValueError
+    index failure (DNS) propagates instead of stepping."""
+    script = _load_script()
+    skupnjak_mod = _load_test_module("test_skupnjak")
+    csv_text = skupnjak_mod.FIXTURE.read_text(encoding="utf-8-sig")
+    pages = {
+        SKUPNJAK_ROBOTS: ROBOTS_OK,
+        SkupnjakCrawler.INDEX_URL: skupnjak_mod.index_html(
+            skupnjak_mod.PJ01_URL, skupnjak_mod.PJ02_URL, skupnjak_mod.PJ03_URL
+        ),
+        skupnjak_mod.PJ01_URL: csv_text,
+        skupnjak_mod.PJ02_URL: csv_text,
+        skupnjak_mod.PJ03_URL: csv_text,
+    }
+    monkeypatch.setattr(SkupnjakCrawler, "fetch_text", _fake_fetch(pages))
+
+    scratch = tmp_path / "scratch"
+    out = tmp_path / "out"
+    rc = script.main(
+        [
+            "skupnjak",
+            "--date",
+            "2026-12-14",
+            "--scratch",
+            str(scratch),
+            "--out",
+            str(out),
+        ]
+    )
+    assert rc == 0
+    text = capsys.readouterr().out
+    assert "stepping back" in text
+    assert "measured date: 2026-12-13" in text
+
+    # A DNS-style failure on the index is not a ValueError: it fails the
+    # run instead of stepping the date back silently.
+    dns_pages = dict(pages)
+    dns_pages[SkupnjakCrawler.INDEX_URL] = OSError("DNS resolution failed")
+    monkeypatch.setattr(SkupnjakCrawler, "fetch_text", _fake_fetch(dns_pages))
+    with pytest.raises(OSError):
+        script.main(
+            [
+                "skupnjak",
+                "--date",
+                "2026-12-14",
+                "--scratch",
+                str(tmp_path / "scratch2"),
+                "--out",
+                str(out),
+            ]
+        )
+
+
+def test_scratch_counts_nonempty_scratch_fails_closed(tmp_path, monkeypatch):
+    """Regression: a supplied scratch that already exists and is not
+    empty fails closed (rc=1), so stale CSVs from an earlier run can
+    never pass the gates; a fresh tmp_path scratch is accepted."""
+    script = _load_script()
+    talan_mod = _load_test_module("test_talan")
+    csv_text = talan_mod.FIXTURE.read_text(encoding="utf-8-sig")
+    file_url = f"https://ljekarnatalan.hr/cjenici/{talan_mod.REAL_FILE_NAME}"
+    pages = {
+        TalanCrawler.INDEX_URL: talan_mod._page(
+            [f"/cjenici/{talan_mod.REAL_FILE_NAME}"]
+        ),
+        file_url: csv_text,
+    }
+    monkeypatch.setattr(TalanCrawler, "fetch_text", _fake_fetch(pages))
+
+    scratch = tmp_path / "scratch"
+    out = tmp_path / "out"
+    args = [
+        "talan",
+        "--date",
+        "2026-12-11",
+        "--scratch",
+        str(scratch),
+        "--out",
+        str(out),
+    ]
+    assert script.main(args) == 0  # fresh scratch accepted
+    assert (out / "stores.csv").is_file()
+
+    # The first run left the scratch nonempty: the second run fails
+    # closed instead of reusing (or mixing with) the stale export.
+    assert script.main(args) == 1
+
+
+def test_scratch_counts_thirty_empty_dates_fail(tmp_path, monkeypatch, capsys):
+    """An index with no recognized goods files on every one of the 30
+    candidate dates fails the run (exit 1), never an empty success."""
+    script = _load_script()
+    talan_mod = _load_test_module("test_talan")
+    uslug = talan_mod.file_name("P-6", "20261211", goods="USLUGE")
+    pages = {TalanCrawler.INDEX_URL: talan_mod._page([f"/cjenici/{uslug}"])}
+    monkeypatch.setattr(TalanCrawler, "fetch_text", _fake_fetch(pages))
+
+    rc = script.main(
+        [
+            "talan",
+            "--date",
+            "2026-12-11",
+            "--scratch",
+            str(tmp_path / "scratch"),
+            "--out",
+            str(tmp_path / "out"),
+        ]
+    )
+    assert rc == 1
+    text = capsys.readouterr().out
+    assert "No talan price lists" in text
+    assert not (tmp_path / "out" / "stores.csv").exists()

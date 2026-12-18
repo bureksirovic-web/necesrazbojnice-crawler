@@ -206,22 +206,23 @@ EXPECTED: dict[str, tuple[int, int, int]] = {
     # baseline (#23, #643 pattern).
     "lepes": (2, 2, 2),
     # Ljekarne Talan (bureksirovic-web/necesrazbojnice-crawler#449). The
-    # rig cannot resolve the host (no DNS), so no full-chain counts could
-    # be measured; 0 = not documented, ungated until the first full run
-    # establishes a baseline (#23 pattern). The census (2026-12-11) records
-    # 3 pharmacy records at 2 distinct addresses, which is the expected
-    # upper bound of stores after address deduplication.
-    "talan": (0, 0, 0),
+    # first full staging run measured 2026-12-17 (all branch files for the
+    # date published, exit 0; evidence/pharmacy-geo-464b/talan/counts.txt):
+    # 2 stores (P-6 Cvjetna cesta 9 Zagreb, P-5 Trg slobode 1 Varaždin —
+    # the census's 3 pharmacy records at 2 distinct addresses after
+    # address deduplication), 1428 products, 2856 prices. Hand-update if a
+    # full run changes the counts (#23, #643 pattern).
+    "talan": (2, 1_428, 2_856),
     # Ljekarne Skupnjak (bureksirovic-web/necesrazbojnice-crawler#445).
     # Stores: census-verified — the /cjenici page lists 3 daily goods
     # files (Varaždin, Supila, Šemovec); the census's 4 pharmacy rows
-    # are 3 distinct addresses (Zagrebačka 13 appears twice). Products
-    # and prices are a minimal floor, not measured counts: this rig
-    # could not resolve ljekarne-skupnjak.hr (no DNS) and the staging
-    # load is deferred, so the only measured products are the 3 rows of
-    # the 2 KB sample of one file. Hand-update after the first full run
-    # (#23, #643 pattern).
-    "skupnjak": (3, 3, 3),
+    # are 3 distinct addresses (Zagrebačka 13 appears twice). Staging run
+    # measured 2026-12-18 (all 3 branch files for the date published,
+    # exit 0; evidence/pharmacy-geo-464b/skupnjak/counts.txt): 3 stores
+    # (PJ-01 Supila, PJ-02 Zagrebačka 13, PJ-03 Šemovec), 13968 products,
+    # 17423 prices. Hand-update if a full run changes the counts
+    # (#23, #643).
+    "skupnjak": (3, 13_968, 17_423),
     # Ljekarne Zagrebačke županije (bureksirovic-web/necesrazbojnice-
     # crawler#430). Full-chain counts measured on the live site 2026-12-12
     # (evidence/ljzz-430/scratch_counts_output.txt): all 22 branch CSVs

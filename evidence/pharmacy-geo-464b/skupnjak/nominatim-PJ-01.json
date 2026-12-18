@@ -1,0 +1,44 @@
+[
+ {
+  "place_id": 457353,
+  "licence": "Data © OpenStreetMap contributors, ODbL 1.0. http://osm.org/copyright",
+  "osm_type": "way",
+  "osm_id": 365609205,
+  "lat": "46.3002765",
+  "lon": "16.3430720",
+  "category": "highway",
+  "type": "secondary",
+  "place_rank": 26,
+  "importance": 0.0533433333333333,
+  "addresstype": "road",
+  "name": "Ulica Frana Supila",
+  "display_name": "Ulica Frana Supila, Kozarčeva, Poklečan, Varaždin, Grad Varaždin, Varaždinska županija, 42104, Hrvatska",
+  "boundingbox": [
+   "46.2993544",
+   "46.3015962",
+   "16.3420796",
+   "16.3435605"
+  ]
+ },
+ {
+  "place_id": 447079,
+  "licence": "Data © OpenStreetMap contributors, ODbL 1.0. http://osm.org/copyright",
+  "osm_type": "way",
+  "osm_id": 365609211,
+  "lat": "46.3042675",
+  "lon": "16.3451466",
+  "category": "highway",
+  "type": "secondary",
+  "place_rank": 26,
+  "importance": 0.0533433333333333,
+  "addresstype": "road",
+  "name": "Ulica Frana Supila",
+  "display_name": "Ulica Frana Supila, Brooklyn, Kozarčeva, Poklečan, Varaždin, Grad Varaždin, Varaždinska županija, 42104, Hrvatska",
+  "boundingbox": [
+   "46.3032949",
+   "46.3052332",
+   "16.3444764",
+   "16.3458267"
+  ]
+ }
+]

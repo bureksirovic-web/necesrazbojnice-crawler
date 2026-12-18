@@ -1,5 +1,8 @@
 ## [Unreleased]
 
+- #464: talan branch rows (P-6 Cvjetna cesta 9 Zagreb, P-5 Trg slobode 1 Varaždin) appended to `enrichment/stores.csv` (ids 10712-10713); first full staging run 2026-12-17 measured (2, 1428, 2856, `evidence/pharmacy-geo-464b/talan/counts.txt`) and `EXPECTED["talan"]` hand-updated.
+- #464: skupnjak branch rows (PJ-01 Supila, PJ-02 Zagrebačka 13, PJ-03 Šemovec) appended to `enrichment/stores.csv` (ids 10714-10716); staging run 2026-12-18 measured (3, 13968, 17423, `evidence/pharmacy-geo-464b/skupnjak/counts.txt`) and `EXPECTED["skupnjak"]` hand-updated; PJ-02 coords left blank (census node n14382708461 is house 94/42104; saved way 277854142 is building-level, `evidence/pharmacy-geo-464b/unresolved.txt`).
+
 ## [0.1.10] - 2026-12-17
 
 ### Fixed

@@ -1,0 +1,65 @@
+[
+ {
+  "place_id": 665295,
+  "licence": "Data © OpenStreetMap contributors, ODbL 1.0. http://osm.org/copyright",
+  "osm_type": "node",
+  "osm_id": 3463083529,
+  "lat": "45.7919854",
+  "lon": "15.9623630",
+  "category": "amenity",
+  "type": "cafe",
+  "place_rank": 30,
+  "importance": 9.99999999995449e-06,
+  "addresstype": "amenity",
+  "name": "Bubby",
+  "display_name": "Bubby, 9, Cvjetna cesta, Mjesni odbor Savski kuti, Gradska četvrt Trnje, Zagreb, Grad Zagreb, 10000, Hrvatska",
+  "boundingbox": [
+   "45.7919354",
+   "45.7920354",
+   "15.9623130",
+   "15.9624130"
+  ]
+ },
+ {
+  "place_id": 665302,
+  "licence": "Data © OpenStreetMap contributors, ODbL 1.0. http://osm.org/copyright",
+  "osm_type": "node",
+  "osm_id": 1669007147,
+  "lat": "45.7921753",
+  "lon": "15.9623859",
+  "category": "amenity",
+  "type": "pharmacy",
+  "place_rank": 30,
+  "importance": 9.99999999995449e-06,
+  "addresstype": "amenity",
+  "name": "Ljekarna Adiva",
+  "display_name": "Ljekarna Adiva, 9, Cvjetna cesta, Mjesni odbor Savski kuti, Gradska četvrt Trnje, Zagreb, Grad Zagreb, 10000, Hrvatska",
+  "boundingbox": [
+   "45.7921253",
+   "45.7922253",
+   "15.9623359",
+   "15.9624359"
+  ]
+ },
+ {
+  "place_id": 664698,
+  "licence": "Data © OpenStreetMap contributors, ODbL 1.0. http://osm.org/copyright",
+  "osm_type": "node",
+  "osm_id": 3490890193,
+  "lat": "45.7920515",
+  "lon": "15.9623781",
+  "category": "place",
+  "type": "house",
+  "place_rank": 30,
+  "importance": 9.99999999995449e-06,
+  "addresstype": "place",
+  "name": "",
+  "display_name": "9, Cvjetna cesta, Mjesni odbor Savski kuti, Gradska četvrt Trnje, Zagreb, Grad Zagreb, 10144, Hrvatska",
+  "boundingbox": [
+   "45.7920015",
+   "45.7921015",
+   "15.9623281",
+   "15.9624281"
+  ]
+ }
+]
