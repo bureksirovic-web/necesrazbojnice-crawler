@@ -136,7 +136,10 @@ def client(v2_dsn):
 async def _fetch_rows(dsn: str, sql: str, *args):
     import asyncpg
 
-    conn = await asyncpg.connect(dsn)
+    # CI runners' postgres container can exceed asyncpg's 60s connect
+    # default under load (stage2_exact_carts TimeoutError); the service
+    # pool already uses 180s (service/db/ro.py).
+    conn = await asyncpg.connect(dsn, timeout=180)
     try:
         return [dict(r) for r in await conn.fetch(sql, *args)]
     finally:

@@ -57,6 +57,9 @@ class FakeDB:
     def head_batch(self) -> int | None:
         return self._head
 
+    def overlay_sha(self, batch_id):
+        return self.batch_report(batch_id).get("overlay_sha")
+
     def batch_report(self, batch_id: int | None) -> dict:
         if batch_id is None:
             return {}
@@ -86,13 +89,17 @@ class FakeDB:
     def listings(self, chain_ids: set, fold_dates=None) -> list[dict]:
         return [r for r in self._listings if r["chain"] in chain_ids]
 
+    def siblings(self, product_ids, chain_codes):
+        return [r for r in self.listings(chain_codes) if r["product_id"] in product_ids]
+
     def active_facts(self) -> list[dict]:
         return list(self._active_facts)
 
     # -- write surface (all staged; commit/rollback materialise) ------------
-    def insert_batch(self, batch_id: int, report: dict) -> None:
-        self.pending_batch = batch_id
+    def insert_batch(self, report: dict) -> int:
+        self.pending_batch = max(self._batches, default=self._head or 0) + 1
         self.pending_report = report
+        return self.pending_batch
 
     def insert_facts(self, rows: list[dict]) -> None:
         self.pending_facts = list(rows)
@@ -546,8 +553,7 @@ class TestFactsRefresh(unittest.TestCase):
         self.assertNotIn(106, {r["product_id"] for r in db.active_facts()})
 
     def test_resolve_dsn_env_precedence(self):
-        # Luna #619 round 14 finding 1: the oneshot unit has no CJENA_DSN, so
-        # _resolve_dsn falls back to $DB_DSN then the systemd credential.
+        # Production accepts either writer URI from the unit EnvironmentFile.
         import os
         from scripts.facts.refresh import _resolve_dsn
 
