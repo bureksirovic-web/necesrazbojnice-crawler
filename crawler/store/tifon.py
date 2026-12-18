@@ -12,7 +12,9 @@ listed, links are site-relative):
 
 e.g. .../benzinska-postaja-banici-slano-054t-000-17-12-2026-0600.csv.
 Per store, the file with the newest date ON OR BEFORE the wanted date
-wins, tie-breaking same-day files by the filename time.
+wins, tie-breaking same-day files by the filename time; an exact
+date+time tie resolves by the lexicographically greatest
+(file_name, url), independent of index order.
 
 File schema (measured byte-for-byte on the Banići-Slano 2026-12-17
 capture, tests/fixtures/tifon/sample.csv): UTF-8 WITH BOM, CRLF, ";"
@@ -49,7 +51,8 @@ a hardcoded sample); links are validated against the exact published
 shape and the chain host; raw paths must be plain ASCII with no percent
 escapes (a stronger form of the #651 round-1 gate), and dot segments are
 rejected. robots.txt is checked before every fetch and
-fails closed on every non-404 status (the #651 round-1 pattern);
+fails closed on every status other than 200 (an explicit 404 allows all;
+the #651 round-1 pattern);
 REQUEST_DELAY = 2.0 politeness; the redirect guard validates every hop
 (the #643 pattern). The index URL without the trailing slash 301s to
 it; the same-host redirect is followed by the guard.
@@ -397,13 +400,10 @@ class TifonCrawler(BaseCrawler):
 
     @staticmethod
     def _robots_key(url: str) -> str:
-        """Canonical authority for the robots cache: lowercase hostname
-        with the effective port; the default 443 is omitted, so
+        """Canonical authority for the robots cache: the shared
+        _canonical_authority (lowercase hostname, default port omitted), so
         "tifon.hr", "TIFON.HR" and "tifon.hr:443" share one entry."""
-        parts = urlsplit(url)
-        host = (parts.hostname or "").lower()
-        port = parts.port if parts.port is not None else 443
-        return host if port == 443 else f"{host}:{port}"
+        return BaseCrawler._canonical_authority(url)
 
     def _ensure_robots(self, url: str) -> None:
         key = self._robots_key(url)
@@ -423,7 +423,16 @@ class TifonCrawler(BaseCrawler):
                     f"{self.CHAIN}: robots.txt not published (404); allowing all"
                 )
                 return None
-            resp.raise_for_status()
+            if resp.status_code != 200:
+                # Only HTTP 200 is a usable robots.txt. Every other status —
+                # empty 2xx (201/204/205/206/226), 3xx redirects, 4xx, 5xx —
+                # fails closed instead of being parsed as an (empty) allow-all
+                # file; raise_for_status() alone would pass 2xx/3xx through.
+                raise httpx.HTTPStatusError(
+                    f"robots.txt returned HTTP {resp.status_code}",
+                    request=resp.request,
+                    response=resp,
+                )
             return resp
 
         parser: RobotFileParser | None
@@ -431,7 +440,8 @@ class TifonCrawler(BaseCrawler):
             resp = self._with_retry(robots_url, send)
         except httpx.HTTPStatusError as err:
             # Only an explicit 404 (handled in send() above) allows crawling;
-            # every other status — 401, 403, 429, 5xx — fails closed.
+            # every other status — non-200 2xx/3xx, 401, 403, 429, 5xx — fails
+            # closed (disallow all).
             status = err.response.status_code
             logger.warning(
                 f"{self.CHAIN}: robots.txt unavailable (HTTP {status}); failing closed (disallow all)"
@@ -465,7 +475,9 @@ class TifonCrawler(BaseCrawler):
 
     def get_index_page(self, html: str, date: datetime.date) -> list[tuple[str, str]]:
         """Select one file PER STORE: the newest date on or before the
-        wanted date, tie-breaking same-day files by the filename time."""
+        wanted date, tie-breaking same-day files by the filename time; an
+        exact date+time tie resolves by the lexicographically greatest
+        (file_name, url), independent of HTML index order."""
         soup = BeautifulSoup(html, "html.parser")
         best: dict[str, tuple[datetime.datetime, str, str]] = {}
         for link in soup.select("a[href]"):
@@ -505,18 +517,20 @@ class TifonCrawler(BaseCrawler):
                 continue
             if published.date() > date:
                 continue
-            # Deterministic tie-break: when date AND time are equal the
-            # first-seen file stands (identical stamp = identical
-            # publication), never the arbitrary index order.
+            # Deterministic TOTAL tie-break: when date AND time are equal the
+            # lexicographically greatest (file_name, url) stands, never the
+            # arbitrary HTML index order — the same input set always selects
+            # the same URL regardless of link order.
             key = f"{m.group('code')}-{m.group('sub')}"
+            candidate = (published, file_name, url)
             current = best.get(key)
-            if current is None or published > current[0]:
-                best[key] = (published, url, file_name)
+            if current is None or candidate > current:
+                best[key] = candidate
         if not best:
             raise ValueError(
                 f"{self.CHAIN}: no price-list files on or before {date} in {self.INDEX_URL}"
             )
-        return [(url, file_name) for _, url, file_name in best.values()]
+        return [(url, file_name) for _, file_name, url in best.values()]
 
     def parse_store_from_file_name(self, file_name: str) -> Store | None:
         m = FILENAME_PATTERN.match(file_name)
@@ -624,13 +638,13 @@ class TifonCrawler(BaseCrawler):
                 self.blocked = True
                 raise
             except Exception as e:
+                # docs/crawler.md "Store failures": one bad store must not
+                # fail the chain — log it and continue with the next entry.
                 logger.error(
-                    f"{self.CHAIN}: {store.name} file unusable: {e}", exc_info=True
+                    f"{self.CHAIN}: {store.name} file unusable, skipping store: {e}",
+                    exc_info=True,
                 )
-                self.blocked = True
-                raise CrawlerBlocked(
-                    f"{self.CHAIN}: chain incomplete — price list failed"
-                ) from e
+                continue
 
             # Per-price provenance (#581): the file name carries the
             # publication date; recorded as-is, never guessed.

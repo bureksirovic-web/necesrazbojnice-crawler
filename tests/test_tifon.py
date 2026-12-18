@@ -12,6 +12,7 @@ import datetime
 from decimal import Decimal
 from urllib.parse import urlsplit
 
+import httpx
 import pytest
 
 from crawler.store.base import CrawlerBlocked
@@ -37,6 +38,15 @@ def fname(slug: str, code: str, sub: str, dt: str, tm: str) -> str:
 def url_for(name: str, folder: str = "20261217") -> str:
     # The published hrefs are root-relative ("/images/...").
     return f"https://tifon.hr/images/tifon/price-lists/{folder}/products/" + name
+
+
+SMALL_CSV = (
+    "Naziv proizvoda;Šifra;Marka;Neto količina;Jedinica mjere;"
+    "Cijena za jedinicu mjere (ako je primjenjivo);Maloprodajna cijena;"
+    "Poseban oblik prodaje (DA / NE);Naziv posebnog oblika prodaje;"
+    "Bazna cijena;Barkod (ako ima);Dostupnost (dostupan ili nedostupan)"
+    "\nTest artikl;910;TEST;1;KOM;1,00;2,50;NE;;2,50;5038483159941;dostupan\n"
+)
 
 
 def test_parsed_fixture_full_capture():
@@ -272,6 +282,26 @@ def test_index_tiebreaks_same_day_by_time():
     ]
 
 
+def test_index_exact_tie_is_total_and_order_independent():
+    # Luna finding: an exact date+time tie between two files of the SAME
+    # store must be a total order, not first-seen — the same two links
+    # in forward and reversed index order must select the same file.
+    # Contract: the lexicographically greatest (file_name, then url)
+    # wins the tie. Old behavior: first-seen stands, so the two orders
+    # select different files.
+    name_a = fname("banici-slano", "054t", "000", "17-12-2026", "0600")
+    name_b = fname("cakovec-zapad", "054t", "000", "17-12-2026", "0600")
+    url_a = url_for(name_a)
+    url_b = url_for(name_b)
+    date = datetime.date(2026, 12, 17)
+    # name_b is lexicographically greater ("...cakovec..." > "...banici...").
+    assert name_b > name_a
+    forward = TifonCrawler().get_index_page(index_html([url_a, url_b]), date)
+    reverse = TifonCrawler().get_index_page(index_html([url_b, url_a]), date)
+    assert forward == reverse
+    assert forward == [(url_b, name_b)]
+
+
 def test_index_rejects_residual_and_offshape_links():
     crawler = TifonCrawler()
     # Double-encoded: %255f decodes once to %5f, still escaped -> rejected.
@@ -420,6 +450,62 @@ def test_iter_stores_sets_provenance_and_store_metadata(monkeypatch):
     )
     assert item.source_url == GT
     assert item.published_date == datetime.date(2026, 12, 17)
+
+
+@pytest.mark.parametrize(
+    "fail_with",
+    [httpx.ConnectError("connection reset"), ValueError("bad decode")],
+    ids=["httpx-error", "value-error"],
+)
+def test_iter_stores_skips_ordinary_store_failure(monkeypatch, fail_with):
+    # Luna finding: an ordinary per-store failure (a transient httpx
+    # error, a decode ValueError) kills only that store — the chain must
+    # continue with the next store and must NOT mark the chain blocked.
+    # Old behavior: CrawlerBlocked("chain incomplete — price list
+    # failed") after the first store's failure.
+    second = url_for(fname("andrije-kacica", "051t", "000", "17-12-2026", "0600"))
+    crawler = TifonCrawler()
+    attempted: list[str] = []
+
+    def fake_fetch(self, url, encodings=None, prefix=None, attempts=None):
+        attempted.append(url)
+        if url == TifonCrawler.INDEX_URL:
+            return index_html([GT, second])
+        if url == GT:
+            raise fail_with
+        return SMALL_CSV
+
+    monkeypatch.setattr(TifonCrawler, "fetch_text", fake_fetch)
+    crawler._robots["tifon.hr"] = None
+    stores = list(crawler.iter_stores(datetime.date(2026, 12, 17)))
+    assert [s.store_id for s in stores] == ["051t-000"]
+    assert len(stores[0].items) == 1
+    assert stores[0].items[0].source_url == second
+    # Both store URLs were attempted; the failure cost one store, not the chain.
+    assert attempted == [TifonCrawler.INDEX_URL, GT, second]
+    assert crawler.blocked is False
+
+
+def test_iter_stores_blocked_propagates_despite_skip_logic(monkeypatch):
+    # The skip applies to ORDINARY errors only: a CrawlerBlocked from a
+    # store fetch must still end the chain with blocked=True, and the
+    # second store must never be attempted.
+    second = url_for(fname("andrije-kacica", "051t", "000", "17-12-2026", "0600"))
+    crawler = TifonCrawler()
+    attempted: list[str] = []
+
+    def fake_fetch(self, url, encodings=None, prefix=None, attempts=None):
+        attempted.append(url)
+        if url == TifonCrawler.INDEX_URL:
+            return index_html([GT, second])
+        raise CrawlerBlocked("403 from upstream")
+
+    monkeypatch.setattr(TifonCrawler, "fetch_text", fake_fetch)
+    crawler._robots["tifon.hr"] = None
+    with pytest.raises(CrawlerBlocked):
+        list(crawler.iter_stores(datetime.date(2026, 12, 17)))
+    assert crawler.blocked is True
+    assert attempted == [TifonCrawler.INDEX_URL, GT]
 
 
 def test_keep_row_drops_missing_or_nonpositive_price():
@@ -735,6 +821,38 @@ def test_robots_fail_closed_on_non_404_status():
     crawler2.client = httpx.Client(transport=httpx.MockTransport(handler404))
     crawler2._ensure_robots(TifonCrawler.INDEX_URL)
     assert crawler2._robots["tifon.hr"] is None
+
+
+@pytest.mark.parametrize("status", [201, 202, 203, 204, 205, 206, 226, 301])
+def test_robots_non_200_2xx_fails_closed(status):
+    # Luna finding: only an explicit 200 (robots published) or 404 (not
+    # published) is an answer to a robots fetch. Every other status —
+    # including a contentless 2xx and a redirect — must fail closed
+    # (disallow all), not parse the empty body into "no rules" and let
+    # the CSV through. Old behavior: raise_for_status passes 2xx/3xx, an
+    # empty rule set allows everything, and the CSV is fetched.
+    crawler = TifonCrawler()
+    crawler.REQUEST_DELAY = 0
+    seen: list[str] = []
+    headers = {"Location": TifonCrawler.INDEX_URL} if status == 301 else {}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(str(request.url))
+        if request.url.path == "/robots.txt":
+            return httpx.Response(status, headers=headers)
+        if request.url.path == urlsplit(GT).path:
+            return httpx.Response(200, text="CSV_OK")
+        return httpx.Response(404)
+
+    crawler.client = httpx.Client(
+        transport=httpx.MockTransport(handler), follow_redirects=True
+    )
+    crawler._install_redirect_guard(crawler.client)
+    with pytest.raises(CrawlerBlocked):
+        crawler.fetch_text(GT, encodings=["utf-8"], attempts=1)
+    assert crawler.blocked is True
+    # The CSV endpoint must never have been requested.
+    assert all(urlsplit(GT).path not in u for u in seen)
 
 
 def test_registered_everywhere():
