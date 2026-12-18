@@ -1,4 +1,5 @@
 ## [Unreleased]
+- Tifon (tifon.hr, MOL group fuel stations) NN 101/2026 price-list adapter: new `tifon` chain (`crawler/store/tifon.py`) loads the 54 daily per-station goods CSVs listed on the price-list index page; UTF-8-BOM/CRLF/semicolon/comma-decimal schema, `tifon:<šifra>` for invalid GTINs, category "other", goods only (not in FUEL_SEARCH_CHAINS). (#685, mirrors hr#906.)
 
 ## [0.1.10] - 2026-12-17
 

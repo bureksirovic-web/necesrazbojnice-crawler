@@ -1,0 +1,26 @@
+Tifon adapter live probe (#685), 2026-12-17, adapter's own guarded fetch
+(TifonCrawler.fetch_text: robots.txt first, fail-closed on non-404;
+REQUEST_DELAY 2.0; redirect guard on every hop; 3 requests total).
+
+1. GET https://tifon.hr/robots.txt
+   HTTP 200 (1646 bytes). Disallowed: /administrator/, /images/uploads/,
+   /templates/, /media/ etc.; /images/tifon/price-lists/... ALLOWED.
+
+2. GET https://tifon.hr/hr/vozite-se-s-nama/popis-maloprodajnih-cijena/
+   HTTP 200. 54 csv links, all root-relative
+   /images/tifon/price-lists/20261217/products/benzinska-postaja-<slug>-<code>-<sub>-<DD-MM-YYYY>-<HHMM>.csv;
+   only the 20261217 date folder listed. (The URL without the trailing
+   slash 301s to this one; same-host redirect followed.)
+
+3. GET https://tifon.hr/images/tifon/price-lists/20261217/products/benzinska-postaja-banici-slano-054t-000-17-12-2026-0600.csv
+   HTTP 200, 121143 bytes, UTF-8 with BOM, CRLF, ";" delimited,
+   COMMA decimals, exact 12-column header.
+   Banići-Slano (store_id 054t-000): 1279 rows, 1279 distinct Šifra,
+   1279 priced (Maloprodajna cijena all valid positive),
+   Barkod GTIN-valid 1271/1279 (6 empty, 2 invalid checksum),
+   Dostupnost: dostupan 1279/1279; Poseban oblik prodaje: NE 1140, DA 139.
+   Captured byte-for-byte to tests/fixtures/tifon/sample.csv
+   (sha256 47068f4abec11f69934b1f241ef0f2208066a09019ca74dfba791d7e1cbc2e6a,
+   identical to an independent curl capture of the same URL).
+
+robots.txt probed 2026-12-17 by the guide author as well (same verdict).
