@@ -68,10 +68,108 @@ def test_field_mapping_and_prices():
     assert first.unit_price == Decimal("99.29")  # Cijena za jedinicu
     assert first.anchor_price == Decimal("1.39")  # Bazna cijena
     assert first.barcode == "50173204"  # valid GTIN preserved as-is
-    assert first.special_sale_type == "NE"  # as published
+    # Contract docs/crawler.md:578: the DA/NE flag is BOOL_MAP on_special
+    # (popped in fix_product_data, not a Product field); the sale NAME
+    # column maps to special_sale_type. This NE row publishes no sale
+    # name, so it is None — never the literal "NE" token.
+    assert first.special_sale_type is None
+    assert first.special_price is None
     assert first.available is True  # dostupnost (dostupan ili nedostupan)
     last = items[-1]
     assert last.barcode == "4895247405161"  # valid EAN preserved
+
+
+def test_sale_row_da_mirrors_price_and_ne_row_has_none():
+    # Parse-level NN 101/2026 sale contract on the recorded capture:
+    # product_id 188 is an explicit DA row — the DA/NE flag drives
+    # BOOL_MAP on_special, the published price is mirrored into
+    # special_price by fix_product_data, and the sale name column is
+    # special_sale_type.
+    crawler = TifonCrawler()
+    text = open(SAMPLE, encoding="utf-8").read()
+    items = crawler.parse_csv(text, delimiter=";")
+    sale = next(i for i in items if i.product_id == "188")
+    assert sale.quantity == "3,0000"
+    assert sale.unit == "KOM"
+    assert sale.price == Decimal("5.49")
+    assert sale.unit_price == Decimal("1.83")
+    assert sale.anchor_price == Decimal("5.29")
+    assert sale.special_sale_type == "Akcija"
+    assert sale.special_price == Decimal("5.49")  # DA mirrors the price
+    # A normal NE row carries no sale price and no sale-type token.
+    ne = next(i for i in items if i.product_id == "100")
+    assert ne.special_price is None
+    assert ne.special_sale_type is None
+
+
+def test_ne_row_with_sale_name_stays_unspecial():
+    # Explicit NE row whose sale-NAME column is filled: the row must NOT
+    # become a sale. The name is preserved in special_sale_type, the
+    # price is not mirrored into special_price, and the DA/NE flag is
+    # consumed (popped) by fix_product_data — no on_special leaks out.
+    crawler = TifonCrawler()
+    header = (
+        "Naziv proizvoda;Šifra;Marka;Neto količina;Jedinica mjere;"
+        "Cijena za jedinicu mjere (ako je primjenjivo);Maloprodajna cijena;"
+        "Poseban oblik prodaje (DA / NE);Naziv posebnog oblika prodaje;"
+        "Bazna cijena;Barkod (ako ima);Dostupnost (dostupan ili nedostupan)"
+    )
+    row = "NE Artikal;910;TEST;1;KOM;1,00;2,50;NE;Akcija;2,50;5038483159941;dostupan"
+    items = crawler.parse_csv(header + "\n" + row, delimiter=";")
+    assert len(items) == 1
+    parsed = items[0]
+    assert parsed.special_sale_type == "Akcija"
+    assert parsed.special_price is None
+    assert parsed.price == Decimal("2.50")
+
+    # fix_product_data consumes the DA/NE flag: no on_special leaks out.
+    fixed = crawler.fix_product_data(
+        {
+            "product": "NE Artikal",
+            "product_id": "910",
+            "brand": "TEST",
+            "quantity": "1",
+            "unit": "KOM",
+            "unit_price": Decimal("1.00"),
+            "price": Decimal("2.50"),
+            "on_special": False,  # explicit NE
+            "special_sale_type": "Akcija",
+            "anchor_price": Decimal("2.50"),
+            "barcode": "5038483159941",
+            "available": True,
+        }
+    )
+    assert "on_special" not in fixed  # flag popped by fix_product_data
+    assert fixed["special_sale_type"] == "Akcija"
+    assert fixed["special_price"] is None
+
+
+def test_parse_csv_exact_comma_decimal_sale_row():
+    # Parse-level mapping test through parse_csv (not direct keep_row):
+    # PRICE_MAP, FIELD_MAP, BOOL_MAP and fix_product_data must all hold
+    # or this fails. COMMA decimals, exact values.
+    crawler = TifonCrawler()
+    header = (
+        "Naziv proizvoda;Šifra;Marka;Neto količina;Jedinica mjere;"
+        "Cijena za jedinicu mjere (ako je primjenjivo);Maloprodajna cijena;"
+        "Poseban oblik prodaje (DA / NE);Naziv posebnog oblika prodaje;"
+        "Bazna cijena;Barkod (ako ima);Dostupnost (dostupan ili nedostupan)"
+    )
+    row = "Test artikl;900;TEST;3,0000;KOM;1,83;5,49;DA;Akcija;5,29;5038483159941;dostupan"
+    items = crawler.parse_csv(header + "\n" + row, delimiter=";")
+    assert len(items) == 1
+    item = items[0]
+    assert item.product_id == "900"
+    assert item.brand == "TEST"
+    assert item.quantity == "3,0000"
+    assert item.unit == "KOM"
+    assert item.price == Decimal("5.49")
+    assert item.unit_price == Decimal("1.83")
+    assert item.anchor_price == Decimal("5.29")
+    assert item.special_sale_type == "Akcija"
+    assert item.special_price == Decimal("5.49")  # explicit DA mirrors price
+    assert item.available is True
+    assert item.barcode == "5038483159941"
 
 
 def test_valid_gtin_preserved_and_chain_id_synthesized():
@@ -87,8 +185,8 @@ def test_valid_gtin_preserved_and_chain_id_synthesized():
     assert len(synth) == 8
     # All valid barcodes are GTIN-8/12/13/14 digit strings.
     assert all(i.barcode.isdigit() and len(i.barcode) in (8, 12, 13, 14) for i in ean)
-    # Synthesized ids are tifon:<šifra>.
-    for i in synth[:5]:
+    # EVERY synthesized id is tifon:<šifra> (all 8, not a sample).
+    for i in synth:
         assert i.barcode == f"tifon:{i.product_id}"
 
 
@@ -332,6 +430,44 @@ def test_keep_row_drops_missing_or_nonpositive_price():
     assert crawler.keep_row({"Maloprodajna cijena": "abc"}) is False
 
 
+def test_parse_csv_filters_price_rows_end_to_end():
+    # Parse-level filtering through parse_csv (keep_row inside the real
+    # parse pipeline): blank, zero and malformed prices are dropped;
+    # only the valid row survives, with its exact price.
+    crawler = TifonCrawler()
+    header = (
+        "Naziv proizvoda;Šifra;Marka;Neto količina;Jedinica mjere;"
+        "Cijena za jedinicu mjere (ako je primjenjivo);Maloprodajna cijena;"
+        "Poseban oblik prodaje (DA / NE);Naziv posebnog oblika prodaje;"
+        "Bazna cijena;Barkod (ako ima);Dostupnost (dostupan ili nedostupan)"
+    )
+    rows = [
+        "Blank Price;901;TEST;1;KOM;1,00;;NE;;1,00;5038483159941;dostupan",
+        "Zero Price;902;TEST;1;KOM;1,00;0,00;NE;;0,00;5038483159941;dostupan",
+        "Bad Price;903;TEST;1;KOM;1,00;xyz;NE;;1,00;5038483159941;dostupan",
+        "Good Price;904;TEST;2,5000;KOM;2,00;9,99;NE;;9,99;5038483159941;dostupan",
+    ]
+    items = crawler.parse_csv(header + "\n" + "\n".join(rows), delimiter=";")
+    assert len(items) == 1
+    assert items[0].product_id == "904"
+    assert items[0].price == Decimal("9.99")
+
+
+def test_allowed_hosts_allowlist_exact():
+    assert TifonCrawler.ALLOWED_HOSTS == {"tifon.hr", "www.tifon.hr"}
+    crawler = TifonCrawler()
+    path = urlsplit(GT).path
+    # Both allowlisted hosts accepted.
+    assert crawler._is_chain_url(GT) is True
+    assert crawler._is_chain_url("https://www.tifon.hr" + path) is True
+    # Uppercase host and explicit default :443 are the same authority.
+    assert crawler._is_chain_url("https://TIFON.HR:443" + path) is True
+    # Off-list host, non-default port and non-HTTPS are rejected.
+    assert crawler._is_chain_url("https://evil.example.com" + path) is False
+    assert crawler._is_chain_url("https://tifon.hr:8443" + path) is False
+    assert crawler._is_chain_url("http://tifon.hr" + path) is False
+
+
 def test_redirect_guard_off_host_fails_closed():
     import httpx
 
@@ -498,6 +634,46 @@ def test_redirect_loop_detection_uses_canonical_resource():
     with pytest.raises(CrawlerBlocked):
         crawler.fetch_text(GT, encodings=["utf-8"], attempts=1)
     assert len(seen) == 2  # no request to the case/port variant
+
+
+def test_robots_cache_key_shared_across_host_alias():
+    # Regression (Luna finding 1): the robots cache key must be the
+    # canonical authority (lowercase host, default port omitted), so an
+    # uppercase / explicit-:443 alias cannot mint a fresh robots entry.
+    # GT disallows /images/ via the first robots fetch; fetching the
+    # TIFON.HR:443 alias of the same CSV must hit the SAME cached
+    # decision and raise CrawlerBlocked without ever requesting the CSV.
+    # Old behavior: a second robots fetch (404 -> allow) then
+    # "csv fetched" with blocked=False.
+    import httpx
+
+    crawler = TifonCrawler()
+    crawler.REQUEST_DELAY = 0
+    seen: list[str] = []
+    alias = "https://TIFON.HR:443" + urlsplit(GT).path
+    robots_text = "User-agent: *\nDisallow: /images/\n"
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(str(request.url))
+        if request.url.path == "/robots.txt":
+            if len(seen) == 1:
+                return httpx.Response(200, text=robots_text)
+            return httpx.Response(404)
+        if request.url.path == urlsplit(GT).path:
+            return httpx.Response(200, text="csv fetched")
+        return httpx.Response(404)
+
+    crawler.client = httpx.Client(
+        transport=httpx.MockTransport(handler), follow_redirects=True
+    )
+    crawler._install_redirect_guard(crawler.client)
+    crawler._ensure_robots(GT)
+    with pytest.raises(CrawlerBlocked):
+        crawler.fetch_text(alias, encodings=["utf-8"], attempts=1)
+    assert crawler.blocked is True
+    # Exactly one robots fetch (for the canonical tifon.hr authority);
+    # the alias resolves against the cache and the CSV is never requested.
+    assert seen == ["https://tifon.hr/robots.txt"]
 
 
 def test_fetch_rejects_encoded_separator_before_robots():

@@ -26,9 +26,13 @@ delimited, COMMA decimals ("99,29"), 12 columns:
 "Maloprodajna cijena" is the retail price (all 1279 measured rows carry
 a valid positive figure); "Cijena za jedinicu mjere (ako je primjenjivo)"
 is the price per unit of measure; "Bazna cijena" is the NN 132/2026
-anchor price; "Poseban oblik prodaje (DA / NE)" is the NN 101
-special-form-of-sale flag (recorded as published); "Dostupnost" is the
-NN 101/2026 availability flag (dostupan/nedostupan).
+anchor price. The NN 101 special form of sale is split per
+docs/crawler.md: the "Poseban oblik prodaje (DA / NE)" flag is
+BOOL_MAP on_special, "Naziv posebnog oblika prodaje" is the sale name
+(special_sale_type), and on explicit DA rows the published price is the
+sale price and is mirrored into special_price in fix_product_data
+(Konzum/Ekupi pattern). "Dostupnost" is the NN 101/2026 availability
+flag (dostupan/nedostupan).
 
 Barcodes: measured on the Banići-Slano capture — "Barkod (ako ima)"
 carries the product barcode; checksum-valid on 1271 of 1279 rows.
@@ -135,9 +139,9 @@ class TifonCrawler(BaseCrawler):
         # (USE_CHAIN_ID_FOR_INVALID_GTIN).
         "barcode": ("Barkod (ako ima)", False),
         "category": ("", False),  # not published
-        # Poseban oblik prodaje (DA / NE) is the special-form-of-sale
-        # flag; the published token is recorded as published.
-        "special_sale_type": ("Poseban oblik prodaje (DA / NE)", False),
+        # The sale NAME column per docs/crawler.md:578; the DA/NE flag
+        # itself is BOOL_MAP on_special.
+        "special_sale_type": ("Naziv posebnog oblika prodaje", False),
     }
 
     BOOL_MAP = {
@@ -145,6 +149,10 @@ class TifonCrawler(BaseCrawler):
         # unrecognized token yields None (absence must not be read as
         # "unavailable").
         "available": ("Dostupnost (dostupan ili nedostupan)", False),
+        # NN 101/2026 special-form-of-sale DA/NE flag; on explicit DA
+        # rows the published price is the sale price (mirrored into
+        # special_price in fix_product_data).
+        "on_special": ("Poseban oblik prodaje (DA / NE)", False),
     }
 
     REQUIRED_COLUMNS = [
@@ -387,12 +395,23 @@ class TifonCrawler(BaseCrawler):
         self.blocked = True
         raise CrawlerBlocked(f"{self.CHAIN}: too many redirects fetching {url}")
 
-    def _ensure_robots(self, url: str) -> None:
+    @staticmethod
+    def _robots_key(url: str) -> str:
+        """Canonical authority for the robots cache: lowercase hostname
+        with the effective port; the default 443 is omitted, so
+        "tifon.hr", "TIFON.HR" and "tifon.hr:443" share one entry."""
         parts = urlsplit(url)
-        host = parts.netloc
-        if host in self._robots:
+        host = (parts.hostname or "").lower()
+        port = parts.port if parts.port is not None else 443
+        return host if port == 443 else f"{host}:{port}"
+
+    def _ensure_robots(self, url: str) -> None:
+        key = self._robots_key(url)
+        if key in self._robots:
             return
-        robots_url = f"{parts.scheme}://{host}/robots.txt"
+        # Fetch robots from the canonical authority so an uppercase host
+        # or explicit :443 alias cannot create a second cache entry.
+        robots_url = f"{urlsplit(url).scheme}://{key}/robots.txt"
 
         def send() -> httpx.Response | None:
             # A robots redirect is not an implicit allow rule: handle it as
@@ -429,10 +448,10 @@ class TifonCrawler(BaseCrawler):
             parser = None if resp is None else RobotFileParser()
             if parser is not None and resp is not None:
                 parser.parse(resp.text.lstrip("\ufeff").splitlines())
-        self._robots[host] = parser
+        self._robots[key] = parser
 
     def _robots_allow(self, url: str) -> bool:
-        parser = self._robots.get(urlsplit(url).netloc)
+        parser = self._robots.get(self._robots_key(url))
         if parser is None:
             return True
         user_agent = self.client.headers.get("User-Agent") or "*"
@@ -561,6 +580,22 @@ class TifonCrawler(BaseCrawler):
         # column name stays intact.
         content = content.lstrip("\ufeff")
         return super().parse_csv(content, delimiter=delimiter)
+
+    def fix_product_data(self, data: dict) -> dict:
+        """Mirror the sale price for rows explicitly flagged DA."""
+        on_special = data.pop("on_special", None)
+        data = super().fix_product_data(data)
+
+        # One price column plus a DA/NE flag and the name of the sale
+        # (docs/crawler.md "Prices"): on explicit DA rows the published
+        # price is the sale price and the regular pre-promo price is not
+        # published, so mirror it into special_price. An explicit NE row
+        # is NOT a sale even when the sale-name column carries a value;
+        # the sale name itself is preserved by the base normalization.
+        if on_special is True and data.get("special_price") is None:
+            data["special_price"] = data["price"]
+
+        return data
 
     # -- store iteration --------------------------------------------------------
 
