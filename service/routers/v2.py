@@ -1969,12 +1969,25 @@ def _scoped_latest_prices_sql(
 _HISTORY_PRICES_SQL = """
     SELECT p.chain_product_id, p.store_id, p.price_date,
            {eff} AS eff_price
-    FROM public.prices p
-    WHERE p.chain_product_id = ANY($1::int[])
-      AND p.price_date >= $2::date
-      AND p.price_date < $3::date
-      AND ($4::int[] IS NULL OR p.store_id = ANY($4::int[]))
-      AND ($5::bool OR p.available IS DISTINCT FROM FALSE)
+    FROM (SELECT DISTINCT unnest($1::int[]) AS id) AS listing
+    CROSS JOIN LATERAL (
+        -- #683: same LATERAL / ORDER BY chain_product_id, store_id pattern
+        -- as the #684 freshness probe: each listing is ONE descent of
+        -- UNIQUE (chain_product_id, store_id, price_date)
+        -- (prices_chain_product_id_store_id_price_date_key) instead of
+        -- letting the planner read idx_prices_price_date_chain_product and
+        -- filter chain_product_id per row. DISTINCT keeps the legacy
+        -- ANY($1) duplicate-id semantics.
+        SELECT p.chain_product_id, p.store_id, p.price_date,
+               p.regular_price, p.special_price, p.available
+        FROM public.prices p
+        WHERE p.chain_product_id = listing.id
+          AND p.price_date >= $2::date
+          AND p.price_date < $3::date
+          AND ($4::int[] IS NULL OR p.store_id = ANY($4::int[]))
+          AND ($5::bool OR p.available IS DISTINCT FROM FALSE)
+        ORDER BY p.chain_product_id, p.store_id, p.price_date
+    ) p
 """
 
 
