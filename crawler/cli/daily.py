@@ -199,12 +199,13 @@ EXPECTED: dict[str, tuple[int, int, int]] = {
     # Ljekarne LEPEŠ (bureksirovic-web/necesrazbojnice-crawler#448). The
     # census (2026-12-11) records 3 pharmacy rows at 2 addresses — a
     # duplicate HQ row plus 2 dispensing units — so 2 stores are the
-    # verified dispensing locations. Product/price counts are lower bounds
-    # from the census sample (evidence/lepes/sample.csv, a truncated range
-    # fetch — 300 bytes stored of the 2 KB requested, cut mid-row);
-    # hand-update after the first full run establishes a
-    # baseline (#23, #643 pattern).
-    "lepes": (2, 2, 2),
+    # verified dispensing locations. First full staging run measured
+    # on the 2026-12-17 requested crawl date (the two newest dispensing-
+    # unit files, both published 2026-12-16, exit 0;
+    # evidence/pharmacy-geo-464b/lepes/counts.txt): 2 stores, 11210
+    # products, 13633 prices. Hand-update if a full run changes the counts
+    # (#23, #643 pattern).
+    "lepes": (2, 11_210, 13_633),
     # Ljekarne Talan (bureksirovic-web/necesrazbojnice-crawler#449). The
     # rig cannot resolve the host (no DNS), so no full-chain counts could
     # be measured; 0 = not documented, ungated until the first full run

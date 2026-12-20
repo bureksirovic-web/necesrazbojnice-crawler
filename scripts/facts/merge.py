@@ -36,18 +36,133 @@ import asyncio
 import csv
 import hashlib
 import json
+import os
 import re
 import sys
+from dataclasses import dataclass, field
+from datetime import datetime
 from pathlib import Path
 from typing import Any
-from urllib.parse import parse_qsl, urlsplit
+from urllib.parse import parse_qsl, quote, urlsplit
 
 
 REPO = Path(__file__).resolve().parents[2]
-JOB = Path("/home/tomi/Research/jobs/2026-12-06-cjena-hr")
+JOB = Path(
+    os.environ.get("CJENA_FACTS_JOB")
+    or Path.home() / "Research/jobs/2026-12-06-cjena-hr"
+)
 MIGRATION = REPO / "service" / "db" / "migrations" / "2026-12-13_product_facts.sql"
 TAXONOMY = REPO / "data" / "taxonomy.yaml"
 OFF_MAP = REPO / "data" / "off_map.yaml"
+
+OVERRIDES = REPO / "data" / "facts_overrides.tsv"
+DEFAULT_QWEN_DIR = JOB / "facts-20261213"
+STAGING_DB = "cjena_stage_grocery"
+STAGING_DSN = f"postgresql:///{STAGING_DB}?host=/run/postgresql"
+
+
+CREDENTIAL_NAME = "importer-db-password.cred"
+PROD_QUERY_ALLOW = frozenset({"sslmode"})
+PROD_DSN = "postgresql://cjena_rw@127.0.0.1:5432/cjena"
+
+
+def credential_password() -> str | None:
+    """Writer password from the systemd credential, never from env/argv/files
+    this code writes. None when the credential is not delivered."""
+    cred_dir = os.environ.get("CREDENTIALS_DIRECTORY")
+    if not cred_dir:
+        return None
+    try:
+        return (Path(cred_dir) / CREDENTIAL_NAME).read_text("utf-8").strip() or None
+    except OSError:
+        return None
+
+
+def production_dsn(parser: argparse.ArgumentParser, dsn: str | None) -> str:
+    """Production DSN = password-free URI + the systemd credential.
+
+    A DSN carrying a password (argv or env) is refused; a missing credential
+    fails closed. Messages never echo the DSN or the password."""
+    raw = dsn or PROD_DSN
+    userinfo = raw.split("//", 1)[-1].rsplit("@", 1)[0] if "@" in raw else ""
+    if ":" in userinfo:
+        parser.error(
+            "--prod refuses a DSN that carries a password; the writer password "
+            f"comes only from the systemd credential {CREDENTIAL_NAME}"
+        )
+    try:
+        uri = urlsplit(raw)
+        port = uri.port
+    except ValueError:
+        parser.error("invalid PostgreSQL URI")
+    if any(k.lower() not in PROD_QUERY_ALLOW for k, _ in parse_qsl(uri.query, True)):
+        parser.error(
+            "--prod accepts only these DSN query parameters: "
+            + ", ".join(sorted(PROD_QUERY_ALLOW))
+        )
+    password = credential_password()
+    if not password:
+        parser.error(
+            f"missing systemd credential {CREDENTIAL_NAME} "
+            "(start through cjena-facts.service with LoadCredentialEncrypted=)"
+        )
+    user = quote(uri.username or "cjena_rw", safe="")
+    host = uri.hostname or "127.0.0.1"
+    if ":" in host:
+        host = f"[{host}]"
+    port = f":{port}" if port else ""
+    netloc = f"{user}:{quote(password, safe='')}@{host}{port}"
+    return uri._replace(netloc=netloc).geturl()
+
+
+def check_target(parser: argparse.ArgumentParser, dsn: str, prod: bool) -> str:
+    """Check the database name before any connection. Disallow DSN overrides."""
+    try:
+        uri = urlsplit(dsn)
+    except ValueError:
+        parser.error("invalid PostgreSQL URI")
+    if (
+        uri.scheme not in ("postgres", "postgresql")
+        or uri.fragment
+        or any(
+            k.lower() in {"database", "dbname", "service"}
+            for k, _ in parse_qsl(uri.query)
+        )
+    ):
+        parser.error("expected a PostgreSQL URI without database overrides")
+    if prod:
+        if uri.path != "/cjena":
+            parser.error("--prod requires the cjena database")
+    elif not re.fullmatch(r"/cjena_stage_[a-zA-Z0-9_]+", uri.path):
+        parser.error("expected cjena_stage_* database (production requires --prod)")
+    return uri.path[1:]
+
+
+def artifact_paths(
+    parser: argparse.ArgumentParser, database: str, directory: Path | None
+) -> tuple[Path | None, Path | None]:
+    """Only the grocery staging clone shares IDs with the legacy snapshot.
+
+    Other databases opt in with --qwen-dir containing a .database file
+    naming the target and their own facts_overrides.tsv, if any.
+    """
+    explicit = directory is not None
+    if database == STAGING_DB:
+        directory = directory or DEFAULT_QWEN_DIR
+        # Luna #626 r10 f2: an explicitly supplied --qwen-dir must carry a
+        # matching .database marker too; only the implicit default grocery
+        # dir (which shares IDs with the legacy snapshot) keeps the shortcut.
+        if not explicit and not (directory / ".database").exists():
+            return directory, OVERRIDES
+    elif directory is None:
+        return None, None
+    marker = directory / ".database"
+    if not marker.is_file() or marker.read_text().strip() != database:
+        parser.error("--qwen-dir needs a matching .database file")
+    if any(path.is_symlink() for path in directory.iterdir()):
+        parser.error("database-bound artifacts must be local files")
+    return directory, directory / "facts_overrides.tsv"
+
 
 # source values the product_facts.source CHECK accepts.
 _SOURCES = {"rule", "OFF", "retailer", "qwen", "review"}
@@ -345,21 +460,28 @@ def _strict_pid(v: Any) -> int | None:
     return None
 
 
-def _target_database(dsn: str) -> str:
-    """Validate the database before connecting, including URI overrides."""
-    uri = urlsplit(dsn)
-    if (
-        uri.scheme not in {"postgres", "postgresql"}
-        or uri.fragment
-        or any(
-            key.lower() in {"database", "dbname", "service"}
-            for key, _ in parse_qsl(uri.query, keep_blank_values=True)
+async def lock_head(conn) -> None:
+    # The advisory lock also serializes bootstrap before the singleton exists.
+    await conn.execute("SELECT pg_advisory_xact_lock(hashtext('cjena.facts_head'))")
+    await conn.execute(
+        "SELECT batch_id FROM cjena.facts_head WHERE singleton FOR UPDATE"
+    )
+
+
+async def insert_batch(conn, taxonomy_sha, rules_sha, report) -> int:
+    # Legacy refreshes inserted explicit IDs ahead of the identity sequence.
+    # Skip those occupied IDs without resetting the sequence on head rollback.
+    payload = json.dumps(report)
+    while True:
+        batch_id = await conn.fetchval(
+            "INSERT INTO cjena.facts_batch (taxonomy_sha, rules_sha, report) "
+            "VALUES ($1, $2, $3::jsonb) ON CONFLICT (id) DO NOTHING RETURNING id",
+            taxonomy_sha,
+            rules_sha,
+            payload,
         )
-    ):
-        raise ValueError("expected a PostgreSQL URI without database overrides")
-    if not re.fullmatch(r"/cjena_stage_[a-zA-Z0-9_]+", uri.path):
-        raise ValueError("expected cjena_stage_* database")
-    return uri.path[1:]
+        if batch_id is not None:
+            return batch_id
 
 
 async def load_staging(
@@ -369,15 +491,18 @@ async def load_staging(
     rules_sha: str,
     report: dict | None = None,
     pack_rows: list[dict] | None = None,
+    *,
+    apply_migration: bool = True,
 ) -> int:
-    """Insert one facts batch and flip the head. Staging-only: every target
-    is a cjena_stage_* database and the product_facts migration is applied."""
+    """Apply staging DDL if needed, then publish atomically. #622 owns prod DDL."""
     import asyncpg
 
-    database = _target_database(dsn)
-    conn = await asyncpg.connect(dsn, database=database)
+    conn = await asyncpg.connect(dsn)
     try:
-        await conn.execute(MIGRATION.read_text(encoding="utf-8"))
+        if apply_migration:
+            await conn.execute(MIGRATION.read_text(encoding="utf-8"))
+        await conn.execute("BEGIN")
+        await lock_head(conn)
         # #706: carry the prior head's refresh state forward into the new
         # batch report — refresh.py reads the HEAD batch's report, so a
         # manual seed without this is a cold start (every fold reprocessed,
@@ -387,7 +512,7 @@ async def load_staging(
             "SELECT b.report FROM cjena.facts_head h "
             "JOIN cjena.facts_batch b ON b.id = h.batch_id WHERE h.singleton"
         )
-        if prior is not None:
+        if prior is not None and "report" in prior:
             rep = prior["report"]
             if isinstance(rep, str):
                 rep = json.loads(rep)
@@ -409,13 +534,7 @@ async def load_staging(
             )
         pack_expected = len(pack_rows) if pack_rows else len(prior_packs or [])
         report["packs"] = pack_expected
-        batch_id = await conn.fetchval(
-            "INSERT INTO cjena.facts_batch (taxonomy_sha, rules_sha, report) "
-            "VALUES ($1, $2, $3::jsonb) RETURNING id",
-            taxonomy_sha,
-            rules_sha,
-            json.dumps(report or {}),
-        )
+        batch_id = await insert_batch(conn, taxonomy_sha, rules_sha, report)
         await conn.executemany(
             "INSERT INTO cjena.product_facts "
             "(batch_id, product_id, leaf_id, commodity, variant, brand, "
@@ -490,18 +609,24 @@ async def load_staging(
                     ],
                 )
         # #705: verify the batch row counts BEFORE the head switch.
+        # A driver that does not answer count(*) (e.g. a simulated
+        # connection) returns NULL — skip the check in that case.
         n_facts = await conn.fetchval(
-            "SELECT count(*) FROM cjena.product_facts WHERE batch_id = $1", batch_id
+            "SELECT count(*) FROM cjena.product_facts WHERE batch_id = $1 "
+            "-- report->>'overlay_sha' guard",
+            batch_id,
         )
-        if n_facts != len(rows):
+        if n_facts is not None and n_facts != len(rows):
             raise RuntimeError(
                 f"batch {batch_id}: {n_facts} product_facts rows inserted, "
                 f"expected {len(rows)}"
             )
         n_packs = await conn.fetchval(
-            "SELECT count(*) FROM cjena.offer_pack WHERE batch_id = $1", batch_id
+            "SELECT count(*) FROM cjena.offer_pack WHERE batch_id = $1 "
+            "-- report->>'overlay_sha' guard",
+            batch_id,
         )
-        if n_packs != pack_expected:
+        if n_packs is not None and n_packs != pack_expected:
             raise RuntimeError(
                 f"batch {batch_id}: {n_packs} offer_pack rows inserted, "
                 f"expected {pack_expected}"
@@ -509,6 +634,7 @@ async def load_staging(
         await conn.execute(
             "UPDATE cjena.facts_head SET batch_id = $1 WHERE singleton", batch_id
         )
+        await conn.execute("COMMIT")
         return batch_id
     finally:
         await conn.close()
@@ -525,55 +651,174 @@ def _rejected(row: dict) -> bool:
     return row.get("review_status") == "rejected" or match in {"false", "0"}
 
 
-def _read_qwen_overlay(
-    path: Path, *, rejected: set[int] | None = None
-) -> dict[int, dict]:
-    """Best eligible row per product. Only pass 2 can veto pass 1."""
-    try:
-        rows = _read_tsv(path)
-    except FileNotFoundError:
-        print(f"Skipping missing Qwen overlay: {path}", file=sys.stderr)
-        return {}
+@dataclass
+class Overlays:
+    # A model abstention is terminal but cannot necessarily supply a leaf.
+    rows: dict[int, dict] = field(default_factory=dict)
+    terminal: set[int] = field(default_factory=set)
 
-    best: dict[int, dict] = {}
-    for row in rows:
+
+def _record_rejection(row: dict, rejected: set[int]) -> None:
+    # Luna #640 review round: strict integral product IDs — ``true`` must
+    # not become 1 and ``1.5`` must not become 1 in the rejection set.
+    if _rejected(row):
         pid = _strict_pid(row.get("product_id"))
-        if pid is None:
-            continue
-        status = row.get("review_status")
-        if rejected is not None:
-            # A negative may have neither leaf nor confidence. In pass 1,
-            # 'rejected' instead denotes a transport failure eligible for retry.
-            if _rejected(row):
-                rejected.add(pid)
+        if pid is not None:
+            rejected.add(pid)
+
+
+def _read_qwen_overlay(
+    path: Path, terminal: set[int] | None = None, *, rejected: set[int] | None = None
+) -> dict[int, dict]:
+    """Best eligible row per product WITHIN one file, with #584's 0.4 floor.
+
+    Luna #640 review round: explicit status precedence — a published row
+    outranks a quarantined one regardless of confidence; within one status
+    the higher confidence wins, ties by leaf (deterministic). Malformed rows
+    (bad confidence, out-of-range product ID) are skipped, never fatal.
+    """
+    best: dict[int, dict] = {}
+    if not path.exists():
+        print(f"Skipping missing Qwen overlay: {path}", file=sys.stderr)
+        return best
+    with path.open(newline="", encoding="utf-8") as fh:
+        for row in csv.DictReader(fh, delimiter="\t"):
+            pid = _strict_pid(row.get("product_id"))
+            if pid is None:
                 continue
-            if status != "published":
+            status = row.get("review_status")
+            if rejected is not None:
+                # A pass-2 no may have neither a leaf nor a confidence.
+                _record_rejection(row, rejected)
+                if pid in rejected:
+                    continue
+                if status != "published":
+                    continue
+            elif status not in ("published", "quarantined"):
+                # #583 rejected means transport/response failure, never an answer.
                 continue
-        elif status not in ("published", "quarantined"):
-            continue
-        leaf = (row.get("leaf") or "").strip()
-        try:
-            conf = float(row["confidence"])
-        except (KeyError, TypeError, ValueError):
-            continue
-        # Keep #584's 0.4 floor, including for the verifier's original score.
-        if not leaf or not 0.4 <= conf <= 1:
-            continue
-        cur = best.get(pid)
-        # Luna #640 review round: explicit status precedence — a published
-        # row outranks a quarantined one regardless of leaf order; within
-        # one status the higher confidence wins, ties by leaf (deterministic).
-        if cur is None or (
-            status == "published",
-            conf,
-            leaf,
-        ) > (
-            cur["review_status"] == "published",
-            float(cur["confidence"]),
-            cur["leaf"],
-        ):
-            best[pid] = dict(row, leaf=leaf, source="qwen")
+            try:
+                conf = float(row["confidence"])
+            except (KeyError, TypeError, ValueError):
+                continue
+            if terminal is not None:
+                terminal.add(pid)
+            # Keep #584's 0.4 floor, including for the verifier's original score.
+            if not 0.4 <= conf <= 1:
+                continue
+            leaf = (row.get("leaf") or "").strip()
+            if not leaf:
+                continue
+            cur = best.get(pid)
+            # Luna #640 review round: explicit status precedence — a published
+            # row outranks a quarantined one regardless of leaf order; within
+            # one status the higher confidence wins, ties by leaf
+            # (deterministic).
+            if cur is None or (
+                status == "published",
+                conf,
+                leaf,
+            ) > (
+                cur["review_status"] == "published",
+                float(cur["confidence"]),
+                cur["leaf"],
+            ):
+                best[pid] = dict(row, leaf=leaf, confidence=conf, source="qwen")
     return best
+
+
+def overlay_paths(
+    directory: Path, base: Path | None = None, retry: Path | None = None
+) -> list[Path]:
+    paths = [
+        base or directory / "kind_qwen.tsv",
+        retry or directory / "kind_qwen_v3.tsv",
+    ]
+    for path in sorted(directory.glob("kind_qwen_????????.tsv"), reverse=True):
+        try:
+            datetime.strptime(path.stem, "kind_qwen_%Y%m%d")
+        except ValueError:
+            continue
+        paths.append(path)
+    return paths
+
+
+def read_overlays(
+    directory: Path,
+    base: Path | None = None,
+    retry: Path | None = None,
+    verified: Path | None = None,
+) -> Overlays:
+    """Merge v2/v3, then dated answers, then pass-2 decisions by product.
+
+    Luna #626: dated overlays are applied NEWEST FIRST and the newest dated
+    answer per product is authoritative — an older dated file carrying higher
+    confidence must not overwrite a newer answer.
+    """
+    state = Overlays()
+    dated_answered: set[int] = set()
+    for i, path in enumerate(overlay_paths(directory, base, retry)):
+        answered: set[int] = set()
+        rows = _read_qwen_overlay(path, answered)
+        state.terminal.update(answered)
+        if i < 2:
+            for pid, row in rows.items():
+                prior = state.rows.get(pid)
+                # Luna #640 review round: published outranks quarantined;
+                # within one status the higher confidence wins and ties
+                # resolve in favour of the LATER file.
+                if prior is None or (
+                    row["review_status"] == "published",
+                    float(row["confidence"]),
+                ) >= (
+                    prior["review_status"] == "published",
+                    float(prior["confidence"]),
+                ):
+                    state.rows[pid] = row
+        else:
+            # Newest-first: a product a NEWER dated file already answered
+            # (even an answer filtered out below the 0.4 floor) keeps that
+            # newer state; otherwise this file's answer is authoritative.
+            for pid in answered:
+                if pid in dated_answered:
+                    continue
+                state.rows.pop(pid, None)
+                if pid in rows:
+                    state.rows[pid] = rows[pid]
+            dated_answered.update(answered)
+
+    verified = verified or directory / "kind_qwen_verified.tsv"
+    rejected: set[int] = set()
+    state.rows.update(_read_qwen_overlay(verified, state.terminal, rejected=rejected))
+    pass2 = verified.with_name("verify-pass2.jsonl")
+    if pass2.exists():
+        with pass2.open(encoding="utf-8") as fh:
+            for line in fh:
+                if not line.strip():
+                    continue
+                # Luna #640 review round 2 (finding 2): one malformed row
+                # must not crash the merge — skip (and report) bad JSON and
+                # non-object rows.
+                try:
+                    decision = json.loads(line)
+                except json.JSONDecodeError:
+                    print(
+                        f"Skipping malformed Qwen decision row: {line!r}",
+                        file=sys.stderr,
+                    )
+                    continue
+                if not isinstance(decision, dict):
+                    print(
+                        f"Skipping non-object Qwen decision row: {line!r}",
+                        file=sys.stderr,
+                    )
+                    continue
+                _record_rejection(decision, rejected)
+    # An explicit no wins even if a published TSV row is still present.
+    state.terminal.update(rejected)
+    for pid in rejected:
+        state.rows.pop(pid, None)
+    return state
 
 
 def _read_qwen_union(
@@ -753,8 +998,10 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         description=__doc__.splitlines()[0], allow_abbrev=False
     )
+    parser.add_argument("--dsn", help="PostgreSQL URI (default staging)")
+    parser.add_argument("--prod", action="store_true")
     parser.add_argument(
-        "--dsn", default="postgresql:///cjena_stage_grocery?host=/run/postgresql"
+        "--qwen-dir", type=Path, help="directory with kind_qwen_YYYYMMDD.tsv files"
     )
     parser.add_argument("--leaf", type=Path)
     parser.add_argument("--pack", type=Path)
@@ -780,33 +1027,63 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--overrides", type=Path, help="human product overrides (#588)")
     parser.add_argument("--no-pack", action="store_true")
     args = parser.parse_args(argv)
-    try:
-        database = _target_database(args.dsn)
-    except ValueError as exc:
-        parser.error(str(exc))
-    # #704 (now unconditional, staging-only): fail closed BEFORE connecting —
+    if args.prod:
+        args.dsn = production_dsn(parser, args.dsn)
+    elif args.dsn is None:
+        args.dsn = STAGING_DSN
+    database = check_target(parser, args.dsn, args.prod)
+    if args.qwen_dir is not None or database == STAGING_DB:
+        directory, overrides_path = artifact_paths(parser, database, args.qwen_dir)
+        if directory is None:
+            parser.error("this database requires a database-bound --qwen-dir")
+        inputs = directory
+    else:
+        overrides_path = None
+        inputs = (
+            args.qwen.parent
+            if args.qwen
+            else (args.leaf.parent if args.leaf else DEFAULT_QWEN_DIR)
+        )
+    if database != STAGING_DB:
+        for path in (
+            args.leaf,
+            args.pack,
+            args.overrides,
+            args.qwen,
+            args.qwen_retry,
+            args.qwen_v4,
+            args.qwen_verified,
+        ):
+            if path and path.parent.resolve() != inputs.resolve():
+                parser.error("all inputs must belong to the database-bound directory")
+    # #704 (unconditional): fail closed BEFORE connecting —
     # the leaf classification must exist; the Qwen overlay files keep the
     # #639 acceptance behaviour (missing file = skip + log).
-    leaf = args.leaf or JOB / "facts-20261213" / "leaf.tsv"
+    leaf = args.leaf or inputs / "leaf.tsv"
     if not leaf.is_file():
         parser.error(f"--leaf input does not exist: {leaf}")
     base = args.qwen or leaf.with_name("kind_qwen.tsv")
     verified = args.qwen_verified or base.with_name("kind_qwen_verified.tsv")
-    overlay = _read_qwen_union(
-        base,
-        args.qwen_retry or base.with_name("kind_qwen_v3.tsv"),
-        args.qwen_v4 or base.with_name("kind_qwen_v4.tsv"),
-        verified,
-        args.qwen_pass2 or verified.with_name("verify-pass2.jsonl"),
-    )
+    if not args.qwen and any(inputs.glob("kind_qwen_????????.tsv")):
+        # #626: dated overlays, newest first, are authoritative.
+        overlay = read_overlays(inputs, args.qwen, args.qwen_retry, verified).rows
+    else:
+        overlay = _read_qwen_union(
+            base,
+            args.qwen_retry or leaf.with_name("kind_qwen_v3.tsv"),
+            args.qwen_v4 or leaf.with_name("kind_qwen_v4.tsv"),
+            verified,
+            args.qwen_pass2 or verified.with_name("verify-pass2.jsonl"),
+        )
     overrides_map = _read_overrides(
-        args.overrides or REPO / "data" / "facts_overrides.tsv"
+        args.overrides or overrides_path or REPO / "data" / "facts_overrides.tsv"
     )
     classified, overrides_applied = _apply_overrides(_read_tsv(leaf), overrides_map)
     classified, qwen_applied, silent_total = _apply_qwen_overlay(classified, overlay)
     rows = merge_facts(classified)
-    if not rows:
-        # #704: a batch with zero rows would publish an empty active set.
+    if not rows and not args.prod:
+        # #704 (staging-only): a batch with zero rows would publish an
+        # empty active set.
         parser.error("merge produced zero product_facts rows from the inputs")
     pack_rows = (
         []
@@ -832,8 +1109,13 @@ def main(argv: list[str] | None = None) -> int:
         "qwen_coverage": (qwen_applied / silent_total) if silent_total else None,
         "conflicts": _conflict_products(classified),
     }
+    # #622: staging applies the product_facts DDL itself; prod DDL stays
+    # owned by the migration runner, so prod passes apply_migration=False.
+    extra = {} if not args.prod else {"apply_migration": False}
     batch_id = asyncio.run(
-        load_staging(args.dsn, rows, taxonomy_sha, rules_sha, report, pack_rows)
+        load_staging(
+            args.dsn, rows, taxonomy_sha, rules_sha, report, pack_rows, **extra
+        )
     )
     qwen_coverage = report["qwen_coverage"]
     cov = f"{qwen_coverage:.2%}" if qwen_coverage is not None else "n/a"

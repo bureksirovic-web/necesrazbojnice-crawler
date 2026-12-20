@@ -15,6 +15,7 @@ import secrets
 import sys
 import tempfile
 import unittest
+from argparse import ArgumentParser
 from pathlib import Path
 
 import pytest
@@ -23,6 +24,7 @@ from scripts.facts import merge
 from scripts.facts.merge import (
     _apply_qwen_overlay,
     _strict_pid,
+    artifact_paths,
     load_staging,
     merge_facts,
 )
@@ -692,7 +694,7 @@ def test_quarantined_retry_does_not_displace_published(tmp_path):
         tmp_path / "verify-pass2.jsonl",
     )
     assert overlay[1]["review_status"] == "published"
-    assert overlay[1]["confidence"] == "0.9"
+    assert overlay[1]["confidence"] == 0.9
 
 
 def test_overlay_vetoes_off_evidence_rows():
@@ -1415,6 +1417,43 @@ def test_manual_seed_report_records_overlay_precedence_state(tmp_path, monkeypat
     report = captured["report"]
     assert 1 in report["overlay_products"]
     assert 2 in report["override_products"]
+
+
+class TestArtifactPathsStagingMarker(unittest.TestCase):
+    """Luna #626 r10 f2: an explicit --qwen-dir for staging must carry a
+    matching .database marker; only the implicit default grocery dir keeps the
+    legacy-shared-ID shortcut."""
+
+    def _parser(self):
+        return ArgumentParser(exit_on_error=False)
+
+    def test_explicit_staging_dir_without_marker_is_rejected(self):
+        import tempfile
+
+        with tempfile.TemporaryDirectory() as tmp:
+            with self.assertRaises(SystemExit):
+                artifact_paths(self._parser(), "cjena_stage_grocery", Path(tmp))
+
+    def test_explicit_staging_dir_with_matching_marker_uses_it(self):
+        import tempfile
+
+        with tempfile.TemporaryDirectory() as tmp:
+            d = Path(tmp)
+            (d / ".database").write_text("cjena_stage_grocery\n")
+            directory, overrides = artifact_paths(
+                self._parser(), "cjena_stage_grocery", d
+            )
+            self.assertEqual(directory, d)
+            self.assertEqual(overrides, d / "facts_overrides.tsv")
+
+    def test_explicit_staging_dir_with_mismatched_marker_is_rejected(self):
+        import tempfile
+
+        with tempfile.TemporaryDirectory() as tmp:
+            d = Path(tmp)
+            (d / ".database").write_text("cjena\n")
+            with self.assertRaises(SystemExit):
+                artifact_paths(self._parser(), "cjena_stage_grocery", d)
 
 
 if __name__ == "__main__":
