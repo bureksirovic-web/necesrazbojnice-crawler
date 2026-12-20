@@ -2,6 +2,7 @@
 
 - #464 (qwen-crawler-464b, LEPEŠ): `EXPECTED["lepes"]` in `crawler/cli/daily.py` pinned to the measured staging run on the 2026-12-17 requested crawl date (two newest dispensing-unit files, both published 2026-12-16; 2 stores, 11210 products, 13633 prices; `evidence/pharmacy-geo-464b/lepes/counts.txt`); rollback: `git revert`.
 - #464 (qwen-crawler-464b, Dvoržak 007): `enrichment/stores.csv` row 10717 appended with the adapter's real published file metadata Gandhijeva 3/Zagrebsusedgrad/10090 — the census's Gandhijeva 1-3/10000 disagrees; coords blank, no OSM candidate (`evidence/pharmacy-geo-464b/unresolved.txt`); rollback: `git revert`.
+- #683 part 2 (PR #717): the akcija own-history read in `_build_products_response` catches `QueryCanceledError` and degrades to the honest `insufficient-history` verdict instead of a 500 when the 2 s statement_timeout fires on a cold cache (prod 2026-12-17 Dukat 3850102230044; same degradation the search handlers use, cjena-hr#1210); part 1 is the index-led read + shape/plan/equivalence tests in `tests/test_history_prices_query_683.py` (0.1.10/PR #717), part 3 (post-restart warm-up probe) is deferred to #719. Prove: `CJENA_V2_TEST_DSN=<scratch> pytest tests/test_history_prices_query_683.py tests/test_v2_akcija_wiring.py` -> 14 passed. Rollback: `git revert`.
 
 ## [0.1.10] - 2026-12-17
 
