@@ -3773,6 +3773,7 @@ async def _build_products_response(
     national_locations: dict[int, dict[str, Any]] | None = None,
     national_product_ids: frozenset[int] = frozenset(),
     resolve_aliases: bool = False,
+    seed_products: list[dict[str, Any]] | None = None,
 ) -> list[dict[str, Any]]:
     """Assemble product payloads with per-chain town-scoped prices.
 
@@ -3816,6 +3817,12 @@ async def _build_products_response(
             product_ids,
         )
         products = [dict(p) for p in products]
+        if seed_products:
+            # #698: an alias-only EAN has NO products row; the requested
+            # side is synthesised from the reviewed alias listing so
+            # assembly, pricing and labelling run through the same path.
+            have = {p["id"] for p in products}
+            products.extend(p for p in seed_products if p["id"] not in have)
         cp_rows = await _v2db().fetch(
             """
             SELECT id, chain_id, product_id, code, name, brand, category, unit, quantity
@@ -3837,6 +3844,27 @@ async def _build_products_response(
             if resolve_aliases
             else []
         )
+        if aliases:
+            # #697: bind each alias listing to the REQUESTED product side.
+            # The alias SQL keys product_id on the canonical product (or
+            # NULL when one side has no products row); a reverse
+            # retailer-EAN detail loads only the retailer product, so the
+            # listing is re-keyed onto the loaded side by barcode —
+            # chain_ean first (the requested side in a reverse lookup),
+            # then alias_of (the canonical side in a forward lookup).
+            loaded_by_ean: dict[str, int] = {}
+            for p in products:
+                loaded_by_ean.setdefault(global_ean_key(p["ean"]) or p["ean"], p["id"])
+            for alias in aliases:
+                pid = loaded_by_ean.get(
+                    global_ean_key(alias["chain_ean"]) or alias["chain_ean"]
+                )
+                if pid is None:
+                    pid = loaded_by_ean.get(
+                        global_ean_key(alias["alias_of"]) or alias["alias_of"]
+                    )
+                if pid is not None:
+                    alias["product_id"] = pid
         cp_rows.extend(aliases)
         alias_days = {cp["id"]: cp["snapshot_day"] for cp in aliases}
         # cr#507: a price row references its listing and its store
@@ -3864,9 +3892,18 @@ async def _build_products_response(
             ean_by_id = {p["id"]: global_ean_key(p["ean"]) or p["id"] for p in products}
             # Keep each chain's exact and fallback scans independent through
             # batching and widening. _aggregate_chains chooses the exact offer.
-            keys: dict[int, Any] = {
-                cp["id"]: ean_by_id[cp["product_id"]] for cp in cp_rows
-            }
+            # #697: an alias row can carry the canonical product id (or NULL
+            # when one side has no products row) while the response was
+            # assembled for the requested side — the remap above normally
+            # re-keys it; group any still-unloaded id by the alias barcode.
+            keys: dict[int, Any] = {}
+            for cp in cp_rows:
+                pid = cp["product_id"]
+                keys[cp["id"]] = (
+                    ean_by_id[pid]
+                    if pid in ean_by_id
+                    else global_ean_key(cp.get("alias_of")) or pid
+                )
             min_dates = {}
             if aliases:
                 competing = {(cp["product_id"], cp["chain_id"]) for cp in aliases}
@@ -5678,10 +5715,15 @@ async def product_detail(
     if is_degenerate_ean(ean):
         raise HTTPException(status_code=404, detail=f"Product with EAN {ean} not found")
     scan = os.getenv("SCAN_ALIAS") == "1"
-    async with _v2db().snapshot() if scan else nullcontext():
-        return await _product_detail(
-            ean, town, chains, date, include_unavailable, format, radius_km, request
-        )
+    # #699: with aliases enabled the WHOLE detail request (product row,
+    # alias resolution, prices, history, packs, topology) runs on ONE
+    # pinned snapshot; _build_products_response's nested entry is
+    # reentrant and reuses it. SCAN_ALIAS's snapshot() nests the same way.
+    async with _alias_snapshot():
+        async with _v2db().snapshot() if scan else nullcontext():
+            return await _product_detail(
+                ean, town, chains, date, include_unavailable, format, radius_km, request
+            )
 
 
 async def _product_detail(
@@ -5695,6 +5737,7 @@ async def _product_detail(
     request: Request,
 ) -> dict[str, Any]:
     effective_date = date or dt.date.today()
+    chain_codes = _parse_chain_param(chains)
     # cr#652 (Luna r14 finding 1): try the raw key first, then the UPC-E
     # expansion (the web resolver's candidate order).
     product = None
@@ -5707,12 +5750,34 @@ async def _product_detail(
         if product is not None:
             key = candidate
             break
+    seed_products: list[dict[str, Any]] = []
     if product is None:
-        raise HTTPException(status_code=404, detail=f"Product with EAN {ean} not found")
+        # #698: a reviewed alias can price an EAN that has no products row
+        # of its own (the basket path already supports this). Resolve the
+        # alias BEFORE the exact-product 404 and synthesise the requested
+        # product from the reviewed listing; genuinely unknown/unreviewed
+        # EANs still 404.
+        alias_rows = await _alias_listings(
+            _scan_key_candidates(ean, format), chain_codes
+        )
+        if not alias_rows:
+            raise HTTPException(
+                status_code=404, detail=f"Product with EAN {ean} not found"
+            )
+        row = alias_rows[0]
+        key = row["alias_of"]
+        product = {
+            "id": 0,
+            "ean": row["alias_of"],
+            "brand": row["brand"],
+            "name": row["name"],
+            "quantity": row["quantity"],
+            "unit": row["unit"],
+        }
+        seed_products = [product]
     # cjena-hr#607: the fallback provenance keys ride on the payload when
     # a town is given (same additive keys as GET /v2/basket/).
     store_meta: dict[str, Any] = {}
-    chain_codes = _parse_chain_param(chains)
     aliases = await _scan_aliases(product["id"], key)
     products = await _build_products_response(
         [product["id"], *aliases],
@@ -5723,6 +5788,7 @@ async def _product_detail(
         with_akcija=True,
         store_meta=store_meta,
         resolve_aliases=True,
+        seed_products=seed_products,
     )
     if not products:
         raise HTTPException(

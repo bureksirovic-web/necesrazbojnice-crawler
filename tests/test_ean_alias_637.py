@@ -596,6 +596,29 @@ class Offers(BasketDB):
                 }
                 for r in rows
             ]
+        if "cjena.product_equiv" in sql:
+            return []
+        if "FROM public.products WHERE id = ANY" in sql:
+            # #697: the product-detail path loads products BY ID (the
+            # requested side), never the blanket first-product answer the
+            # basket harness gives — a reverse retailer-EAN lookup must see
+            # exactly the requested product row, like the real DB.
+            ids = list(args[0])
+            rows = self.db.execute(
+                f"SELECT id, ean FROM public.products WHERE id IN ({','.join('?' * len(ids))})",
+                ids,
+            ).fetchall()
+            return [
+                dict(
+                    r,
+                    brand=(SCAN.brand if r["ean"] == SCAN.ean else CARTON.brand),
+                    name=(SCAN.name if r["ean"] == SCAN.ean else CARTON.name),
+                    quantity=None,
+                    unit=None,
+                    display_name=None,
+                )
+                for r in rows
+            ]
         if "SELECT id FROM public.chains" in sql:
             return [r for r in self.chain_rows if r["code"] in args[0]]
         if "FROM public.prices" in sql:
@@ -628,8 +651,25 @@ class Offers(BasketDB):
 
     async def fetchrow(self, sql, *args):
         if "public.product_info" in sql:
-            assert args == (SCAN.ean,)
+            assert args[0] in (SCAN.ean, CARTON.ean)
             return None
+        if "FROM public.products WHERE ean = $1" in sql:
+            # #697/#698: _product_detail resolves the requested EAN through
+            # the real products table (an alias-only EAN has NO row and must
+            # miss the exact lookup before the alias fallback).
+            row = self.db.execute(
+                "SELECT id, ean FROM public.products WHERE ean=?", (args[0],)
+            ).fetchone()
+            if row is None:
+                return None
+            return {
+                "id": row["id"],
+                "ean": row["ean"],
+                "brand": SCAN.brand if row["ean"] == SCAN.ean else CARTON.brand,
+                "name": SCAN.name if row["ean"] == SCAN.ean else CARTON.name,
+                "quantity": None,
+                "unit": None,
+            }
         return await super().fetchrow(sql, *args)
 
 
@@ -1195,3 +1235,87 @@ def test_alias_savepoint_failure_leaves_snapshot_usable(v2_dsn):
             await db.close()
 
     asyncio.run(scenario())
+
+
+def test_product_detail_retailer_ean_reverse_lookup(offers):
+    # #697: the REQUESTED barcode is the retailer's (the alias chain_ean)
+    # and BOTH product rows exist. The alias row carries the CANONICAL
+    # product id while only the retailer product was loaded — the
+    # town-scoped assembly must key the alias by the requested side
+    # instead of raising KeyError on the canonical id.
+    db, get = offers
+    product = asyncio.run(get("products/" + CARTON.ean))
+    assert product["ean"] == CARTON.ean
+    offer = product["chains"][0]
+    assert offer["code"] == "00400042" and offer["min_price"] == 1.29
+    # Without town scope the alias listing must still attach to the
+    # requested product (it used to be detached: the alias carried the
+    # foreign/NULL product id and no prices were assembled).
+    plain = asyncio.run(get("products/" + CARTON.ean, town=None, chains=None))
+    assert plain["ean"] == CARTON.ean
+    assert plain["chains"][0]["min_price"] == 1.29
+
+
+def test_alias_only_ean_product_detail(offers):
+    # #698: the canonical EAN has NO products row — the basket already
+    # prices it through the reviewed alias. Product detail must resolve
+    # the alias BEFORE the exact-product 404, and keep the 404 for EANs
+    # with no reviewed alias at all.
+    db, get = offers
+    db.db.execute("DELETE FROM public.products WHERE ean=?", (SCAN.ean,))
+    db.no_products = True
+    product = asyncio.run(get("products/" + SCAN.ean))
+    assert product["ean"] == SCAN.ean
+    offer = product["chains"][0]
+    assert offer["min_price"] == 1.29
+    assert offer["alias_of"] == SCAN.ean and offer["chain_ean"] == CARTON.ean
+
+    async def status_of(ean_str):
+        import httpx as _httpx
+
+        from fastapi import FastAPI as _FastAPI
+
+        v2 = _load_v2()
+        app = _FastAPI()
+        app.include_router(v2.router, prefix="/v2")
+        async with _httpx.AsyncClient(
+            transport=_httpx.ASGITransport(app=app), base_url="http://test"
+        ) as client:
+            response = await client.get(
+                f"/v2/products/{ean_str}/", params={"town": "djakovo"}
+            )
+        return response.status_code
+
+    # A genuinely unknown EAN (no products row, no reviewed alias) still 404s.
+    assert asyncio.run(status_of("5901234123457")) == 404
+
+
+def test_one_pool_connection_per_request_with_aliases(offers, monkeypatch):
+    # #693/#699: ONE request = ONE pool acquisition = ONE snapshot. The
+    # basket used to acquire an outer repeatable_read PLUS the nested
+    # _alias_snapshot (and a third with SCAN_ALIAS=1); product detail ran
+    # pack/topology reads on a SECOND connection after the alias snapshot
+    # exited, so an import committing between reads could mix two
+    # snapshots within one request. Counting pool acquisitions is the
+    # deterministic proof: one acquire per request means every read
+    # (prices, aliases, history, packs, topology) shares one snapshot.
+    db, get = offers
+    acquires = []
+    orig_acquire = db.acquire
+
+    @asynccontextmanager
+    async def counted_acquire():
+        acquires.append(1)
+        async with orig_acquire() as conn:
+            yield conn
+
+    monkeypatch.setattr(db, "acquire", counted_acquire)
+    asyncio.run(get(eans=SCAN.ean))
+    assert acquires == [1], f"basket acquired {len(acquires)} pool connections"
+    acquires.clear()
+    asyncio.run(get("products/" + SCAN.ean))
+    assert acquires == [1], f"product detail acquired {len(acquires)} pool connections"
+    acquires.clear()
+    monkeypatch.setenv("SCAN_ALIAS", "1")
+    asyncio.run(get(eans=SCAN.ean))
+    assert acquires == [1], f"scan basket acquired {len(acquires)} pool connections"

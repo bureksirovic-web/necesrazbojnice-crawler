@@ -81,6 +81,7 @@ def client(monkeypatch):
         with_akcija=False,
         store_meta=None,
         resolve_aliases=False,
+        seed_products=None,
     ):
         return [{"id": 1, "ean": EAN, "chains": []}]
 

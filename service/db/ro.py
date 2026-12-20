@@ -157,7 +157,18 @@ class ReadOnlyDatabase:
 
     @asynccontextmanager
     async def repeatable_read(self) -> AsyncIterator[None]:
-        """Pin sequential reads in this task to one read-only snapshot."""
+        """Pin sequential reads in this task to one read-only snapshot.
+
+        Reentrant (issues #693/#699): when a snapshot is ALREADY pinned in
+        this task (an outer ``repeatable_read()`` or ``snapshot()``), the
+        nested entry reuses that connection instead of acquiring a second
+        pool connection. One request then services every read — prices,
+        aliases, history, packs, topology — from ONE snapshot, so an import
+        committing between reads cannot mix two views within one request.
+        """
+        if self._snapshot.get() is not None or self._pinned.get() is not None:
+            yield
+            return
         async with self._require_pool().acquire() as conn:
             async with conn.transaction(isolation="repeatable_read", readonly=True):
                 token = self._snapshot.set(conn)
@@ -168,7 +179,14 @@ class ReadOnlyDatabase:
 
     @asynccontextmanager
     async def snapshot(self):
-        """Pin this task's sequential reads, including nested helpers, to one snapshot."""
+        """Pin this task's sequential reads, including nested helpers, to one snapshot.
+
+        Reentrant like ``repeatable_read()`` (issues #693/#699): an already
+        pinned connection is reused, never re-acquired.
+        """
+        if self._snapshot.get() is not None or self._pinned.get() is not None:
+            yield
+            return
         async with self._require_pool().acquire() as conn:
             async with conn.transaction(isolation="repeatable_read", readonly=True):
                 token = self._pinned.set(conn)
