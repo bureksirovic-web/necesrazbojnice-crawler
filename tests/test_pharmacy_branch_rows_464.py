@@ -99,6 +99,7 @@ assert _spec is not None and _spec.loader is not None
 scratch = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(scratch)
 
+
 def _rows() -> list[dict[str, str]]:
     with open(STORES_CSV, newline="", encoding="utf-8") as f:
         return list(csv.DictReader(f))
