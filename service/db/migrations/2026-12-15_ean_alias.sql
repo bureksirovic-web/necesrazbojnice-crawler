@@ -39,6 +39,28 @@ BEGIN
     WHERE snapshot_day IS NOT NULL AND batch_hash IS NOT NULL
     ORDER BY chain, method, snapshot_day DESC
     ON CONFLICT (chain, method) DO NOTHING;
+    -- A retailer code is a GLOBAL barcode: one canonical barcode for it
+    -- whatever the chain, and no barcode is both a retailer code and a
+    -- canonical one (no chains, no conflicting mappings).
+    CREATE OR REPLACE FUNCTION cjena.ean_alias_consistent() RETURNS trigger
+    LANGUAGE plpgsql AS $guard$
+    BEGIN
+        IF EXISTS (
+            SELECT 1 FROM cjena.ean_alias a
+            WHERE a.chain_ean = NEW.canonical_ean
+               OR a.canonical_ean = NEW.chain_ean
+               OR (a.chain_ean = NEW.chain_ean
+                   AND a.canonical_ean <> NEW.canonical_ean)
+        ) THEN
+            RAISE EXCEPTION 'conflicting or chained EAN alias % -> %',
+                NEW.chain_ean, NEW.canonical_ean;
+        END IF;
+        RETURN NEW;
+    END;
+    $guard$;
+    DROP TRIGGER IF EXISTS ean_alias_consistent ON cjena.ean_alias;
+    CREATE TRIGGER ean_alias_consistent BEFORE INSERT OR UPDATE ON cjena.ean_alias
+        FOR EACH ROW EXECUTE FUNCTION cjena.ean_alias_consistent();
     GRANT SELECT ON cjena.ean_alias TO cjena_ro;
 END;
 $$;

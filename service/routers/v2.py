@@ -3720,6 +3720,14 @@ async def _alias_listings(
               AND ($2::text[] IS NULL OR a.chain = ANY($2::text[]))
               AND a.snapshot_day IS NOT NULL
               AND a.confidence >= $3
+              -- Conflicting or chained rows (one retailer code mapped to two
+              -- barcodes, or a barcode on both sides) are never served, even
+              -- if an older staging table predates the publisher's guard.
+              AND NOT EXISTS (
+                  SELECT 1 FROM cjena.ean_alias x
+                  WHERE x.chain_ean = a.canonical_ean
+                     OR x.canonical_ean = a.chain_ean
+                     OR (x.chain_ean = a.chain_ean AND x.canonical_ean <> a.canonical_ean))
               -- Quote iff at least one real listing exists. The two listings
               -- are a binding: when BOTH products exist, each side's fingerprint
               -- must match (drift on either invalidates the alias). A product

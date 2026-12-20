@@ -1645,3 +1645,46 @@ def test_nearby_and_national_fallback_include_reviewed_aliases(monkeypatch):
     assert result["nearby_offer"]["alias_of"] == SCAN.ean
     assert result["nearby_offer"]["chain_ean"] == CARTON.ean
     assert result["national_price_range"]["min_chain_ean"] == CARTON.ean
+
+
+def test_postgres_rejects_conflicting_and_chained_aliases(staging_pg, complete_day):
+    pairs, version = job.reviewed_inputs(complete_day, "kaufland")
+    votes = {pair.key: 0.99 for pair in pairs}
+    packet = job.packet(pairs, votes, version, chain="kaufland")
+    packet["review"][0]["approved"] = True
+    asyncio.run(job.publish(STAGE, "kaufland", complete_day, votes, packet))
+
+    def insert(chain, chain_ean, canonical_ean):
+        staging_pg(
+            "INSERT INTO cjena.ean_alias (chain, chain_ean, canonical_ean, method,"
+            f" confidence) VALUES ('{chain}', '{chain_ean}', '{canonical_ean}', 'x', 1);"
+        )
+
+    # one retailer code, two canonical barcodes (in another chain)
+    with pytest.raises(subprocess.CalledProcessError):
+        insert("spar", CARTON.ean, "4008455076317")
+    # chained: the canonical barcode is itself a retailer code
+    with pytest.raises(subprocess.CalledProcessError):
+        insert("spar", SCAN.ean, "4008455076317")
+    # chained the other way: a retailer code that is already canonical
+    with pytest.raises(subprocess.CalledProcessError):
+        insert("spar", "4008455076317", CARTON.ean)
+    # the same mapping from a second chain is consistent
+    insert("spar", CARTON.ean, SCAN.ean)
+
+
+@pytest.mark.parametrize(
+    "extra",
+    [
+        ("spar", "3858883520002", "4008455076317"),
+        ("spar", "3850354000501", "4008455076317"),
+        ("spar", "4008455076317", "3858883520002"),
+    ],
+)
+def test_reader_never_serves_conflicting_or_chained_rows(offers, extra):
+    db, get = offers
+    db.db.execute(
+        "INSERT INTO cjena.ean_alias VALUES (?,?,?,0.98,'c',?,?,'c',?,'2026-12-08')",
+        (*extra[:1], extra[1], extra[2], "[]", "plodine", "[]"),
+    )
+    assert asyncio.run(_load_v2()._alias_listings([SCAN.ean, CARTON.ean], None)) == []
