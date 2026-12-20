@@ -581,6 +581,80 @@ def test_kemig4u_index_without_csv_links_blocks(monkeypatch):
     assert crawler.blocked
 
 
+# --- Galešić index discovery (rotated file names; 2026-12-20 incident) ------
+
+# The trimmed live capture of https://ljekarne.hr/arhiva-cjenika/ from
+# 2026-12-20 (evidence/small-pharmacies/ljekarne.hr.galesic-index-
+# 20261220.html): the chain rotated the dated files (the pinned
+# 20261204 file 404s) and the index answers 200 to the browser UA.
+GALESIC_INDEX = (EVIDENCE / "ljekarne.hr.galesic-index-20261220.html").read_text(
+    encoding="utf-8"
+)
+
+
+def test_galesic_discovers_latest_rotated_file(monkeypatch):
+    """The chain rotates the dated archive files; the discovery picks the
+    newest ROBA file on the index (max date, then edition time) and reads
+    the publication date from the file name. The undated "Važeći cjenik"
+    link and the older editions are not chosen."""
+    crawler = load_crawler(GalesicCrawler)
+    responses = {
+        "https://ljekarne.hr/robots.txt": resp(200, "User-agent: *\nAllow: /\n"),
+        "https://ljekarne.hr/arhiva-cjenika/": resp(200, GALESIC_INDEX),
+    }
+    monkeypatch.setattr(crawler.client, "get", lambda url, **kw: responses[url])
+
+    url = crawler.download_url()
+    assert url == (
+        "https://ljekarne.hr/arhiva-cjenika/"
+        "73235937606_INTERNET-TRGOVINA_LJEKARNE-HR_1_ROBA_131_20261220_0652.csv"
+    )
+    assert crawler.published_date(url) == datetime.date(2026, 12, 20)
+
+
+def test_galesic_index_without_roba_links_blocks(monkeypatch):
+    """An index page without a ROBA file link marks the chain incomplete
+    (blocked + CrawlerBlocked): the rotated-away pinned file is not
+    downloaded."""
+    crawler = load_crawler(GalesicCrawler)
+    responses = {
+        "https://ljekarne.hr/robots.txt": resp(200, "User-agent: *\nAllow: /\n"),
+        "https://ljekarne.hr/arhiva-cjenika/": resp(200, "<html><body></body></html>"),
+    }
+    monkeypatch.setattr(crawler.client, "get", lambda url, **kw: responses[url])
+
+    with pytest.raises(CrawlerBlocked, match="chain incomplete"):
+        crawler.download_url()
+    assert crawler.blocked
+
+
+def test_galesic_index_with_malformed_date_stamp_is_skipped(monkeypatch):
+    """An index link whose ROBA stamp is not a real calendar date (the
+    regex accepts e.g. month 13) must not crash discovery with
+    ValueError: the candidate is skipped and the valid newest edition
+    is returned (review round 1, luna)."""
+    crawler = load_crawler(GalesicCrawler)
+    index = (
+        "<html><body>"
+        '<a href="73235937606_INTERNET-TRGOVINA_LJEKARNE-HR_1_'
+        'ROBA_132_20261340_0652.csv">edition</a>'
+        '<a href="73235937606_INTERNET-TRGOVINA_LJEKARNE-HR_1_'
+        'ROBA_131_20261220_0652.csv">newest</a>'
+        "</body></html>"
+    )
+    responses = {
+        "https://ljekarne.hr/robots.txt": resp(200, "User-agent: *\nAllow: /\n"),
+        "https://ljekarne.hr/arhiva-cjenika/": resp(200, index),
+    }
+    monkeypatch.setattr(crawler.client, "get", lambda url, **kw: responses[url])
+
+    url = crawler.download_url()
+    assert url == (
+        "https://ljekarne.hr/arhiva-cjenika/"
+        "73235937606_INTERNET-TRGOVINA_LJEKARNE-HR_1_ROBA_131_20261220_0652.csv"
+    )
+
+
 # --- iter_stores: single store per chain, errors mark the chain incomplete --
 
 
