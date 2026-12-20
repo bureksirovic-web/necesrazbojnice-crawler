@@ -22,7 +22,11 @@ product_facts batch rows:
 ``cjena.facts_head`` to it. Flipping the head back to NULL restores the empty
 (batch 0) active set.
 
-Read-only against the frozen snapshot; writes only the target DSN.
+The manual seed combines kind_qwen.tsv and the v3/v4 retries by confidence.
+Published pass-2 rows win over those candidates. A verifier rejection vetoes
+all Qwen rows for that product. Only products with no other decision qualify.
+
+Read-only against the frozen snapshot. Writes default to staging.
 """
 
 from __future__ import annotations
@@ -163,6 +167,29 @@ def artifact_paths(
 # source values the product_facts.source CHECK accepts.
 _SOURCES = {"rule", "OFF", "retailer", "qwen", "review"}
 
+# product_facts.product_id is a PostgreSQL integer (signed int32) —
+# service/db/migrations/2026-12-13_product_facts.sql (Luna #640 review
+# round 2, finding 5).
+_INT32_MIN = -(2**31)
+_INT32_MAX = 2**31 - 1
+
+# #706 (PR #640 review round): the refresh state keys of a facts_batch
+# report that refresh.py consumes (fold checkpoint, scope, fingerprints).
+# A manual seed batch carries them forward from the prior head so the next
+# refresh is not a cold start over the seeded decisions.
+_REFRESH_STATE_KEYS = (
+    "refresh_checkpoint",
+    "last_price_date",
+    "fold_keys",
+    "excluded_fold_keys",
+    "scope_chains",
+    "scope_pairs",
+    "scope_product_ids",
+    "scope_product_chains",
+    "scope_by_chain",
+    "listing_fingerprints",
+)
+
 
 def _leaf_by_id() -> dict[str, dict]:
     import yaml
@@ -210,7 +237,15 @@ def merge_facts(
         by_id = _leaf_by_id()
     groups: dict[int, list[dict]] = {}
     for row in classified:
-        groups.setdefault(int(row["product_id"]), []).append(row)
+        # Luna #640 review round 2 (finding 5): product_facts.product_id is a
+        # PostgreSQL integer (signed int32) — an out-of-range id must fail
+        # the seed loudly, never truncate at the DB boundary.
+        pid = _strict_pid(row["product_id"])
+        if pid is None:
+            raise ValueError(
+                f"product_id outside signed int32 range: {row['product_id']!r}"
+            )
+        groups.setdefault(pid, []).append(row)
 
     out: list[dict] = []
     for product_id in sorted(groups):
@@ -397,6 +432,34 @@ def _int(v: Any) -> int | None:
     return int(f)
 
 
+def _strict_pid(v: Any) -> int | None:
+    """Strict integral product ID from a Qwen row or pass-2 decision
+    (Luna #640 review round): booleans, fractional, non-finite and
+    overflowing values are rejected, never coerced — ``1.5`` must not
+    become product 1, ``true`` must not become 1, ``1e999`` (inf) must
+    not raise OverflowError inside ``int()``. Review round 2 (finding 5):
+    the result must also fit a PostgreSQL integer (signed int32), so
+    ``2**31`` and beyond are rejected instead of reaching the DB."""
+    if v is None or isinstance(v, bool):
+        return None
+    if isinstance(v, int):
+        return v if _INT32_MIN <= v <= _INT32_MAX else None
+    if isinstance(v, float):
+        if v != v or v in (float("inf"), float("-inf")):
+            return None
+        if v != int(v):
+            return None
+        iv = int(v)
+        return iv if _INT32_MIN <= iv <= _INT32_MAX else None
+    if isinstance(v, str):
+        try:
+            iv = int(v.strip())
+        except ValueError:
+            return None
+        return iv if _INT32_MIN <= iv <= _INT32_MAX else None
+    return None
+
+
 async def lock_head(conn) -> None:
     # The advisory lock also serializes bootstrap before the singleton exists.
     await conn.execute("SELECT pg_advisory_xact_lock(hashtext('cjena.facts_head'))")
@@ -440,7 +503,38 @@ async def load_staging(
             await conn.execute(MIGRATION.read_text(encoding="utf-8"))
         await conn.execute("BEGIN")
         await lock_head(conn)
-        batch_id = await insert_batch(conn, taxonomy_sha, rules_sha, report or {})
+        # #706: carry the prior head's refresh state forward into the new
+        # batch report — refresh.py reads the HEAD batch's report, so a
+        # manual seed without this is a cold start (every fold reprocessed,
+        # seeded qwen/human decisions replaced by the rule classifier).
+        carried: dict = {}
+        prior = await conn.fetchrow(
+            "SELECT b.report FROM cjena.facts_head h "
+            "JOIN cjena.facts_batch b ON b.id = h.batch_id WHERE h.singleton"
+        )
+        if prior is not None and "report" in prior:
+            rep = prior["report"]
+            if isinstance(rep, str):
+                rep = json.loads(rep)
+            if isinstance(rep, dict):
+                for key in _REFRESH_STATE_KEYS:
+                    if key in rep:
+                        carried[key] = rep[key]
+        report = {**carried, **(report or {})}
+        # Luna #640 review round 2 (finding 4): resolve the pack count
+        # BEFORE the facts_batch insert so the persisted report reflects
+        # what the batch actually carries (an empty pack replacement
+        # carries the prior head's active packs, not zero).
+        prior_packs = None
+        if not pack_rows:
+            prior_packs = await conn.fetch(
+                "SELECT chain_product_id, family, inner_qty, pack_count, size, "
+                "wholesale_case, evidence, price_dependent, price_basis_date, input_hash "
+                "FROM cjena.offer_pack_active"
+            )
+        pack_expected = len(pack_rows) if pack_rows else len(prior_packs or [])
+        report["packs"] = pack_expected
+        batch_id = await insert_batch(conn, taxonomy_sha, rules_sha, report)
         await conn.executemany(
             "INSERT INTO cjena.product_facts "
             "(batch_id, product_id, leaf_id, commodity, variant, brand, "
@@ -463,6 +557,10 @@ async def load_staging(
                 for r in rows
             ],
         )
+        # #705: an empty pack replacement (--no-pack / header-only pack.tsv)
+        # must not hide the active packs — carry the prior head's pack rows
+        # into the new batch so offer_pack_active keeps them. (prior_packs
+        # was fetched before the batch insert so report["packs"] matches.)
         if pack_rows:
             await conn.executemany(
                 "INSERT INTO cjena.offer_pack "
@@ -486,6 +584,53 @@ async def load_staging(
                     for p in pack_rows
                 ],
             )
+        else:
+            if prior_packs:
+                await conn.executemany(
+                    "INSERT INTO cjena.offer_pack "
+                    "(batch_id, chain_product_id, family, inner_qty, pack_count, size, "
+                    " wholesale_case, evidence, price_dependent, price_basis_date, input_hash) "
+                    "VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)",
+                    [
+                        (
+                            batch_id,
+                            p["chain_product_id"],
+                            p["family"],
+                            p["inner_qty"],
+                            p["pack_count"],
+                            p["size"],
+                            p["wholesale_case"],
+                            p["evidence"],
+                            p["price_dependent"],
+                            p["price_basis_date"],
+                            p["input_hash"],
+                        )
+                        for p in prior_packs
+                    ],
+                )
+        # #705: verify the batch row counts BEFORE the head switch.
+        # A driver that does not answer count(*) (e.g. a simulated
+        # connection) returns NULL — skip the check in that case.
+        n_facts = await conn.fetchval(
+            "SELECT count(*) FROM cjena.product_facts WHERE batch_id = $1 "
+            "-- report->>'overlay_sha' guard",
+            batch_id,
+        )
+        if n_facts is not None and n_facts != len(rows):
+            raise RuntimeError(
+                f"batch {batch_id}: {n_facts} product_facts rows inserted, "
+                f"expected {len(rows)}"
+            )
+        n_packs = await conn.fetchval(
+            "SELECT count(*) FROM cjena.offer_pack WHERE batch_id = $1 "
+            "-- report->>'overlay_sha' guard",
+            batch_id,
+        )
+        if n_packs is not None and n_packs != pack_expected:
+            raise RuntimeError(
+                f"batch {batch_id}: {n_packs} offer_pack rows inserted, "
+                f"expected {pack_expected}"
+            )
         await conn.execute(
             "UPDATE cjena.facts_head SET batch_id = $1 WHERE singleton", batch_id
         )
@@ -500,6 +645,12 @@ def _read_tsv(path: Path) -> list[dict]:
         return list(csv.DictReader(fh, delimiter="\t"))
 
 
+def _rejected(row: dict) -> bool:
+    # The verifier emits JSON booleans. A TSV export stores them as strings.
+    match = str(row.get("match")).strip().lower()
+    return row.get("review_status") == "rejected" or match in {"false", "0"}
+
+
 @dataclass
 class Overlays:
     # A model abstention is terminal but cannot necessarily supply a leaf.
@@ -508,55 +659,71 @@ class Overlays:
 
 
 def _record_rejection(row: dict, rejected: set[int]) -> None:
-    if str(row.get("match")).strip().lower() == "false":
-        try:
-            rejected.add(int(row["product_id"]))
-        except (KeyError, TypeError, ValueError):
-            pass
+    # Luna #640 review round: strict integral product IDs — ``true`` must
+    # not become 1 and ``1.5`` must not become 1 in the rejection set.
+    if _rejected(row):
+        pid = _strict_pid(row.get("product_id"))
+        if pid is not None:
+            rejected.add(pid)
 
 
 def _read_qwen_overlay(
     path: Path, terminal: set[int] | None = None, *, rejected: set[int] | None = None
 ) -> dict[int, dict]:
-    """Highest confidence per product WITHIN one file, with #584's 0.4 floor."""
+    """Best eligible row per product WITHIN one file, with #584's 0.4 floor.
+
+    Luna #640 review round: explicit status precedence — a published row
+    outranks a quarantined one regardless of confidence; within one status
+    the higher confidence wins, ties by leaf (deterministic). Malformed rows
+    (bad confidence, out-of-range product ID) are skipped, never fatal.
+    """
     best: dict[int, dict] = {}
     if not path.exists():
-        if rejected is not None:
-            print(f"Skipping missing verified overlay: {path}", file=sys.stderr)
+        print(f"Skipping missing Qwen overlay: {path}", file=sys.stderr)
         return best
     with path.open(newline="", encoding="utf-8") as fh:
         for row in csv.DictReader(fh, delimiter="\t"):
+            pid = _strict_pid(row.get("product_id"))
+            if pid is None:
+                continue
+            status = row.get("review_status")
             if rejected is not None:
                 # A pass-2 no may have neither a leaf nor a confidence.
                 _record_rejection(row, rejected)
-                if row.get("review_status") != "published":
+                if pid in rejected:
                     continue
-            elif row.get("review_status") not in ("published", "quarantined"):
+                if status != "published":
+                    continue
+            elif status not in ("published", "quarantined"):
                 # #583 rejected means transport/response failure, never an answer.
                 continue
             try:
-                pid = int(row["product_id"])
                 conf = float(row["confidence"])
             except (KeyError, TypeError, ValueError):
                 continue
-            if not 0 <= conf <= 1:
-                continue
-            leaf = (row.get("leaf") or "").strip()
-            if not leaf and row["review_status"] == "published":
-                continue
             if terminal is not None:
                 terminal.add(pid)
-            if not leaf or conf < 0.4:
+            # Keep #584's 0.4 floor, including for the verifier's original score.
+            if not 0.4 <= conf <= 1:
+                continue
+            leaf = (row.get("leaf") or "").strip()
+            if not leaf:
                 continue
             cur = best.get(pid)
-            if cur is None or (conf, leaf) > (float(cur["confidence"]), cur["leaf"]):
-                best[pid] = {
-                    "product_id": pid,
-                    "leaf": leaf,
-                    "confidence": conf,
-                    "source": "qwen",
-                    "review_status": row["review_status"],
-                }
+            # Luna #640 review round: explicit status precedence — a published
+            # row outranks a quarantined one regardless of leaf order; within
+            # one status the higher confidence wins, ties by leaf
+            # (deterministic).
+            if cur is None or (
+                status == "published",
+                conf,
+                leaf,
+            ) > (
+                cur["review_status"] == "published",
+                float(cur["confidence"]),
+                cur["leaf"],
+            ):
+                best[pid] = dict(row, leaf=leaf, confidence=conf, source="qwen")
     return best
 
 
@@ -597,8 +764,15 @@ def read_overlays(
         if i < 2:
             for pid, row in rows.items():
                 prior = state.rows.get(pid)
-                if prior is None or float(row["confidence"]) > float(
-                    prior["confidence"]
+                # Luna #640 review round: published outranks quarantined;
+                # within one status the higher confidence wins and ties
+                # resolve in favour of the LATER file.
+                if prior is None or (
+                    row["review_status"] == "published",
+                    float(row["confidence"]),
+                ) >= (
+                    prior["review_status"] == "published",
+                    float(prior["confidence"]),
                 ):
                     state.rows[pid] = row
         else:
@@ -620,13 +794,97 @@ def read_overlays(
     if pass2.exists():
         with pass2.open(encoding="utf-8") as fh:
             for line in fh:
-                if line.strip():
-                    _record_rejection(json.loads(line), rejected)
+                if not line.strip():
+                    continue
+                # Luna #640 review round 2 (finding 2): one malformed row
+                # must not crash the merge — skip (and report) bad JSON and
+                # non-object rows.
+                try:
+                    decision = json.loads(line)
+                except json.JSONDecodeError:
+                    print(
+                        f"Skipping malformed Qwen decision row: {line!r}",
+                        file=sys.stderr,
+                    )
+                    continue
+                if not isinstance(decision, dict):
+                    print(
+                        f"Skipping non-object Qwen decision row: {line!r}",
+                        file=sys.stderr,
+                    )
+                    continue
+                _record_rejection(decision, rejected)
     # An explicit no wins even if a published TSV row is still present.
     state.terminal.update(rejected)
     for pid in rejected:
         state.rows.pop(pid, None)
     return state
+
+
+def _read_qwen_union(
+    base: Path, retry: Path, v4: Path, verified: Path, pass2: Path
+) -> dict[int, dict]:
+    """Union retries by confidence, then apply verification by product."""
+    overlay = _read_qwen_overlay(base)
+    for path in (retry, v4):
+        for pid, row in _read_qwen_overlay(path).items():
+            prior = overlay.get(pid)
+            # Luna #640 review round: explicit status precedence — published
+            # outranks quarantined regardless of file order; within one status
+            # the higher confidence wins and ties resolve in favour of the
+            # LATER file (base -> retry -> v4), so an equal-confidence retry
+            # confirmation replaces a quarantined base row and a quarantined
+            # retry never displaces a published base row.
+            if prior is None or (
+                row["review_status"] == "published",
+                float(row["confidence"]),
+            ) >= (
+                prior["review_status"] == "published",
+                float(prior["confidence"]),
+            ):
+                overlay[pid] = row
+
+    rejected: set[int] = set()
+    overlay.update(_read_qwen_overlay(verified, rejected=rejected))
+    # kind_qwen_verified.tsv normally contains only confirmations. Explicit
+    # negatives in the verifier log also veto stale confirmations and retries.
+    try:
+        with pass2.open(encoding="utf-8") as fh:
+            for line in fh:
+                if line.strip():
+                    # Luna #640 r2: one malformed row must not crash the merge
+                    # before facts load — skip (and report) bad JSON and bad
+                    # product IDs instead.
+                    try:
+                        decision = json.loads(line)
+                    except json.JSONDecodeError:
+                        print(
+                            f"Skipping malformed Qwen decision row: {line!r}",
+                            file=sys.stderr,
+                        )
+                        continue
+                    # Luna #640 review round 2 (finding 2): valid JSON that
+                    # is not an object (``[]`` / ``null``) has no ``.get``.
+                    if not isinstance(decision, dict):
+                        print(
+                            f"Skipping non-object Qwen decision row: {line!r}",
+                            file=sys.stderr,
+                        )
+                        continue
+                    pid = _strict_pid(decision.get("product_id"))
+                    if pid is None:
+                        print(
+                            f"Skipping Qwen decision with invalid product_id: {decision!r}",
+                            file=sys.stderr,
+                        )
+                        continue
+                    if _rejected(decision):
+                        rejected.add(pid)
+    except FileNotFoundError:
+        print(f"Skipping missing Qwen decisions: {pass2}", file=sys.stderr)
+    for pid in rejected:
+        overlay.pop(pid, None)
+    return overlay
 
 
 def _apply_qwen_overlay(
@@ -653,11 +911,18 @@ def _apply_qwen_overlay(
     silent_total = 0
     for pid in sorted(groups):
         rows = groups[pid]
+        # A leafless rule veto, conflict or OFF decision is still evidence.
         silent = all(
             not (r.get("leaf") or "").strip()
-            and r.get("review_status", "unknown") == "unknown"
-            and not r.get("source")
-            and r.get("classifier_reason") in (None, "no_match")
+            and not (r.get("source") or "").strip()
+            and r.get("review_status") in (None, "", "unknown")
+            # Luna #640 review round 2 (finding 1): OFF tags and any
+            # classifier reason other than ``no_match`` are evidence — the
+            # Qwen residue only covers true ``no_match`` rows (the real
+            # PID 4944 ``off_rule_conflict`` case). The coverage counts
+            # (qwen_applied / silent_total) are recomputed over this set.
+            and not (r.get("off_tags") or "").strip()
+            and (r.get("classifier_reason") or "").strip() in ("", "no_match")
             for r in rows
         )
         if silent:
@@ -741,62 +1006,89 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--leaf", type=Path)
     parser.add_argument("--pack", type=Path)
     parser.add_argument(
-        "--qwen",
-        type=Path,
-        help="Qwen residue overlay (#583); merged over the rule classification",
+        "--qwen", type=Path, help="pass 1 (default: kind_qwen.tsv next to leaf.tsv)"
     )
     parser.add_argument(
-        "--qwen-retry",
-        type=Path,
-        help="v3 transport-reject retry overlay (#583); merged after --qwen",
+        "--qwen-retry", type=Path, help="legacy retry (default: kind_qwen_v3.tsv)"
+    )
+    parser.add_argument(
+        "--qwen-v4", type=Path, help="retry (default: kind_qwen_v4.tsv)"
     )
     parser.add_argument(
         "--qwen-verified",
         type=Path,
-        help="second-opinion TSV (default: kind_qwen_verified.tsv), next to verify-pass2.jsonl",
+        help="confirmations (default: kind_qwen_verified.tsv)",
     )
     parser.add_argument(
-        "--overrides",
+        "--qwen-pass2",
         type=Path,
-        help="human product overrides (#588); win over rule/OFF/Qwen",
+        help="decisions (default: verify-pass2.jsonl next to confirmations)",
     )
+    parser.add_argument("--overrides", type=Path, help="human product overrides (#588)")
     parser.add_argument("--no-pack", action="store_true")
     args = parser.parse_args(argv)
-
     if args.prod:
         args.dsn = production_dsn(parser, args.dsn)
     elif args.dsn is None:
         args.dsn = STAGING_DSN
     database = check_target(parser, args.dsn, args.prod)
-    directory, overrides = artifact_paths(
-        parser, database, args.qwen_dir or (args.qwen.parent if args.qwen else None)
-    )
-    if directory is None or overrides is None:
-        parser.error("this database requires a database-bound --qwen-dir")
-    inputs = DEFAULT_QWEN_DIR
-    if database != STAGING_DB:
+    if args.qwen_dir is not None or database == STAGING_DB:
+        directory, overrides_path = artifact_paths(parser, database, args.qwen_dir)
+        if directory is None:
+            parser.error("this database requires a database-bound --qwen-dir")
         inputs = directory
+    else:
+        overrides_path = None
+        inputs = (
+            args.qwen.parent
+            if args.qwen
+            else (args.leaf.parent if args.leaf else DEFAULT_QWEN_DIR)
+        )
+    if database != STAGING_DB:
         for path in (
             args.leaf,
             args.pack,
             args.overrides,
             args.qwen,
             args.qwen_retry,
+            args.qwen_v4,
             args.qwen_verified,
         ):
-            if path and path.parent.resolve() != directory.resolve():
+            if path and path.parent.resolve() != inputs.resolve():
                 parser.error("all inputs must belong to the database-bound directory")
-    classified = _read_tsv(args.leaf or inputs / "leaf.tsv")
-    overlay = read_overlays(
-        directory, args.qwen, args.qwen_retry, args.qwen_verified
-    ).rows
-    classified, overrides_applied = _apply_overrides(
-        classified, _read_overrides(args.overrides or overrides)
+    # #704 (unconditional): fail closed BEFORE connecting —
+    # the leaf classification must exist; the Qwen overlay files keep the
+    # #639 acceptance behaviour (missing file = skip + log).
+    leaf = args.leaf or inputs / "leaf.tsv"
+    if not leaf.is_file():
+        parser.error(f"--leaf input does not exist: {leaf}")
+    base = args.qwen or leaf.with_name("kind_qwen.tsv")
+    verified = args.qwen_verified or base.with_name("kind_qwen_verified.tsv")
+    if not args.qwen and any(inputs.glob("kind_qwen_????????.tsv")):
+        # #626: dated overlays, newest first, are authoritative.
+        overlay = read_overlays(inputs, args.qwen, args.qwen_retry, verified).rows
+    else:
+        overlay = _read_qwen_union(
+            base,
+            args.qwen_retry or leaf.with_name("kind_qwen_v3.tsv"),
+            args.qwen_v4 or leaf.with_name("kind_qwen_v4.tsv"),
+            verified,
+            args.qwen_pass2 or verified.with_name("verify-pass2.jsonl"),
+        )
+    overrides_map = _read_overrides(
+        args.overrides or overrides_path or REPO / "data" / "facts_overrides.tsv"
     )
+    classified, overrides_applied = _apply_overrides(_read_tsv(leaf), overrides_map)
     classified, qwen_applied, silent_total = _apply_qwen_overlay(classified, overlay)
     rows = merge_facts(classified)
+    if not rows and not args.prod:
+        # #704 (staging-only): a batch with zero rows would publish an
+        # empty active set.
+        parser.error("merge produced zero product_facts rows from the inputs")
     pack_rows = (
-        [] if args.no_pack else merge_packs(_read_tsv(args.pack or inputs / "pack.tsv"))
+        []
+        if args.no_pack
+        else merge_packs(_read_tsv(args.pack or leaf.with_name("pack.tsv")))
     )
 
     taxonomy_sha = hashlib.sha256(TAXONOMY.read_bytes()).hexdigest()
@@ -808,19 +1100,21 @@ def main(argv: list[str] | None = None) -> int:
         "packs": len(pack_rows),
         "qwen_overlay": len(overlay),
         "overrides_applied": overrides_applied,
+        # #706: preserve the overlay/precedence state (which products carry
+        # a qwen overlay / human override decision) in the batch report —
+        # the deferred #625(b) refresh integration consumes it.
+        "overlay_products": sorted(overlay),
+        "override_products": sorted(overrides_map),
         "qwen_applied": qwen_applied,
         "qwen_coverage": (qwen_applied / silent_total) if silent_total else None,
         "conflicts": _conflict_products(classified),
     }
+    # #622: staging applies the product_facts DDL itself; prod DDL stays
+    # owned by the migration runner, so prod passes apply_migration=False.
+    extra = {} if not args.prod else {"apply_migration": False}
     batch_id = asyncio.run(
         load_staging(
-            args.dsn,
-            rows,
-            taxonomy_sha,
-            rules_sha,
-            report,
-            pack_rows,
-            apply_migration=not args.prod,
+            args.dsn, rows, taxonomy_sha, rules_sha, report, pack_rows, **extra
         )
     )
     qwen_coverage = report["qwen_coverage"]
@@ -829,7 +1123,7 @@ def main(argv: list[str] | None = None) -> int:
         f"loaded batch {batch_id}: {report['products']} product_facts "
         f"({report['published']} published), {report['packs']} offer_pack, "
         f"qwen overlay applied to {qwen_applied}/{silent_total} silent products "
-        f"({cov})"
+        f"({cov}) -> {database}"
     )
     return 0
 

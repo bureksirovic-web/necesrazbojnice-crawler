@@ -92,12 +92,14 @@ class ReadOnlyDatabase:
         statement_timeout_ms: int = 2000,
         min_size: int = 1,
         max_size: int = 10,
+        connect_timeout: int = 180,
         application_name: str = "cjena-v2-read",
     ) -> None:
         self.dsn = dsn
         self.statement_timeout_ms = statement_timeout_ms
         self.min_size = min_size
         self.max_size = max_size
+        self.connect_timeout = connect_timeout
         self.application_name = application_name
         self._pool: asyncpg.Pool | None = None
         self._pinned = ContextVar[asyncpg.Connection | None](
@@ -124,6 +126,14 @@ class ReadOnlyDatabase:
             self.dsn,
             min_size=self.min_size,
             max_size=self.max_size,
+            # An acquire on an exhausted pool opens a NEW connection, and
+            # that establishment (TCP + auth) can exceed asyncpg's 60 s
+            # default on a loaded runner — the measured TimeoutError CI
+            # flake (ci.yml V2_DB_CONNECTION_BUDGET comment; runs
+            # 49960021498/50653970819/50665857746). 180 s matches the
+            # conftest live-DB probe window; the server-side
+            # statement_timeout still caps every query.
+            timeout=self.connect_timeout,
             # Keep the fixed eight-term staple statement in asyncpg's bounded
             # cache. Its shared search predicates exceed the 15 KiB default.
             max_cacheable_statement_size=64 * 1024,
