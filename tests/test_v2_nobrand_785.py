@@ -76,7 +76,7 @@ async def _seed_fixture(dsn: str) -> None:
     _cleanup_fixture. Idempotent: deletes any residue first."""
     import asyncpg
 
-    conn = await asyncpg.connect(dsn, timeout=180 if os.environ.get("CI") else 60)
+    conn = await asyncpg.connect(dsn)
     try:
         await _cleanup_fixture(conn)
         chain_id = await conn.fetchval(
@@ -142,7 +142,7 @@ async def _seed_town_price(dsn: str) -> None:
     """
     import asyncpg
 
-    conn = await asyncpg.connect(dsn, timeout=180 if os.environ.get("CI") else 60)
+    conn = await asyncpg.connect(dsn)
     try:
         await conn.execute(
             """
@@ -212,7 +212,7 @@ async def _scenario_runner(corofn, dsn: str, *args):
     finally:
         import asyncpg
 
-        conn = await asyncpg.connect(dsn, timeout=180 if os.environ.get("CI") else 60)
+        conn = await asyncpg.connect(dsn)
         try:
             await _cleanup_fixture(conn)
         finally:

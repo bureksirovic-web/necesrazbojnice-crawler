@@ -303,7 +303,31 @@ def _int(v: Any) -> int | None:
     return int(f)
 
 
-def _target_database(dsn: str, *, prod: bool = False) -> str:
+def _strict_pid(v: Any) -> int | None:
+    """Strict integral product ID from a Qwen row or pass-2 decision
+    (Luna #640 review round): booleans, fractional, non-finite and
+    overflowing values are rejected, never coerced — ``1.5`` must not
+    become product 1, ``true`` must not become 1, ``1e999`` (inf) must
+    not raise OverflowError inside ``int()``."""
+    if v is None or isinstance(v, bool):
+        return None
+    if isinstance(v, int):
+        return v
+    if isinstance(v, float):
+        if v != v or v in (float("inf"), float("-inf")):
+            return None
+        if v != int(v):
+            return None
+        return int(v)
+    if isinstance(v, str):
+        try:
+            return int(v.strip())
+        except ValueError:
+            return None
+    return None
+
+
+def _target_database(dsn: str) -> str:
     """Validate the database before connecting, including URI overrides."""
     uri = urlsplit(dsn)
     if (
@@ -315,11 +339,8 @@ def _target_database(dsn: str, *, prod: bool = False) -> str:
         )
     ):
         raise ValueError("expected a PostgreSQL URI without database overrides")
-    if prod:
-        if uri.path != "/cjena":
-            raise ValueError("--prod requires an explicit production DSN")
-    elif not re.fullmatch(r"/cjena_stage_[a-zA-Z0-9_]+", uri.path):
-        raise ValueError("expected cjena_stage_* database (production requires --prod)")
+    if not re.fullmatch(r"/cjena_stage_[a-zA-Z0-9_]+", uri.path):
+        raise ValueError("expected cjena_stage_* database")
     return uri.path[1:]
 
 
@@ -330,17 +351,15 @@ async def load_staging(
     rules_sha: str,
     report: dict | None = None,
     pack_rows: list[dict] | None = None,
-    *,
-    prod: bool = False,
 ) -> int:
-    """Insert one facts batch and flip the head. Only staging applies DDL."""
+    """Insert one facts batch and flip the head. Staging-only: every target
+    is a cjena_stage_* database and the product_facts migration is applied."""
     import asyncpg
 
-    database = _target_database(dsn, prod=prod)
+    database = _target_database(dsn)
     conn = await asyncpg.connect(dsn, database=database)
     try:
-        if not prod:
-            await conn.execute(MIGRATION.read_text(encoding="utf-8"))
+        await conn.execute(MIGRATION.read_text(encoding="utf-8"))
         # #706: carry the prior head's refresh state forward into the new
         # batch report — refresh.py reads the HEAD batch's report, so a
         # manual seed without this is a cold start (every fold reprocessed,
@@ -493,9 +512,8 @@ def _read_qwen_overlay(
 
     best: dict[int, dict] = {}
     for row in rows:
-        try:
-            pid = int(row["product_id"])
-        except (KeyError, TypeError, ValueError):
+        pid = _strict_pid(row.get("product_id"))
+        if pid is None:
             continue
         status = row.get("review_status")
         if rejected is not None:
@@ -517,10 +535,17 @@ def _read_qwen_overlay(
         if not leaf or not 0.4 <= conf <= 1:
             continue
         cur = best.get(pid)
-        if cur is None or (conf, leaf, status == "published") > (
+        # Luna #640 review round: explicit status precedence — a published
+        # row outranks a quarantined one regardless of leaf order; within
+        # one status the higher confidence wins, ties by leaf (deterministic).
+        if cur is None or (
+            status == "published",
+            conf,
+            leaf,
+        ) > (
+            cur["review_status"] == "published",
             float(cur["confidence"]),
             cur["leaf"],
-            cur["review_status"] == "published",
         ):
             best[pid] = dict(row, leaf=leaf, source="qwen")
     return best
@@ -534,11 +559,19 @@ def _read_qwen_union(
     for path in (retry, v4):
         for pid, row in _read_qwen_overlay(path).items():
             prior = overlay.get(pid)
-            # Luna #640: ties resolve in favour of the LATER confirmation, so a
-            # retry/v4 confirmation can replace an equal-confidence quarantined
-            # base row. Files are processed base -> retry -> v4, so the latest
-            # file wins ties deterministically.
-            if prior is None or float(row["confidence"]) >= float(prior["confidence"]):
+            # Luna #640 review round: explicit status precedence — published
+            # outranks quarantined regardless of file order; within one status
+            # the higher confidence wins and ties resolve in favour of the
+            # LATER file (base -> retry -> v4), so an equal-confidence retry
+            # confirmation replaces a quarantined base row and a quarantined
+            # retry never displaces a published base row.
+            if prior is None or (
+                row["review_status"] == "published",
+                float(row["confidence"]),
+            ) >= (
+                prior["review_status"] == "published",
+                float(prior["confidence"]),
+            ):
                 overlay[pid] = row
 
     rejected: set[int] = set()
@@ -560,9 +593,8 @@ def _read_qwen_union(
                             file=sys.stderr,
                         )
                         continue
-                    try:
-                        pid = int(decision["product_id"])
-                    except (KeyError, TypeError, ValueError):
+                    pid = _strict_pid(decision.get("product_id"))
+                    if pid is None:
                         print(
                             f"Skipping Qwen decision with invalid product_id: {decision!r}",
                             file=sys.stderr,
@@ -684,9 +716,6 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "--dsn", default="postgresql:///cjena_stage_grocery?host=/run/postgresql"
     )
-    parser.add_argument(
-        "--prod", action="store_true", help="require explicit production DSN and inputs"
-    )
     parser.add_argument("--leaf", type=Path)
     parser.add_argument("--pack", type=Path)
     parser.add_argument(
@@ -712,58 +741,15 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--no-pack", action="store_true")
     args = parser.parse_args(argv)
     try:
-        database = _target_database(args.dsn, prod=args.prod)
+        database = _target_database(args.dsn)
     except ValueError as exc:
         parser.error(str(exc))
-    if args.prod and not (
-        args.leaf
-        and args.qwen
-        and args.qwen_retry
-        and args.qwen_v4
-        and args.qwen_verified
-        and args.qwen_pass2
-        and args.overrides
-        and (args.pack or args.no_pack)
-    ):
-        parser.error(
-            "--prod requires explicit --leaf, --qwen, --qwen-retry, --qwen-v4, "
-            "--qwen-verified, --qwen-pass2, --overrides and --pack or --no-pack "
-            "(no implicit overlay discovery in production)"
-        )
-    if args.prod:
-        # #704: fail closed BEFORE connecting — every required --prod input
-        # must exist, be readable and carry at least one valid row.
-        required = {
-            "--leaf": args.leaf,
-            "--qwen": args.qwen,
-            "--qwen-retry": args.qwen_retry,
-            "--qwen-v4": args.qwen_v4,
-            "--qwen-verified": args.qwen_verified,
-            "--qwen-pass2": args.qwen_pass2,
-            "--overrides": args.overrides,
-        }
-        if not args.no_pack:
-            required["--pack"] = args.pack
-        for flag, path in required.items():
-            if not path.is_file():
-                parser.error(
-                    f"--prod requires an existing readable input {flag}: {path}"
-                )
-            try:
-                text = path.read_text(encoding="utf-8")
-            except OSError as exc:
-                parser.error(f"--prod input {flag} is unreadable: {path} ({exc})")
-            lines = [ln for ln in text.splitlines() if ln.strip()]
-            # a TSV's first line is the header; the JSONL pass-2 file has none.
-            data = lines[1:] if flag != "--qwen-pass2" else lines
-            if not data:
-                parser.error(f"--prod input {flag} has no valid rows: {path}")
-            if flag == "--overrides" and not _read_overrides(path):
-                parser.error(
-                    f"--prod input --overrides has no valid human rows: {path}"
-                )
-
+    # #704 (now unconditional, staging-only): fail closed BEFORE connecting —
+    # the leaf classification must exist; the Qwen overlay files keep the
+    # #639 acceptance behaviour (missing file = skip + log).
     leaf = args.leaf or JOB / "facts-20261213" / "leaf.tsv"
+    if not leaf.is_file():
+        parser.error(f"--leaf input does not exist: {leaf}")
     base = args.qwen or leaf.with_name("kind_qwen.tsv")
     verified = args.qwen_verified or base.with_name("kind_qwen_verified.tsv")
     overlay = _read_qwen_union(
@@ -779,9 +765,9 @@ def main(argv: list[str] | None = None) -> int:
     classified, overrides_applied = _apply_overrides(_read_tsv(leaf), overrides_map)
     classified, qwen_applied, silent_total = _apply_qwen_overlay(classified, overlay)
     rows = merge_facts(classified)
-    if args.prod and not rows:
-        # #704: a prod batch with zero rows would publish an empty active set.
-        parser.error("--prod produced zero product_facts rows from the required inputs")
+    if not rows:
+        # #704: a batch with zero rows would publish an empty active set.
+        parser.error("merge produced zero product_facts rows from the inputs")
     pack_rows = (
         []
         if args.no_pack
@@ -807,9 +793,7 @@ def main(argv: list[str] | None = None) -> int:
         "conflicts": _conflict_products(classified),
     }
     batch_id = asyncio.run(
-        load_staging(
-            args.dsn, rows, taxonomy_sha, rules_sha, report, pack_rows, prod=args.prod
-        )
+        load_staging(args.dsn, rows, taxonomy_sha, rules_sha, report, pack_rows)
     )
     qwen_coverage = report["qwen_coverage"]
     cov = f"{qwen_coverage:.2%}" if qwen_coverage is not None else "n/a"

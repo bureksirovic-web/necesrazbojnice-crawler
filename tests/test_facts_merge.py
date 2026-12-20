@@ -14,7 +14,6 @@ import random
 import secrets
 import sys
 import tempfile
-import types
 import unittest
 from pathlib import Path
 
@@ -587,8 +586,7 @@ def _check_seed(rows):
 
 
 def test_manual_overlay_union(tmp_path, monkeypatch):
-    async def capture(dsn, rows, taxonomy_sha, rules_sha, report, pack_rows, *, prod):
-        assert not prod
+    async def capture(dsn, rows, taxonomy_sha, rules_sha, report, pack_rows):
         assert "/cjena_stage_grocery?" in dsn
         _check_seed(rows)
         assert rows[0]["confidence"] == 0.7
@@ -649,21 +647,70 @@ def test_retry_confirmation_replaces_equal_confidence_quarantine(tmp_path):
     assert overlay[1]["leaf"] == "voce.banane"
 
 
+def test_published_status_beats_quarantined_same_file(tmp_path):
+    # Luna #640 review round: same file, equal confidence, explicit status
+    # precedence — the published row wins regardless of leaf order (pre-fix
+    # the leaf tiebreak let the later-alphabetical quarantined voce.banane
+    # displace the published meso.piletina).
+    header = "product_id\tleaf\tconfidence\treview_status\tsource\n"
+    base = tmp_path / "kind_qwen.tsv"
+    base.write_text(
+        header
+        + "1\tvoce.banane\t0.9\tquarantined\tqwen\n"
+        + "1\tmeso.piletina\t0.9\tpublished\tqwen\n"
+    )
+    overlay = merge._read_qwen_union(
+        base,
+        tmp_path / "kind_qwen_v3.tsv",
+        tmp_path / "kind_qwen_v4.tsv",
+        tmp_path / "kind_qwen_verified.tsv",
+        tmp_path / "verify-pass2.jsonl",
+    )
+    assert overlay[1]["review_status"] == "published"
+    assert overlay[1]["leaf"] == "meso.piletina"
+
+
+def test_quarantined_retry_does_not_displace_published(tmp_path):
+    # Luna #640 review round: a later quarantined retry — even with higher
+    # confidence — must not overwrite a published base row (pre-fix the bare
+    # ``confidence >=`` comparison let it through via file order).
+    header = "product_id\tleaf\tconfidence\treview_status\tsource\n"
+    base = tmp_path / "kind_qwen.tsv"
+    base.write_text(header + "1\tvoce.banane\t0.9\tpublished\tqwen\n")
+    retry = tmp_path / "kind_qwen_v3.tsv"
+    retry.write_text(header + "1\tvoce.banane\t0.95\tquarantined\tqwen\n")
+    overlay = merge._read_qwen_union(
+        base,
+        retry,
+        tmp_path / "kind_qwen_v4.tsv",
+        tmp_path / "kind_qwen_verified.tsv",
+        tmp_path / "verify-pass2.jsonl",
+    )
+    assert overlay[1]["review_status"] == "published"
+    assert overlay[1]["confidence"] == "0.9"
+
+
 def test_pass2_malformed_rows_are_skipped_not_fatal(tmp_path):
-    # Luna #640 r2: one malformed pass-2 row must not crash the merge before
-    # facts load — bad JSON, a missing product_id and a non-integer id are
-    # skipped (reported), while a valid rejection in the same file still vetoes.
+    # Luna #640 r2 + review round: one malformed pass-2 row must not crash
+    # the merge before facts load — bad JSON, a missing product_id, a
+    # non-integer id, a fractional id (1.5 must not veto product 1), a
+    # boolean (true must not veto product 1 or 3) and an overflowing 1e999
+    # (inf) are skipped (reported), while a valid rejection still vetoes.
     header = "product_id\tleaf\tconfidence\treview_status\tsource\n"
     base = tmp_path / "kind_qwen.tsv"
     base.write_text(
         header + "1\tvoce.banane\t0.9\tpublished\tqwen\n"
         "2\tmeso.piletina\t0.9\tpublished\tqwen\n"
+        "3\tvoce.banane\t0.9\tpublished\tqwen\n"
     )
     pass2 = tmp_path / "verify-pass2.jsonl"
     pass2.write_text(
         "{not json\n"
         '{"match": false}\n'
         '{"product_id": "abc", "match": false}\n'
+        '{"product_id": 1.5, "match": false}\n'
+        '{"product_id": true, "match": false}\n'
+        '{"product_id": 1e999, "match": false}\n'
         '{"product_id": 2, "match": false}\n'
     )
     overlay = merge._read_qwen_union(
@@ -674,6 +721,7 @@ def test_pass2_malformed_rows_are_skipped_not_fatal(tmp_path):
         pass2,
     )
     assert overlay[1]["leaf"] == "voce.banane"  # untouched by the bad rows
+    assert overlay[3]["leaf"] == "voce.banane"  # true did not coerce to 1/3
     assert 2 not in overlay  # the valid rejection still applies
 
 
@@ -695,8 +743,7 @@ def test_custom_overlay_paths_and_missing_files(tmp_path, monkeypatch, capsys):
     ]
     batches = []
 
-    async def capture(dsn, rows, *args, prod):
-        assert not prod
+    async def capture(dsn, rows, *args):
         batches.append(rows)
         return 1
 
@@ -717,7 +764,7 @@ def test_custom_overlay_paths_and_missing_files(tmp_path, monkeypatch, capsys):
 
 
 @pytest.mark.parametrize(
-    "target", ["invalid", "cjena_stage_", "cjena_stage_test?dbname=other"]
+    "target", ["invalid", "cjena", "cjena_stage_", "cjena_stage_test?dbname=other"]
 )
 def test_seed_refuses_unsafe_target_before_reading_files(target, monkeypatch):
     monkeypatch.setattr(
@@ -728,31 +775,30 @@ def test_seed_refuses_unsafe_target_before_reading_files(target, monkeypatch):
     assert exc.value.code == 2
 
 
-def test_prod_gate_requires_every_overlay_input(capsys):
-    """Luna #640 r2: --prod demands an explicit path for EVERY overlay input —
-    retry, v4, verified and pass-2 included — so production input selection is
-    fully explicit with no silent discovery beside --qwen. Pre-fix this input
-    set (leaf+qwen+overrides+no-pack) cleared the gate and implicitly discovered
-    the retry/verified/pass-2 files; now the gate rejects it."""
+def test_seed_fails_closed_on_missing_leaf(tmp_path, monkeypatch):
+    """Luna #640 review round (staging-only): the leaf classification must
+    exist — a missing --leaf stops the seed BEFORE connecting. The Qwen
+    overlay files keep the #639 acceptance behaviour (missing = skip + log),
+    so only the leaf is a hard pre-connect requirement."""
+    connected = []
+
+    async def capture(dsn, rows, taxonomy_sha, rules_sha, report, pack_rows):
+        connected.append(dsn)
+        return 1
+
+    monkeypatch.setattr(merge, "load_staging", capture)
     with pytest.raises(SystemExit) as exc:
         merge.main(
             [
                 "--dsn",
-                "postgresql:///cjena",
-                "--prod",
+                "postgresql:///cjena_stage_640",
                 "--leaf",
-                "leaf.tsv",
-                "--qwen",
-                "kind_qwen.tsv",
-                "--overrides",
-                "overrides.tsv",
+                str(tmp_path / "nope.tsv"),
                 "--no-pack",
             ]
         )
     assert exc.value.code == 2
-    err = capsys.readouterr().err
-    for flag in ("--qwen-retry", "--qwen-v4", "--qwen-verified", "--qwen-pass2"):
-        assert flag in err, f"gate message must name {flag}: {err}"
+    assert connected == []
 
 
 def _has_local_postgres() -> bool:
@@ -852,10 +898,13 @@ class TestMergeStaging(unittest.IsolatedAsyncioTestCase):
             deprovision(prov)
 
     async def test_seed_preserves_packs_and_refresh_state(self):
-        """#705/#706 against real staging postgres: an empty pack
-        replacement carries the previous active packs into the new batch
-        (they stay visible), and the new batch report carries the prior
-        head's refresh checkpoint/fold keys forward (no cold start)."""
+        """#705/#706 against a unique cjena_stage_* scratch database: an
+        empty pack replacement carries the previous active packs into the
+        new batch (they stay visible), and the new batch report carries the
+        prior head's refresh checkpoint/fold keys forward (no cold start).
+        Luna #640 review round: no fixed ``cjena`` database, no admin DSN —
+        provision_scratch(with_schema=True) applies psql.sql and the private
+        role owns the whole lifecycle (deprovision drops it)."""
         from tests._db_provision import _pg, deprovision, provision_scratch
 
         prov = provision_scratch(
@@ -876,66 +925,8 @@ class TestMergeStaging(unittest.IsolatedAsyncioTestCase):
             )
             import asyncpg
 
-            # The prod path demands a database named exactly /cjena, so build
-            # one on the same scratch server owned by the private role.
-            import subprocess
-
-            from tests._db_provision import _dsn_for_db, ci_admin_dsn
-
-            admin_dsn = ci_admin_dsn()
-            # _pg hardcodes a 30 s timeout; dropping a stale /cjena database
-            # (left by an earlier run with a since-dropped owner role) can
-            # take longer, so run it directly with a wider budget.
-            drop = subprocess.run(
-                [
-                    "psql",
-                    admin_dsn,
-                    "-tAc",
-                    "DROP DATABASE IF EXISTS cjena WITH (FORCE)",
-                ],
-                capture_output=True,
-                text=True,
-                timeout=120,
-            )
-            if drop.returncode != 0:
-                pytest.fail(f"DROP DATABASE cjena failed: {drop.stderr.strip()}")
-            _pg("CREATE DATABASE cjena", database="postgres")
-            _pg(
-                f"GRANT CONNECT, CREATE, TEMP ON DATABASE cjena TO {prov.role}; "
-                f"GRANT USAGE, CREATE ON SCHEMA public TO {prov.role};",
-                database="cjena",
-            )
-            prod_dsn = prov.dsn.replace(f"/{prov.database}", "/cjena")
-            psql_sql = (
-                Path(__file__).resolve().parents[1] / "service" / "db" / "psql.sql"
-            ).read_text(encoding="utf-8")
-            # psql.sql needs superuser (CREATE EXTENSION earthdistance), so
-            # apply it as the admin, like provision_scratch does.
-            s = subprocess.run(
-                ["psql", _dsn_for_db(ci_admin_dsn(), "cjena")],
-                input=psql_sql,
-                capture_output=True,
-                text=True,
-                timeout=120,
-            )
-            tolerated = "function unaccent(unknown, text) does not exist"
-            unexpected = [
-                ln
-                for ln in s.stderr.splitlines()
-                if ln.startswith("ERROR:") and tolerated not in ln
-            ]
-            if unexpected:
-                pytest.fail(f"psql.sql failed on /cjena: {unexpected}")
-            _pg(
-                f"GRANT USAGE ON SCHEMA public TO {prov.role}; "
-                f"GRANT ALL ON ALL TABLES IN SCHEMA public TO {prov.role}; "
-                f"GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA public TO {prov.role};",
-                database="cjena",
-            )
-            migration = merge.MIGRATION.read_text(encoding="utf-8")
-            conn = await asyncpg.connect(prod_dsn)
+            conn = await asyncpg.connect(prov.dsn)
             try:
-                await conn.execute(migration)
                 await conn.execute(
                     "INSERT INTO public.products (id, ean) "
                     "VALUES (1, 'e1'), (2, 'e2'), (3, 'e3')"
@@ -970,18 +961,15 @@ class TestMergeStaging(unittest.IsolatedAsyncioTestCase):
                     "scope_chains": ["z1"],
                     "listing_fingerprints": ["fp-1"],
                 }
-                await load_staging(
-                    prod_dsn, rows, "tax", "rules", report1, packs, prod=True
-                )
+                await load_staging(prov.dsn, rows, "tax", "rules", report1, packs)
                 # #705: empty pack replacement must not hide the active packs.
                 batch2 = await load_staging(
-                    prod_dsn,
+                    prov.dsn,
                     rows,
                     "tax",
                     "rules",
                     {"products": len(rows)},
                     [],
-                    prod=True,
                 )
                 active_packs = await conn.fetch(
                     "SELECT chain_product_id FROM cjena.offer_pack_active"
@@ -1006,8 +994,8 @@ class TestMergeStaging(unittest.IsolatedAsyncioTestCase):
 # ---- review round #704/#705/#706 (PR #640, head 8c9f6bbd) ----
 
 
-def _prod_input_set(directory: Path) -> list[str]:
-    """A complete, valid, fully explicit --prod input set."""
+def _staging_input_set(directory: Path) -> list[str]:
+    """A complete, valid, fully explicit staging input set."""
     header = "product_id\tleaf\tconfidence\treview_status\tsource\n"
     (directory / "leaf.tsv").write_text(
         header + "1\t\t0\tunknown\t\n2\t\t0\tunknown\t\n"
@@ -1035,8 +1023,7 @@ def _prod_input_set(directory: Path) -> list[str]:
     )
     return [
         "--dsn",
-        "postgresql:///cjena",
-        "--prod",
+        "postgresql:///cjena_stage_640",
         "--leaf",
         str(directory / "leaf.tsv"),
         "--qwen",
@@ -1107,23 +1094,28 @@ class _FakeConn:
         pass
 
 
+class _FakeAsyncpgModule:
+    """Stands in for the asyncpg module (load_staging imports it lazily)."""
+
+    def __init__(self, conn):
+        self._conn = conn
+
+    async def connect(self, dsn, database=None):
+        return self._conn
+
+
 def _fake_asyncpg(monkeypatch, conn):
-    mod = types.ModuleType("asyncpg")
-
-    async def connect(dsn, database=None):
-        return conn
-
-    mod.connect = connect
-    monkeypatch.setitem(sys.modules, "asyncpg", mod)
+    monkeypatch.setitem(sys.modules, "asyncpg", _FakeAsyncpgModule(conn))
 
 
-def test_prod_fails_closed_on_missing_required_input(tmp_path, monkeypatch):
-    """#704: --prod stops BEFORE connecting when a required input is absent."""
-    inputs = _prod_input_set(tmp_path)
-    inputs[inputs.index("--overrides") + 1] = str(tmp_path / "typo.tsv")
+def test_seed_fails_closed_on_missing_required_input(tmp_path, monkeypatch):
+    """#704 (unconditional, staging-only): the seed stops BEFORE connecting
+    when the leaf classification input is absent."""
+    inputs = _staging_input_set(tmp_path)
+    inputs[inputs.index("--leaf") + 1] = str(tmp_path / "typo.tsv")
     connected = []
 
-    async def capture(dsn, rows, taxonomy_sha, rules_sha, report, pack_rows, *, prod):
+    async def capture(dsn, rows, taxonomy_sha, rules_sha, report, pack_rows):
         connected.append(dsn)
         return 1
 
@@ -1134,25 +1126,19 @@ def test_prod_fails_closed_on_missing_required_input(tmp_path, monkeypatch):
     assert connected == []
 
 
-@pytest.mark.parametrize(
-    "breakage", ["leaf_header_only", "overrides_no_human", "pass2_empty"]
-)
-def test_prod_fails_closed_on_empty_required_input(tmp_path, monkeypatch, breakage):
-    """#704: a required input with no valid rows stops the prod run."""
-    inputs = _prod_input_set(tmp_path)
+@pytest.mark.parametrize("breakage", ["leaf_header_only", "leaf_missing"])
+def test_seed_fails_closed_on_empty_required_input(tmp_path, monkeypatch, breakage):
+    """#704 (unconditional): a zero-row merge stops before connecting."""
+    inputs = _staging_input_set(tmp_path)
     if breakage == "leaf_header_only":
         (tmp_path / "leaf.tsv").write_text(
             "product_id\tleaf\tconfidence\treview_status\tsource\n"
         )
-    elif breakage == "overrides_no_human":
-        (tmp_path / "overrides.tsv").write_text(
-            "product_id\tleaf\tsource\tnote\n2\tvoce.banane\trule\tok\n"
-        )
     else:
-        (tmp_path / "verify-pass2.jsonl").write_text("")
+        (tmp_path / "leaf.tsv").unlink()
     connected = []
 
-    async def capture(dsn, rows, taxonomy_sha, rules_sha, report, pack_rows, *, prod):
+    async def capture(dsn, rows, taxonomy_sha, rules_sha, report, pack_rows):
         connected.append(dsn)
         return 1
 
@@ -1163,18 +1149,18 @@ def test_prod_fails_closed_on_empty_required_input(tmp_path, monkeypatch, breaka
     assert connected == []
 
 
-def test_prod_valid_input_set_connects(tmp_path, monkeypatch):
-    """Positive control: the full explicit set passes the gate and loads."""
-    inputs = _prod_input_set(tmp_path)
+def test_staging_input_set_connects(tmp_path, monkeypatch):
+    """Positive control: the full explicit staging set loads."""
+    inputs = _staging_input_set(tmp_path)
     captured = {}
 
-    async def capture(dsn, rows, taxonomy_sha, rules_sha, report, pack_rows, *, prod):
-        captured.update(prod=prod, rows=rows, report=report, pack_rows=pack_rows)
+    async def capture(dsn, rows, taxonomy_sha, rules_sha, report, pack_rows):
+        captured.update(dsn=dsn, rows=rows, report=report, pack_rows=pack_rows)
         return 1
 
     monkeypatch.setattr(merge, "load_staging", capture)
     assert merge.main(inputs) == 0
-    assert captured["prod"] is True
+    assert captured["dsn"] == "postgresql:///cjena_stage_640"
     assert captured["rows"]
     assert captured["pack_rows"]
 
@@ -1200,13 +1186,12 @@ def test_empty_pack_replacement_carries_forward_active_packs(tmp_path, monkeypat
     rows = merge_facts(ROWS, by_id=_BY_ID)
     batch = asyncio.run(
         load_staging(
-            "postgresql:///cjena",
+            "postgresql:///cjena_stage_640",
             rows,
             "tax",
             "rules",
             {"products": len(rows)},
             [],
-            prod=True,
         )
     )
     assert batch == 7
@@ -1241,13 +1226,12 @@ def test_manual_seed_preserves_refresh_checkpoint_and_fold_keys(tmp_path, monkey
     rows = merge_facts(ROWS, by_id=_BY_ID)
     asyncio.run(
         load_staging(
-            "postgresql:///cjena",
+            "postgresql:///cjena_stage_640",
             rows,
             "tax",
             "rules",
             {"products": len(rows)},
             [],
-            prod=True,
         )
     )
     batch_inserts = [
@@ -1265,10 +1249,10 @@ def test_manual_seed_report_records_overlay_precedence_state(tmp_path, monkeypat
     """#706: the batch report preserves which products carry overlay and
     human-override decisions (the precedence state the deferred #625(b)
     refresh must reapply), not just counts."""
-    inputs = _prod_input_set(tmp_path)
+    inputs = _staging_input_set(tmp_path)
     captured = {}
 
-    async def capture(dsn, rows, taxonomy_sha, rules_sha, report, pack_rows, *, prod):
+    async def capture(dsn, rows, taxonomy_sha, rules_sha, report, pack_rows):
         captured["report"] = report
         return 1
 
