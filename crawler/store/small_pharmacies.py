@@ -849,16 +849,21 @@ class PlantakCrawler(SmallPharmacyCrawler):
 class GalesicCrawler(SmallPharmacyCrawler):
     """
     Ljekarna Branka Galešić (Zagrebačka 104, Vrbovec): the NN 132/2026
-    column set as CSV at a fixed dated archive URL (5615 rows on
-    2026-12-11; the chain's index answers 403 to crawlers, measured).
-    The sale flag ("posebni_oblik_prodaje", DA/NE) and its name
+    column set as CSV, discovered from the chain's price-list index
+    (https://ljekarne.hr/arhiva-cjenika/, answers 200 to the browser UA,
+    measured 2026-12-20): the index links the dated ROBA files
+    "<oib>_..._ROBA_<seq>_<yyyymmdd>_<hhmm>.csv" and the chain rotates
+    them (measured 2026-12-20: the pinned 20261204 file 404s after the
+    rotation), so the newest edition on the index is downloaded. The
+    sale flag ("posebni_oblik_prodaje", DA/NE) and its name
     ("naziv_posebnog_oblika", "akcija") are published on exactly the
-    same 423 rows. The publication date is in the file name (20261204).
-    The census carries no name; the owner form is used.
+    same 423 rows. The publication date is in the file name. The census
+    carries no name; the owner form is used.
     """
 
     CHAIN = "galesic"
     BASE_URL = "https://ljekarne.hr"
+    INDEX_URL = f"{BASE_URL}/arhiva-cjenika/"
     FILE_URL = (
         f"{BASE_URL}/arhiva-cjenika/"
         "73235937606_internet-trgovina_ljekarne-hr_1_ROBA_17_20261204_0652.csv"
@@ -879,6 +884,15 @@ class GalesicCrawler(SmallPharmacyCrawler):
     # The file name carries the publication date (8 digits between
     # underscores; the only such run in the path).
     PUBLISHED_RE = re.compile(r"_(\d{8})_")
+
+    # The index links carry the shop OIB, the ROBA goods type and the
+    # publication stamp "<yyyymmdd>_<hhmm>" in the file name (measured
+    # 2026-12-20 on the live index). Only these .csv links are candidates.
+    FILE_LINK_RE = re.compile(
+        r'href="([^"]*73235937606[^"]*_ROBA_\d+_\d{8}_\d{4}\.csv)"',
+        re.IGNORECASE,
+    )
+    FILE_STAMP_RE = re.compile(r"_(\d{8})_(\d{4})\.csv$", re.IGNORECASE)
 
     PRICE_MAP = {
         "price": ("maloprodajna_cijena", False),
@@ -920,6 +934,62 @@ class GalesicCrawler(SmallPharmacyCrawler):
             return None
         digits = m.group(1)
         return datetime.date(int(digits[:4]), int(digits[4:6]), int(digits[6:]))
+
+    def download_url(self) -> str:
+        """
+        Discover the newest published ROBA file from the index.
+
+        The chain rotates the dated files and the old ones 404 (the
+        pinned 20261204 URL did on 2026-12-20), so the download URL is
+        the newest edition on the index: max by publication date, then
+        by the edition time in the file name.
+
+        Raises:
+            CrawlerBlocked: The index could not be fetched safely, or it
+                carries no accepted ROBA .csv link (chain incomplete).
+        """
+        try:
+            content = self.fetch_polite(self.INDEX_URL, encodings=["utf-8-sig"])
+        except CrawlerBlocked:
+            raise
+        except Exception as e:
+            logger.error(
+                f"Failed to download the index {self.INDEX_URL}: {e}", exc_info=True
+            )
+            self.blocked = True
+            raise CrawlerBlocked(
+                f"{self.CHAIN}: {self.INDEX_URL} failed to download; chain incomplete"
+            ) from e
+
+        candidates: list[tuple[datetime.date, str, str]] = []
+        for href in self.FILE_LINK_RE.findall(content):
+            url = urljoin(self.INDEX_URL, href)
+            if not self._is_chain_url(url):
+                continue
+            m = self.FILE_STAMP_RE.search(urlsplit(url).path)
+            if m is None:
+                logger.warning(f"Index link carries no stamp, skipping: {href}")
+                continue
+            digits = m.group(1)
+            candidates.append(
+                (
+                    datetime.date(int(digits[:4]), int(digits[4:6]), int(digits[6:])),
+                    m.group(2),
+                    url,
+                )
+            )
+
+        if not candidates:
+            logger.error(f"No ROBA price-list link on {self.INDEX_URL}")
+            self.blocked = True
+            raise CrawlerBlocked(
+                f"{self.CHAIN}: no price-list CSV link on the index page; "
+                "chain incomplete"
+            )
+
+        _published, _time, url = max(candidates)
+        logger.info(f"Galešić newest price list: {url}")
+        return url
 
 
 class Kemig4uCrawler(SmallPharmacyCrawler):
