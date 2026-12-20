@@ -3865,6 +3865,17 @@ async def _build_products_response(
                     )
                 if pid is not None:
                     alias["product_id"] = pid
+        # An alias quote that is ALSO an exact listing of a loaded product
+        # (a reverse scan of the retailer's own barcode) is the exact offer:
+        # one row per listing id, so it is neither labelled as an alias nor
+        # held to the alias date floor. Duplicate alias quotes collapse too.
+        seen_ids = {cp["id"] for cp in cp_rows}
+        unique_aliases = []
+        for alias in aliases:
+            if alias["id"] not in seen_ids:
+                seen_ids.add(alias["id"])
+                unique_aliases.append(alias)
+        aliases = unique_aliases
         cp_rows.extend(aliases)
         alias_days = {cp["id"]: cp["snapshot_day"] for cp in aliases}
         # cr#507: a price row references its listing and its store
@@ -5363,8 +5374,13 @@ async def _product_price_fallback(
     radius_km: float,
     include_unavailable: bool,
     aliases: dict[int, dict[str, Any]] | None = None,
+    ean_aliases: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
     """Product-only fallback kept separate from local chain prices.
+
+    `ean_aliases` (#637): reviewed EAN-alias listings of the scanned barcode.
+    They join the candidate listings, only count from their reviewed snapshot
+    day, and label the offer they source (`alias_of` / `chain_ean`).
 
     The nearby_offer fallback is limited to GEOCODED stores: a store with a
     NULL earth_point can never satisfy the earth_box/earth_distance
@@ -5382,6 +5398,13 @@ async def _product_price_fallback(
         ]
     aliases = aliases or {}
     listings = await _chain_products_ids([product_id, *aliases], chain_ids)
+    quoted: dict[int, dict[str, Any]] = {}
+    for row in ean_aliases or []:
+        if row["id"] not in listings and row["id"] not in quoted:
+            quoted[row["id"]] = row
+    listings = [*listings, *quoted]
+    floor_ids = list(quoted)
+    floor_days = [row["snapshot_day"] for row in quoted.values()]
     fallback: dict[str, Any] = {"nearby_offer": None, "national_price_range": None}
     if not listings:
         return fallback
@@ -5393,7 +5416,8 @@ async def _product_price_fallback(
         price = _EFF.format(a="p")
         nearby = await _v2db().fetchrow(
             f"""
-            SELECT cp.product_id, c.code AS chain, s.city, s.address, {price} AS price,
+            SELECT cp.product_id, cp.id AS listing_id, c.code AS chain, s.city, s.address,
+                   {price} AS price,
                    p.price_date, earth_distance(s.earth_point, center.point) AS distance_m
             FROM public.stores s
             JOIN public.chains c ON c.id = s.chain_id
@@ -5405,6 +5429,9 @@ async def _product_price_fallback(
               AND earth_distance(s.earth_point, center.point) <= $5
               AND ($6::bool OR p.available IS DISTINCT FROM FALSE)
               AND {price} > 0
+              AND (cp.id <> ALL($7::int[]) OR p.price_date >= (
+                    SELECT t.day FROM unnest($7::int[], $8::date[]) AS t(id, day)
+                    WHERE t.id = cp.id))
             ORDER BY distance_m, price, s.id, cp.id
             LIMIT 1
             """,
@@ -5414,13 +5441,17 @@ async def _product_price_fallback(
             town["lon"],
             radius_km * 1000,
             include_unavailable,
+            floor_ids,
+            floor_days,
         )
         if nearby is not None:
             offer = dict(nearby)
             source = aliases.get(offer.pop("product_id"))
+            reviewed = quoted.get(offer.pop("listing_id"))
             fallback["nearby_offer"] = {
                 **offer,
                 **({"alias_ean": source["ean"]} if source else {}),
+                **(_alias_fields(reviewed) if reviewed else {}),
                 "price": _f(nearby["price"]),
                 "price_date": nearby["price_date"].isoformat(),
             }
@@ -5430,11 +5461,17 @@ async def _product_price_fallback(
     bounds = await _v2db().fetchrow(
         f"""
         WITH national AS (
-            SELECT cp.product_id, min(eff_price) AS low, max(eff_price) AS high
+            -- A reviewed alias quote is its own group (negated listing id),
+            -- counted only from its snapshot day, never merged into a product.
+            SELECT CASE WHEN cp.id = ANY($5::int[]) THEN -cp.id ELSE cp.product_id END AS product_id,
+                   min(eff_price) AS low, max(eff_price) AS high
             FROM ({latest}) prices
             JOIN public.chain_products cp ON cp.id = prices.chain_product_id
             WHERE eff_price > 0
-            GROUP BY cp.product_id
+              AND (cp.id <> ALL($5::int[]) OR prices.price_date >= (
+                    SELECT t.day FROM unnest($5::int[], $6::date[]) AS t(id, day)
+                    WHERE t.id = cp.id))
+            GROUP BY 1
         )
         SELECT lo.low AS min, lo.product_id AS min_id,
                hi.high AS max, hi.product_id AS max_id
@@ -5445,6 +5482,8 @@ async def _product_price_fallback(
         date,
         None,
         include_unavailable,
+        floor_ids,
+        floor_days,
     )
     if bounds is not None and bounds["min"] is not None:
         fallback["national_price_range"] = {
@@ -5454,6 +5493,13 @@ async def _product_price_fallback(
         for bound in ("min", "max"):
             if source := aliases.get(bounds[f"{bound}_id"]):
                 fallback["national_price_range"][f"{bound}_alias_ean"] = source["ean"]
+            elif reviewed := quoted.get(-bounds[f"{bound}_id"]):
+                fallback["national_price_range"][f"{bound}_alias_of"] = reviewed[
+                    "alias_of"
+                ]
+                fallback["national_price_range"][f"{bound}_chain_ean"] = reviewed[
+                    "chain_ean"
+                ]
     return fallback
 
 
@@ -5765,13 +5811,25 @@ async def _product_detail(
                 status_code=404, detail=f"Product with EAN {ean} not found"
             )
         row = alias_rows[0]
-        key = row["alias_of"]
+        # Keep the SCANNED identity: a retailer barcode answers as itself
+        # (alias_of/chain_ean on the offers say which listing was quoted),
+        # the canonical barcode as the canonical one.
+        requested = {global_ean_key(c) or c for c in _scan_key_candidates(ean, format)}
+        key = (
+            row["chain_ean"]
+            if (global_ean_key(row["chain_ean"]) or row["chain_ean"]) in requested
+            else row["alias_of"]
+        )
+        # Listing metadata is free text ("1 L"); products.quantity is numeric.
+        quantity = (row["quantity"] or "").strip().replace(",", ".")
         product = {
             "id": 0,
-            "ean": row["alias_of"],
+            "ean": key,
             "brand": row["brand"],
             "name": row["name"],
-            "quantity": row["quantity"],
+            "quantity": Decimal(quantity)
+            if re.fullmatch(r"\d+(?:\.\d+)?", quantity)
+            else None,
             "unit": row["unit"],
         }
         seed_products = [product]
@@ -5820,6 +5878,7 @@ async def _product_detail(
                     radius_km,
                     include_unavailable,
                     aliases,
+                    ean_aliases=await _alias_listings([key], chain_codes),
                 )
             )
     # issue #178: additive label-facts field. None when the product has no

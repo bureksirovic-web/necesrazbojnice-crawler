@@ -1548,3 +1548,100 @@ def test_conflicting_alias_candidates_are_all_dropped(tmp_path):
     chained = replace(SCAN, chain="kaufland", ean="3858883520019", product_id="x")
     archive(tmp_path, CARTON, chained, SCAN)
     assert job.candidates(tmp_path, "kaufland")[0] == []
+
+
+def _reverse_alias_only(db):
+    """The scanned retailer barcode has NO products row; only the reviewed
+    canonical listing (Plodine, quantity text "1 L") exists."""
+    db.no_retailer_product = True
+    db.db.execute("DELETE FROM public.products WHERE ean=?", (CARTON.ean,))
+    db.db.execute("DELETE FROM public.chain_products WHERE product_id=2")
+    db.db.execute(
+        "UPDATE cjena.ean_alias SET chain='plodine' WHERE chain_ean=?", (CARTON.ean,)
+    )
+
+
+def test_reverse_alias_only_detail_keeps_scan_identity(offers):
+    # Nano #638 round 2 / #697 + #698: scanning the RETAILER code that has no
+    # products row must answer for that code (not the canonical EAN) and must
+    # not 500 on the listing's text quantity ("1 L").
+    db, get = offers
+    _reverse_alias_only(db)
+    product = asyncio.run(get("products/" + CARTON.ean, chains="plodine"))
+    assert product["ean"] == CARTON.ean
+    assert product["quantity"] in (None, 1.0)
+    # the forward direction keeps answering with the canonical barcode
+    assert asyncio.run(get("products/" + SCAN.ean, chains="plodine"))["ean"] == SCAN.ean
+
+
+def test_exact_listing_is_not_relabelled_or_date_floored_by_its_own_alias(
+    offers, monkeypatch
+):
+    # Nano #638 round 2: scanning the retailer's own barcode loads cp 42 as an
+    # EXACT listing AND as the alias quote for the same product. The duplicate
+    # id used to label the exact offer alias_of and drop its pre-snapshot price.
+    db, get = offers
+    db.latest_rows[0]["price_date"] = date(2026, 12, 7)
+    monkeypatch.setattr(
+        _load_v2(), "_product_price_fallback", AsyncMock(return_value={})
+    )
+    detail = asyncio.run(get("products/" + CARTON.ean, date="2026-12-07"))
+    (offer,) = detail["chains"]
+    assert offer["min_price"] == 1.29
+    assert "alias_of" not in offer and "chain_ean" not in offer
+
+
+def test_nearby_and_national_fallback_include_reviewed_aliases(monkeypatch):
+    # Nano #638 round 2: the product-only nearby/national fallback only knew
+    # the exact product's listings, so a scan priced only through its alias in
+    # a nearby town showed no fallback at all. Measured against real
+    # PostgreSQL in the job notes; here the contract: alias listing ids join
+    # the candidate listings, carry their snapshot-day floor, and label the
+    # offer they source.
+    v2 = _load_v2()
+    seen = []
+    quoted = dict(
+        id=42, snapshot_day=date(2026, 12, 8), alias_of=SCAN.ean, chain_ean=CARTON.ean
+    )
+
+    class Capture:
+        async def fetch(self, sql, *args):
+            return [{"id": 46}]
+
+        async def fetchrow(self, sql, *args):
+            seen.append((sql, args))
+            if "earth_box" in sql:
+                return dict(
+                    product_id=1,
+                    listing_id=42,
+                    chain="kaufland",
+                    city=None,
+                    address=None,
+                    price=Decimal("1.29"),
+                    price_date=date(2026, 12, 10),
+                    distance_m=0.0,
+                )
+            if "national" in sql:
+                return dict(
+                    min=Decimal("1.29"), min_id=-42, max=Decimal("1.29"), max_id=-42
+                )
+            return dict(lat=45.3, lon=18.4)
+
+    monkeypatch.setattr(v2, "_v2db", lambda: Capture())
+    monkeypatch.setattr(
+        v2, "_resolve_town", AsyncMock(return_value={"lat": 45.3, "lon": 18.4})
+    )
+    monkeypatch.setattr(v2, "_chain_id_to_code", AsyncMock(return_value={}))
+    result = asyncio.run(
+        v2._product_price_fallback(
+            1, "djakovo", date(2026, 12, 20), None, 20.0, False, ean_aliases=[quoted]
+        )
+    )
+    nearby, national = (a for sql, a in seen if "earth_box" in sql or "national" in sql)
+    assert (
+        nearby[0] == [46, 42] and nearby[6] == [42] and nearby[7] == [date(2026, 12, 8)]
+    )
+    assert national[0] == [46, 42] and national[4] == [42]
+    assert result["nearby_offer"]["alias_of"] == SCAN.ean
+    assert result["nearby_offer"]["chain_ean"] == CARTON.ean
+    assert result["national_price_range"]["min_chain_ean"] == CARTON.ean
