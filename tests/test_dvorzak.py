@@ -48,6 +48,22 @@ REAL_URL = (
     "20261211_0700.xml"
 )
 
+# The real live-index file URLs for the other two census branches that
+# published a ROBA list on 2026-12-11 (robots-checked 2026-12-18; carried
+# by tests/test_pharmacy_branch_rows_464.py for the #464b branch rows).
+URL_006 = (
+    "https://www.ljekarne-dvorzak.hr/wp-content/uploads/ji-cjenici/"
+    "6%20-%20Zagreb%20Selska/"
+    "21981372220_006_SELSKACESTA15310000ZAGREBHRVATSKA_003_ROBA_0007_"
+    "20261211_0700.xml"
+)
+URL_007 = (
+    "https://www.ljekarne-dvorzak.hr/wp-content/uploads/ji-cjenici/"
+    "7%20-%20Zagreb%20Gajnice/"
+    "21981372220_007_GANDHIJEVA310090ZAGREBSUSEDGRADHRVATSKA_004_ROBA_0008_"
+    "20261211_0700.xml"
+)
+
 
 @pytest.fixture(scope="module")
 def crawler():
