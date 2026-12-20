@@ -5844,9 +5844,12 @@ async def _product_detail(
     # cjena-hr#607: the fallback provenance keys ride on the payload when
     # a town is given (same additive keys as GET /v2/basket/).
     store_meta: dict[str, Any] = {}
-    aliases = await _scan_aliases(product["id"], key)
+    # products.id is an int (not-null PK, or 0 on the synthesised row); ty
+    # sees Record fields as Unknown|int|Decimal|None, hence the `or 0`.
+    product_id = int(product["id"] or 0)
+    aliases = await _scan_aliases(product_id, key)
     products = await _build_products_response(
-        [product["id"], *aliases],
+        [product_id, *aliases],
         effective_date,
         town,
         chain_codes,
@@ -5879,7 +5882,7 @@ async def _product_detail(
         if not any((row["min_price"] or 0) > 0 for row in payload["chains"]):
             payload.update(
                 await _product_price_fallback(
-                    product["id"],
+                    product_id,
                     town,
                     effective_date,
                     chain_codes,

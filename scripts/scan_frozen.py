@@ -91,7 +91,21 @@ class ScratchDB:
             self.acquired = False
 
     @asynccontextmanager
-    async def transaction(self, *, isolation, readonly):
+    async def transaction(self, *, isolation=None, readonly=False):
+        if isolation is None:
+            # asyncpg: transaction() with no arguments inside an open
+            # transaction creates a SAVEPOINT. ro.py (#693/#699) wraps every
+            # pinned-snapshot statement in one so a failed optional read
+            # cannot abort the snapshot.
+            self.execute("SAVEPOINT scan_sp;")
+            try:
+                yield
+            except BaseException:
+                self.execute("ROLLBACK TO SAVEPOINT scan_sp;")
+                raise
+            else:
+                self.execute("RELEASE SAVEPOINT scan_sp;")
+            return
         if isolation != "repeatable_read" or not readonly:
             raise ValueError("expected a read-only repeatable-read scan")
         self.execute("BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY;")

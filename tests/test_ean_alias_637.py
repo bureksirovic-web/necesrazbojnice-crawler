@@ -1726,6 +1726,7 @@ def test_snapshot_survives_any_failed_read_and_shares_across_child_tasks(v2_dsn)
 
                 async def run_one(n):
                     row = await db.fetchrow("SELECT $1::int AS n", n)
+                    assert row is not None
                     return row["n"]
 
                 got = await asyncio.gather(*(run_one(n) for n in range(8)))
