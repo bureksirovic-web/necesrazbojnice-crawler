@@ -66,6 +66,10 @@ class BipaCrawler(BaseCrawler):
         "quantity": ("net_quantity", False),  # published since 2026-12-12
         "unit": ("unit_of_measure", False),
         "barcode": ("barcode", False),
+        # Not a Product field; folded into the barcode in fix_product_data
+        # (the full EAN wins over the short barcode, the bjelovar pattern).
+        # Published since 2026-12-12.
+        "ean_barcode": ("ean_barcode", False),
         "category": ("", False),
         "special_sale_type": ("promo_name", False),
         "anchor_price_date": ("anchor_date", False),
@@ -180,19 +184,23 @@ class BipaCrawler(BaseCrawler):
 
         # cjena-hr#845: Bipa's internal POS test articles (see TEST_ARTICLE_RE).
         # Both conditions must hold: the name matches an anchored test-article
-        # family AND the row is explicitly not available. Real products with
-        # test-sounding names that Bipa marks available are kept.
+        # family AND the row is not explicitly marked available. Since
+        # 2026-12-12 the file has no availability column, and missing
+        # availability fails closed for these known-junk rows (NULL rows
+        # survive the default shopper query, service/db/psql.py). Real
+        # products with test-sounding names that Bipa marks dostupno are kept.
         name = (row.get("article_name") or "").strip()
         if (
             name
             and self.TEST_ARTICLE_RE.match(name)
-            and self.parse_bool(row.get("availability")) is False
+            and self.parse_bool(row.get("availability")) is not True
         ):
             self._skipped_test_article += 1
             return False
 
         if (row.get("brand") or "").strip() == self.NEVER_AVAILABLE_BRAND:
-            if self.parse_bool(row.get("availability")) is False:
+            # Fail closed on missing availability, for the same reason.
+            if self.parse_bool(row.get("availability")) is not True:
                 self._skipped_never_available += 1
                 return False
             self._kept_never_available += 1
@@ -201,6 +209,14 @@ class BipaCrawler(BaseCrawler):
 
     def fix_product_data(self, data: dict) -> dict:
         on_special = data.pop("on_special", None)
+
+        # The full EAN wins over the short barcode; an empty barcode falls
+        # through to the synthesized chain code (base contract). The chain
+        # publishes ean_barcode since 2026-12-12 (the bjelovar pattern).
+        ean = data.pop("ean_barcode", "")
+        if ean and (not data["barcode"] or data["barcode"] != ean):
+            data["barcode"] = ean
+
         data = super().fix_product_data(data)
 
         # One price column plus a DA/NE flag: on sale rows the published price
@@ -245,9 +261,10 @@ class BipaCrawler(BaseCrawler):
         if self._kept_never_available:
             logger.warning(
                 f"Bipa: {self._kept_never_available} {self.NEVER_AVAILABLE_BRAND} "
-                f"row(s) in {stores_never_available} store(s) are not marked "
-                f"unavailable and were kept. The crawler skips unavailable "
-                f"{self.NEVER_AVAILABLE_BRAND} rows because the brand was never "
+                f"row(s) in {stores_never_available} store(s) are explicitly "
+                f"marked available and were kept. The crawler keeps only "
+                f"available {self.NEVER_AVAILABLE_BRAND} rows (fail closed on "
+                "missing availability) because the brand was never "
                 "available; check whether that still holds."
             )
 

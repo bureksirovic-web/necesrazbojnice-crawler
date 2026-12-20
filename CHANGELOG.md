@@ -17,8 +17,12 @@
   all 153 stores were abandoned. The adapter now reads the new header (legacy still
   accepted), maps `base_price` to the anchor price and `net_quantity` to the quantity;
   missing `availability` stays `None` (NN 101/2026: absence is not "unavailable").
+  Review round 3: `ean_barcode` folds into `barcode` before the base cleanup (the full
+  EAN wins; empty barcode still synthesizes `bipa:<code>`, the bjelovar pattern), and the
+  BEELINE and anchored test-article `keep_row` branches fail closed on missing
+  availability instead of keeping NULL rows that survive the default shopper query.
   Fixture: trimmed live capture `tests/fixtures/bipa/beli_manastir_20261220.csv` (2026-12-20).
-  Prove: `tests/test_bipa_nodata_1220.py` (4 passed; 3 fail without the fix); ruff clean.
+  Prove: `tests/test_bipa_nodata_1220.py` (12 passed; 5 fail without the round-3 fix).
   Rollback: `git revert`.
 - #683 part 2 (PR #717): the akcija own-history read in `_build_products_response` catches `QueryCanceledError` and degrades to the honest `insufficient-history` verdict instead of a 500 when the 2 s statement_timeout fires on a cold cache (prod 2026-12-17 Dukat 3850102230044; same degradation the search handlers use, cjena-hr#1210); part 1 is the index-led read + shape/plan/equivalence tests in `tests/test_history_prices_query_683.py` (0.1.10/PR #717), part 3 (post-restart warm-up probe) is deferred to #719. Prove: `CJENA_V2_TEST_DSN=<scratch> pytest tests/test_history_prices_query_683.py tests/test_v2_akcija_wiring.py` -> 14 passed. Rollback: `git revert`.
 

@@ -74,6 +74,103 @@ def test_missing_availability_is_not_read_as_unavailable():
     assert all(p.available is None for p in products)
 
 
+NEW_HEADER = (
+    "article_name;code;brand;net_quantity;unit_of_measure;retail_price;"
+    "promo_active;price_per_uom;barcode;ean_barcode;base_price"
+)
+
+
+def _parse_single_row(row: str):
+    products = BipaCrawler().parse_csv(NEW_HEADER + "\n" + row, delimiter=";")
+    assert len(products) == 1, products
+    return products[0]
+
+
+def test_ean_barcode_folds_into_empty_barcode():
+    # Scanner product identity: a schema-valid new-format row with an empty
+    # barcode and a populated ean_barcode must keep the EAN, not fall through
+    # to the synthesized chain code (base.py: empty barcode -> bipa:<code>).
+    product = _parse_single_row(
+        "DUREX EXTRA SAFE 3 KOM;100628;DUREX;3;ST;4,10;NE;1,37;;5010232968028;4,10"
+    )
+    assert product.barcode == "5010232968028"
+
+
+def test_ean_barcode_wins_over_different_barcode():
+    # The full EAN wins over the short barcode (the bjelovar fold pattern).
+    product = _parse_single_row(
+        "DUREX GOSSAMER/CLASSIC 3 KOM;100631;DUREX;3;ST;4,10;NE;1,37;"
+        "5038483159941;5010232968028;4,10"
+    )
+    assert product.barcode == "5010232968028"
+
+
+def test_empty_barcode_and_ean_synthesize_chain_code():
+    # Both empty: the base contract synthesizes the chain code.
+    product = _parse_single_row(
+        "DUREX BEZ BARKODA;100699;DUREX;3;ST;4,10;NE;1,37;;;4,10"
+    )
+    assert product.barcode == "bipa:100699"
+
+
+def test_net_quantity_and_unit_are_mapped():
+    # net_quantity was published since 2026-12-12; pin the fixture values.
+    # The per-unit prices (1,37 and 16,80) are pinned in
+    # test_parse_csv_maps_the_new_columns.
+    crawler = BipaCrawler()
+    products = crawler.parse_csv(_read(), delimiter=";")
+    assert (products[0].quantity, products[0].unit) == ("3", "ST")
+    assert (products[1].quantity, products[1].unit) == ("3", "ST")
+    assert (products[2].quantity, products[2].unit) == ("250", "ML")
+
+
+def test_beeline_row_without_availability_fails_closed():
+    # The 2026-12-12 file dropped the availability column. NULL rows survive
+    # the default shopper query (service/db/psql.py: available IS DISTINCT
+    # FROM FALSE), so the known-junk BEELINE branch fails closed on missing
+    # availability instead of keeping every row.
+    crawler = BipaCrawler()
+    row = {
+        "article_name": "BEELINE NARUKTICA",
+        "code": "999001",
+        "brand": "BEELINE",
+        "retail_price": "199,00",
+    }
+    assert crawler.keep_row(row) is False
+    # An explicitly available BEELINE row is still kept.
+    row["availability"] = "dostupno"
+    assert crawler.keep_row(row) is True
+
+
+def test_test_article_without_availability_fails_closed():
+    # Same fail-closed rule for the anchored test-article family (#845):
+    # missing availability is not "available", so the row is dropped.
+    crawler = BipaCrawler()
+    row = {
+        "article_name": "VVA TEST 1/1",
+        "code": "999002",
+        "brand": "BIPA",
+        "retail_price": "0,99",
+    }
+    assert crawler.keep_row(row) is False
+    row["availability"] = "dostupno"
+    assert crawler.keep_row(row) is True
+
+
+def test_scanner_drops_junk_rows_when_availability_column_absent():
+    # End-to-end scanner path: a new-format file with no availability column
+    # yields no BEELINE and no test-article products.
+    content = (
+        NEW_HEADER
+        + "\n"
+        + "BEELINE NARUKTICA;999001;BEELINE;1;ST;199,00;NE;199,00;5010232968011;;199,00\n"
+        + "VVA TEST 1/1;999002;BIPA;1;ST;0,99;NE;0,99;5010232968028;;0,99\n"
+        + "DUREX EXTRA SAFE 3 KOM;100628;DUREX;3;ST;4,10;NE;1,37;;5010232968028;4,10\n"
+    )
+    products = BipaCrawler().parse_csv(content, delimiter=";")
+    assert [p.product_id for p in products] == ["100628"]
+
+
 LEGACY_FIXTURE = (
     Path(__file__).parent / "fixtures" / "bipa" / "beli_manastir_legacy_20261211.csv"
 )
