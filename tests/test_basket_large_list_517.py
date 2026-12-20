@@ -92,9 +92,11 @@ def stub_line(monkeypatch, listings, quotes, chains, *, scores=None):
 
     def lookup(query="kava", amount=D(1), unit="kg", family=bl.QuantityFamily.MASS):
         line = bl.QueryLine(0, query, amount, unit, family)
+        # #696: _query_line_candidates now also returns the per-store
+        # ineligible siblings; these tests only exercise winners/suggestions.
         return asyncio.run(
             bl._query_line_candidates(line, list(chains), [1, 2], DAY, chains)
-        )
+        )[:2]
 
     return lookup, calls
 

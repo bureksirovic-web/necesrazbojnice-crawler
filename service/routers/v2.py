@@ -5077,7 +5077,7 @@ _STAPLE_PRICE_SCOPE_SQL = f"""
     WHERE p.available IS DISTINCT FROM FALSE
       AND p.price_date >= scope.price_date::date - 7
       AND {_EFF.format(a="p")} > 0
-      {RetailEligibility.search_sql("p")}
+      {RetailEligibility.search_sql("p", _REVIEWED_WHOLESALE_SQL)}
 """
 
 
@@ -5237,10 +5237,14 @@ async def staples(
         dict(zip(_STAPLE_PRICE_FIELDS, offer, strict=True)) for offer in row["offers"]
     ]
     # A fresh candidate can still have stale or conditional prices at other stores.
+    # #716: the reviewed packs must reach BOTH the eligibility filter and
+    # the tile assembly — a reviewed wholesale case is filtered out here and
+    # must not silently reappear as the tile's headline price.
+    packs_by_cp = await _reviewed_packs([cp["id"] for cp in listings])
     offers = RetailEligibility(
         today,
         {cp["id"]: cp for cp in listings},
-        await _reviewed_packs([cp["id"] for cp in listings]),
+        packs_by_cp,
         chain_by_id=chain_codes,
     ).quotes(offers)
     matches: list[dict[int, int]] = [{} for _ in _HOME_STAPLES]
@@ -5271,6 +5275,7 @@ async def staples(
             scoped_search=True,
             listing_filter=listing_filter,
             relevance=relevance,
+            packs_by_cp=packs_by_cp,
         )
         ranked = _apply_town_relevance_tiering(assembled, query)[:_STAPLE_SEARCH_LIMIT]
         tiles.append(_first_priced_staple(ranked))

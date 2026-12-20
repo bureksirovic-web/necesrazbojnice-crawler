@@ -84,7 +84,17 @@ def offers(request, monkeypatch):
     app = FastAPI()
     app.include_router(v2.router, prefix="/v2")
     app.dependency_overrides[v2.enforce_rate_limit] = lambda: None
-    return TestClient(app), rows
+    client = TestClient(app)
+    # The dominant reason decide() must report for the ineligible cheap row.
+    client.expected_eligibility = {
+        "stale": "stale",
+        "undated": "stale",
+        "wholesale": "wholesale",
+        "loyalty": "conditional",
+        "conditional": "conditional",
+        "reviewed": "wholesale",
+    }[request.param]
+    return client, rows
 
 
 def _lines(client):
@@ -161,6 +171,28 @@ def test_unopposed_is_missing(offers):
     store = _lines(client)
     assert store["total"] is None and not store["complete"]
     assert store["lines"][0]["chosen"] is None
+    # #696/#608 additive-only: an unopposed ineligible offer is missing from
+    # the totals, but still LISTED as an additive labelled sibling.
+    (sibling,) = store["lines"][0]["ineligible"]
+    assert sibling["eligibility"] == client.expected_eligibility
+    assert sibling["store_id"] == 7
+    assert sibling["chain_product_id"] == 202
+    assert sibling["min_price"] == 1
+
+
+def test_unopposed_ineligible_offer_is_listed_beside_the_winner(offers):
+    """#696: the labelled sibling is additive — it never displaces the
+    eligible winner (chosen/price stay the eligible minimum)."""
+    client, _ = offers
+    store = _lines(client)
+    lp = store["lines"][0]
+    # qty 2 x the eligible minimum 3 -> 6; the ineligible raw 1 stays out.
+    assert lp["chosen"] is not None and lp["price"] == 6
+    (sibling,) = lp["ineligible"]
+    assert sibling["eligibility"] == client.expected_eligibility
+    assert sibling["store_id"] == 7
+    assert sibling["chain_product_id"] == 202
+    assert sibling["min_price"] == 1
 
 
 def test_ean_price_date_is_store_specific(monkeypatch):
@@ -460,7 +492,14 @@ def test_staple_search_checks_retail_before_both_limits():
     for mode in (lexical, fuzzy):
         before_limit, _ = mode.split("LIMIT $")
         assert "unnest(scope.store_ids)" in before_limit
-        assert v2.RetailEligibility.search_sql("p") in before_limit
+        # #716: the reviewed-pack wholesale classification must ride in the
+        # pre-limit SQL scope too, not only in the Python filter — a reviewed
+        # wholesale case otherwise consumes a candidate slot before LIMIT.
+        assert (
+            v2.RetailEligibility.search_sql("p", v2._REVIEWED_WHOLESALE_SQL)
+            in before_limit
+        )
+        assert "offer_pack_active" in before_limit
 
 
 @pytest.fixture

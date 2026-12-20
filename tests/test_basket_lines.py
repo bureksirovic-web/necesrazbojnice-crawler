@@ -1658,7 +1658,7 @@ def test_multiword_basket_query_uses_unaccented_order_free_match(monkeypatch):
     assert isinstance(line, bl.QueryLine)
     assert asyncio.run(
         bl._query_line_candidates(line, [1], [1], bl.dt.date.today(), {1: "lidl"})
-    ) == ({}, [])
+    ) == ({}, [], {})
 
 
 def test_pivac_eggs_are_priced_per_piece_in_shopping_lists(monkeypatch, pivac_products):

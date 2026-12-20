@@ -1,5 +1,6 @@
 ## [Unreleased]
 - #679 excludes offers older than seven days, wholesale cases and conditional or loyalty prices from scan and basket comparisons. Each chosen barcode offer includes its price date.
+- #680 review round 1: the basket comparison keeps the #608 labelled-row contract — the cheapest ineligible observation per store and line (stale, wholesale-case, conditional/loyalty) is listed as an additive `ineligible` sibling beside the eligible winner on both the query and exact-EAN paths, never entering totals or ranking (#696); the staples route pre-filters with the reviewed wholesale SQL before both limits and passes the reviewed packs into product assembly (#716).
 
 ## [0.1.10] - 2026-12-17
 

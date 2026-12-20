@@ -211,6 +211,11 @@ CASES = [
         expect_price=6.90,
         decoy_chain="metro",
         decoy_payable=False,
+        # #696/#608 additive-only: the labelled wholesale offer stays visible
+        # as a sibling of the eligible winner, it is never removed.
+        decoy_eligibility="wholesale",
+        decoy_min_price=4.50,
+        decoy_price_date=D_NEW.isoformat(),
     ),
     # (b) Loyalty/conditional-marked row never wins.
     dict(
@@ -234,6 +239,9 @@ CASES = [
         expect_price=6.90,
         decoy_chain="lidl",
         decoy_payable=False,
+        decoy_eligibility="wholesale",
+        decoy_min_price=3.99,
+        decoy_price_date=D_NEW.isoformat(),
     ),
     # (c) Stale row (price_date older than chain_data_date) never wins.
     dict(
@@ -257,6 +265,9 @@ CASES = [
         expect_price=6.90,
         decoy_chain="lidl",
         decoy_payable=False,
+        decoy_eligibility="stale",
+        decoy_min_price=2.99,
+        decoy_price_date=D_OLD.isoformat(),
     ),
     # (d) Unavailable row never wins.
     dict(
@@ -280,6 +291,9 @@ CASES = [
         expect_price=6.90,
         decoy_chain="lidl",
         decoy_payable=False,
+        decoy_eligibility="stale",
+        decoy_min_price=None,
+        decoy_price_date=D_NEW.isoformat(),
     ),
     # (e) Plain payable row wins in all four scenarios' company.
     dict(
@@ -352,6 +366,19 @@ def test_payable_wins_each_case(monkeypatch, case):
         ]
         assert decoy["missing"] is True
         assert decoy["price"] is None
+        # #696/#608 additive-only: the losing observation is still LISTED as
+        # an additive labelled sibling (raw price + date + reason), never
+        # removed and never entering chosen/price/totals/ranking.
+        decoy_store = next(
+            s for s in payload["stores"] if s["chain"] == case["decoy_chain"]
+        )
+        decoy_line = next(lp for lp in decoy_store["lines"] if lp["line"] == 0)
+        (sibling,) = decoy_line["ineligible"]
+        assert sibling["eligibility"] == case["decoy_eligibility"]
+        assert sibling["min_price"] == case["decoy_min_price"]
+        assert sibling["price_date"] == case["decoy_price_date"]
+        assert sibling["store_id"] == decoy_store["store_id"]
+        assert sibling["chain_product_id"] == case["chain_products"][0]["id"]
 
 
 @pytest.mark.usefixtures("fresh_basket_limiter")

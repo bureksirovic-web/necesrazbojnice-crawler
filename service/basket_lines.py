@@ -213,6 +213,24 @@ class BasketSuggestion(BaseModel):
     wholesale_case: bool
 
 
+class BasketIneligibleOffer(BaseModel):
+    """#696/#608 additive-only: one losing ineligible observation (stale,
+    wholesale-case, conditional/loyalty), listed beside the eligible winner
+    — or alone when the store has no eligible offer for the line — so the
+    #608 labelled-row contract survives. Raw observation values (min_price
+    is the un-qty-scaled eff price); never enters chosen/price/totals/
+    ranking. The cheapest losing row of the store wins the slot, mirroring
+    the search-side ineligible siblings (v2 AC2)."""
+
+    eligibility: str
+    min_price: float | None
+    price_date: str | None
+    store_id: int
+    chain_product_id: int
+    name: str | None
+    wholesale_case: bool
+
+
 class BasketLine(BaseModel):
     line: int
     query: str | None
@@ -232,6 +250,10 @@ class BasketLine(BaseModel):
     # failure; staleness stays consumer-decidable).
     payable: bool
     chain_data_date: str | None
+    # crawler#696 (additive-only, #608 contract): the store's cheapest
+    # ineligible observation for this line. Absent (omitted from JSON)
+    # when the store has no ineligible observation for the line.
+    ineligible: list[BasketIneligibleOffer] | None = None
 
 
 class BasketStore(BaseModel):
@@ -1384,13 +1406,13 @@ async def _query_line_candidates(
     chain_ids: list[int],
     today: dt.date,
     chain_by_store: dict[int, str],
-) -> tuple[dict[int, _Candidate], list[dict[str, Any]]]:
+) -> tuple[dict[int, _Candidate], list[dict[str, Any]], dict[int, dict[str, Any]]]:
     """Fetch + evaluate one query line (cr#579 split kept as one call)."""
     from service.routers import v2 as v2mod
 
     data = await _line_listing_data(line, store_ids, chain_ids, today)
     if data is None:
-        return {}, []
+        return {}, [], {}
     packs_by_cp = await v2mod._reviewed_packs(sorted(data["cp_by_id"]))
     return _evaluate_line_candidates(line, packs_by_cp, chain_by_store, data)
 
@@ -1400,8 +1422,15 @@ def _evaluate_line_candidates(
     packs_by_cp: dict[int, OfferPack],
     chain_by_store: dict[int, str],
     data: dict[str, Any],
-) -> tuple[dict[int, _Candidate], list[dict[str, Any]]]:
-    """Evaluate one query line's listing data into per-store winners."""
+) -> tuple[
+    dict[int, _Candidate],
+    list[dict[str, Any]],
+    dict[int, dict[str, Any]],
+]:
+    """Evaluate one query line's listing data into per-store winners.
+
+    Third element: #696/#608 additive-only — the cheapest ineligible
+    observation per store, as one labelled sibling entry."""
     rules = data["rules"]
     fuzzy_only = data["fuzzy_only"]
     product_by_id = data["product_by_id"]
@@ -1415,7 +1444,7 @@ def _evaluate_line_candidates(
             line, cp_by_id, data["lemmas_by_cp"], facts_ctx
         )
         if not cp_by_id:
-            return {}, []
+            return {}, [], {}
     scores = data["matched_scores"]
     requested_family = _requested_family(line)
     # Dry tea may be listed by weight or by count. For unitless tea lines,
@@ -1436,7 +1465,49 @@ def _evaluate_line_candidates(
         chain_by_store=chain_by_store,
     )
     groups: dict[tuple[Any, ...], tuple[_Candidate | None, list[tuple[int, int]]]] = {}
-    price_rows = eligible.quotes(price_rows)
+    quotes: list[dict[str, Any]] = []
+    rejected: list[tuple[dict[str, Any], str]] = []
+    for row in price_rows:
+        quote, reason = eligible.decide(row)
+        if quote is None:
+            rejected.append((row, reason))
+        else:
+            quotes.append(quote)
+    price_rows = quotes
+    # #696/#608 additive-only: an ineligible observation never wins, but it
+    # stays LISTED — one labelled sibling per store, the cheapest losing row
+    # wins, mirroring the search-side ineligible siblings (v2 AC2).
+    best_rejected: dict[int, tuple[dict[str, Any], str]] = {}
+    for row, reason in rejected:
+        sid = row["store_id"]
+        cid = row["chain_product_id"]
+        rank = (row.get("eff_price") or 0, cid)
+        current = best_rejected.get(sid)
+        if current is None or rank < (
+            current[0].get("eff_price") or 0,
+            current[0]["chain_product_id"],
+        ):
+            best_rejected[sid] = (row, reason)
+    ineligible_by_store: dict[int, dict[str, Any]] = {
+        sid: {
+            "eligibility": reason,
+            "min_price": (
+                float(row["eff_price"]) if row.get("eff_price") is not None else None
+            ),
+            "price_date": (
+                row["price_date"].isoformat() if row.get("price_date") else None
+            ),
+            "store_id": sid,
+            "chain_product_id": row["chain_product_id"],
+            "name": (
+                cp_by_id.get(row["chain_product_id"])
+                or data["cp_by_id"].get(row["chain_product_id"])
+                or {}
+            ).get("name"),
+            "wholesale_case": bool(row.get("wholesale_case")),
+        }
+        for sid, (row, reason) in best_rejected.items()
+    }
     for ordinal, row in enumerate(price_rows):
         store_id = row["store_id"]
         chain = chain_by_store.get(store_id)
@@ -1477,7 +1548,7 @@ def _evaluate_line_candidates(
         and (not plain_dry_tea or cand.family is not QuantityFamily.VOLUME)
     ]
     if not comparable:
-        return {}, []
+        return {}, [], ineligible_by_store
     head_ranks = {
         cp_id: rules.head_rank(cp["name"], cp.get("category"))
         for cp_id, cp in cp_by_id.items()
@@ -1539,7 +1610,7 @@ def _evaluate_line_candidates(
                 )
             ]
         if not priced:
-            return {}, []
+            return {}, [], ineligible_by_store
     # #1689 rule 5: a brand-only line with no size (čokolino, nutella,
     # cedevita) ranks the store's MODAL normalized pack size — counted as
     # distinct available listings per size — above the cheapest pack; ties
@@ -1635,7 +1706,7 @@ def _evaluate_line_candidates(
             }
             if len(suggestions) == MAX_SUGGESTIONS:
                 break
-    return best, list(suggestions.values())
+    return best, list(suggestions.values()), ineligible_by_store
 
 
 async def _ean_line_prices(
@@ -1735,6 +1806,45 @@ async def _ean_line_prices(
             "price": float(price),
             "payable": True,  # Only payable quotes enter the index.
         }
+
+    # #696/#608 additive-only: ineligible observations never enter the
+    # chosen index, but the cheapest losing row per store stays LISTED as
+    # one labelled sibling (raw price + date + reason), mirroring the
+    # search-side ineligible siblings (v2 AC2).
+    best_rejected: dict[int, tuple[dict[str, Any], str]] = {}
+    for row in price_rows:
+        if eligible.quote(row) is not None:
+            continue
+        sid = row["store_id"]
+        cid = row["chain_product_id"]
+        rank = (row.get("eff_price") or 0, cid)
+        current = best_rejected.get(sid)
+        if current is None or rank < (
+            current[0].get("eff_price") or 0,
+            current[0]["chain_product_id"],
+        ):
+            best_rejected[sid] = (row, eligible.label(row))
+    for sid, (row, reason) in best_rejected.items():
+        cid = row["chain_product_id"]
+        cp = cp_by_row_id.get(cid)
+        out.setdefault(sid, {"chosen": None, "price": None})
+        out[sid]["ineligible"] = [
+            {
+                "eligibility": reason,
+                "min_price": (
+                    float(row["eff_price"])
+                    if row.get("eff_price") is not None
+                    else None
+                ),
+                "price_date": (
+                    row["price_date"].isoformat() if row.get("price_date") else None
+                ),
+                "store_id": sid,
+                "chain_product_id": cid,
+                "name": (cp or {}).get("name") or display,
+                "wholesale_case": bool(row.get("wholesale_case")),
+            }
+        ]
 
     return out, True, eligible
 
@@ -1949,15 +2059,19 @@ async def basket_lines_response(
             data["facts_ctx"] = facts_ctx
     candidates_by_line: dict[int, dict[int, _Candidate]] = {}
     suggestions_by_line: dict[int, list[dict[str, Any]]] = {}
+    ineligible_by_line: dict[int, dict[int, dict[str, Any]]] = {}
     for line, key in zip(query_lines, query_keys):
         data = data_by_key.get(key)
         if data is None:
             candidates_by_line[line.index] = {}
             suggestions_by_line[line.index] = []
+            ineligible_by_line[line.index] = {}
             continue
-        candidates_by_line[line.index], suggestions_by_line[line.index] = (
-            _evaluate_line_candidates(line, packs_by_cp, chain_by_store, data)
-        )
+        (
+            candidates_by_line[line.index],
+            suggestions_by_line[line.index],
+            ineligible_by_line[line.index],
+        ) = _evaluate_line_candidates(line, packs_by_cp, chain_by_store, data)
 
     ean_by_line: dict[int, dict[int, dict[str, Any]]] = {}
     unknown_eans: list[str] = []
@@ -2108,6 +2222,12 @@ async def basket_lines_response(
                 # (null when the probe failed). Ranking/totals unchanged.
                 payload_line["payable"] = best is not None
                 payload_line["chain_data_date"] = store_chain_data_date
+                sibling = ineligible_by_line.get(line.index, {}).get(sid)
+                if sibling is not None:
+                    # #696/#608 additive-only: the labelled losing observation
+                    # stays LISTED beside the winner (or alone when the store
+                    # has none); it never enters chosen/price/totals/ranking.
+                    payload_line["ineligible"] = [sibling]
             else:  # EanLine
                 payload_line["query"] = None
                 payload_line["ean"] = line.ean
@@ -2166,6 +2286,9 @@ async def basket_lines_response(
                     and hit.get("payable")
                 )
                 payload_line["chain_data_date"] = store_chain_data_date
+                if hit is not None and hit.get("ineligible"):
+                    # #696/#608 additive-only labelled sibling (query branch).
+                    payload_line["ineligible"] = hit["ineligible"]
             line_payloads.append(payload_line)
 
         complete = all(not lp["missing"] for lp in line_payloads)
@@ -2251,7 +2374,13 @@ async def basket_lines_response(
             "price × that line's qty — nearest offer within 20 km); the same "
             "object is mirrored on the line's first unresolved store cell "
             "for inline rendering. The store set, totals and ranking are "
-            "unchanged by it (#275). Query-line prices include the "
-            "observation date."
+            "unchanged by it (#275). Ineligible observations (stale, "
+            "wholesale-case, conditional/loyalty) never enter "
+            "chosen/price/totals/ranking (#679), but the cheapest one per "
+            "store per line stays listed as an additive 'ineligible' "
+            "sibling — eligibility label plus raw min_price/price_date — "
+            "so the #608 labelled-row contract survives (#696, "
+            "additive-only). Query-line prices include the observation "
+            "date."
         ),
     }
