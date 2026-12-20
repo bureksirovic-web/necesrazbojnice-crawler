@@ -38,6 +38,7 @@ def test_pampers_case_600x4g_metro_reads_wholesale_case() -> None:
     assert pack.pack_count == 600
     assert pack.inner_quantity == Decimal("0.004")
     assert pack.size == Decimal("2.4")
+    assert pack.size is not None  # narrow Decimal | None for the division below
     assert pack.wholesale_case is True
     # projection: the full case price €24.00 over 2.4 kg
     assert Decimal("24.00") / pack.size == Decimal("10.00")
