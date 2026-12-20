@@ -12,8 +12,23 @@
   A cancellation on the current-price read still fails (never a guessed price); a genuine
   non-cancellation DB error still 500s. Prod evidence: 2026-12-20 18:16–18:19 v0.1.10,
   5/5 probes for two widely sold EANs → 500 (#683 comment). Prove:
-  `uv run pytest tests/test_history_timeout_degrades.py -q` → 4 passed; existing
+  `uv run pytest tests/test_history_timeout_degrades.py -q` → 5 passed; existing
   product-detail tests and ruff green. Rollback: `git revert`. (Fixes #720. Refs #683.)
+- #735 (PR #723 review, nano r1): the history-read timeout fallback now runs in a
+  SAVEPOINT (`ReadOnlyDatabase.fetch_in_savepoint`, one helper, used at the
+  `_build_products_response` history read). Under `SCAN_ALIAS=1` the product-detail
+  request pins one connection inside a repeatable-read transaction
+  (`ReadOnlyDatabase.snapshot()`); a statement cancelled ON that pinned connection
+  aborted the whole transaction, so the reads after the degrade (`_chain_id_to_code`,
+  `_reviewed_packs`) answered `InFailedSQLTransactionError` and the request 500ed
+  instead of degrading. The savepoint rollback keeps the pinned transaction usable;
+  with `SCAN_ALIAS=0` it is an ordinary transaction with the same rows and
+  cancellation semantics. Regression
+  `tests/test_history_timeout_degrades.py::test_scan_alias_pinned_history_timeout_degrades`
+  (cancellation injected on the pinned connection itself; red at the pre-fix head
+  with 500 `InFailedSQLTransactionError`, green after). Prove:
+  `uv run pytest tests/test_history_timeout_degrades.py -q` → 5 passed. Rollback:
+  `git revert`. (Refs #720, #683.)
 
 - #464: talan branch rows (P-6 Cvjetna cesta 9 Zagreb, P-5 Trg slobode 1 Varaždin) appended to `enrichment/stores.csv` (ids 10712-10713); first full staging run 2026-12-17 measured (2, 1428, 2856, `evidence/pharmacy-geo-464b/talan/counts.txt`) and `EXPECTED["talan"]` hand-updated.
 - #464: skupnjak branch rows (PJ-01 Supila, PJ-02 Zagrebačka 13, PJ-03 Šemovec) appended to `enrichment/stores.csv` (ids 10714-10716); staging run 2026-12-18 measured (3, 13968, 17423, `evidence/pharmacy-geo-464b/skupnjak/counts.txt`) and `EXPECTED["skupnjak"]` hand-updated; PJ-02 coords left blank (census node n14382708461 is house 94/42104; saved way 277854142 is building-level, `evidence/pharmacy-geo-464b/unresolved.txt`); PJ-03 zipcode corrected 42202 → 42203 per its saved Nominatim evidence.

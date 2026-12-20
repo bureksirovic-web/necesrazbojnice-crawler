@@ -85,12 +85,14 @@ class InjectTimeoutDB:
         *,
         fail_history=False,
         fail_current_prices=False,
+        fail_history_pinned=False,
         other_error=None,
     ):
         self._real = real
         self._dsn = dsn
         self.fail_history = fail_history
         self.fail_current_prices = fail_current_prices
+        self.fail_history_pinned = fail_history_pinned
         self.other_error = other_error
         self.calls: list[str] = []
 
@@ -105,18 +107,47 @@ class InjectTimeoutDB:
             await conn.close()
         pytest.fail("the injected statement should have timed out")
 
+    async def _history(self, sql, args, delegate):
+        """History-read injection. ``delegate`` is the real read the router
+        would have used (``fetch`` pre-#735-savepoint, ``fetch_in_savepoint``
+        after). Pinned mode cancels ON the request's own pinned connection
+        (#735): a session-level 50 ms statement_timeout on that connection
+        plus pg_sleep folded into the history SQL, so asyncpg raises
+        QueryCanceledError inside the pinned repeatable-read transaction
+        and aborts it — the prod SCAN_ALIAS=1 failure mode."""
+        self.calls.append("history")
+        if self.other_error is not None:
+            raise self.other_error
+        if self.fail_history_pinned:
+            async with self._real._connection() as conn:
+                await conn.fetchval("SET statement_timeout = '50ms'")
+            try:
+                return await delegate(
+                    f"SELECT h.*, pg_sleep(0.3) AS _s720 FROM ({sql}) h", *args
+                )
+            finally:
+                async with self._real._connection() as conn:
+                    await conn.fetchval("SET statement_timeout = '0'")
+        await self._cancel()
+        return await delegate(sql, *args)
+
+    def snapshot(self):
+        return self._real.snapshot()
+
     async def fetch(self, sql, *args, set_config=()):
-        if HISTORY_MARKER in sql and self.fail_history:
-            self.calls.append("history")
-            if self.other_error is not None:
-                raise self.other_error
-            await self._cancel()
+        if HISTORY_MARKER in sql and (self.fail_history or self.fail_history_pinned):
+            return await self._history(sql, args, self._real.fetch)
         if CURRENT_PRICES_MARKER in sql and self.fail_current_prices:
             self.calls.append("current_prices")
             if self.other_error is not None:
                 raise self.other_error
             await self._cancel()
         return await self._real.fetch(sql, *args, set_config=set_config)
+
+    async def fetch_in_savepoint(self, sql, *args):
+        if HISTORY_MARKER in sql and (self.fail_history or self.fail_history_pinned):
+            return await self._history(sql, args, self._real.fetch_in_savepoint)
+        return await self._real.fetch_in_savepoint(sql, *args)
 
     async def fetchrow(self, sql, *args):
         return await self._real.fetchrow(sql, *args)
@@ -129,6 +160,23 @@ def _seed_720(provision) -> None:
     """Real schema, real rows: two identically-priced products, only A has
     own history (two distinct days, both above the special price)."""
     reload_cjena_schema(provision)
+    # SCAN_ALIAS=1 product detail reads cjena.product_equiv + the
+    # product_equiv_valid validator (#652/#735 pinned-path test below);
+    # both live in migrations the scratch reload does not apply. Grant
+    # targets are rewritten to this run's private role.
+    from pathlib import Path
+
+    migrations = Path(__file__).resolve().parents[1] / "service/db/migrations"
+    _pg(
+        (migrations / "2026-12-13_product_facts.sql").read_text(),
+        database=provision.database,
+    )
+    _pg(
+        (migrations / "2026-12-16_product_equiv.sql")
+        .read_text()
+        .replace("cjena_ro", provision.role),
+        database=provision.database,
+    )
     _pg(
         f"""
 INSERT INTO cjena.towns (slug, name) VALUES ('{TOWN}', 'S720 Town');
@@ -203,6 +251,7 @@ def _detail_client(
     *,
     fail_history=False,
     fail_current_prices=False,
+    fail_history_pinned=False,
     other_error=None,
 ):
     """TestClient on the real v2 router, pool on the scratch DB, injection
@@ -215,6 +264,7 @@ def _detail_client(
         provision.dsn,
         fail_history=fail_history,
         fail_current_prices=fail_current_prices,
+        fail_history_pinned=fail_history_pinned,
         other_error=other_error,
     )
     monkeypatch.setattr(v2mod, "_v2db", lambda: wrapper)
@@ -352,3 +402,48 @@ def test_genuine_error_on_history_read_still_500(seeded_pg, monkeypatch):
         r = _get_detail(client, EAN_HISTORY)
     assert r.status_code == 500, (r.status_code, r.text)
     assert calls == ["history"]
+
+
+# --------------------------------------------------------------------------
+# 4. #735 (nano PR #723 round 1): SCAN_ALIAS=1 pins ONE connection inside a
+#    repeatable-read transaction; the cancellation must fire on that pinned
+#    connection and the transaction must survive the degrade.
+# --------------------------------------------------------------------------
+
+
+def test_scan_alias_pinned_history_timeout_degrades(seeded_pg, monkeypatch, caplog):
+    """Under ``SCAN_ALIAS=1`` the detail request runs inside
+    ``ReadOnlyDatabase.snapshot()`` — one pinned connection, one
+    repeatable-read transaction. A statement cancelled ON that connection
+    aborts the whole transaction; without savepoint recovery the reads that
+    follow the degraded history read (``_chain_id_to_code``,
+    ``_reviewed_packs``) answer ``InFailedSQLTransactionError`` and the
+    request 500s (nano's measured repro). The pinned cancellation must
+    degrade to the honest 200 shape and leave the transaction usable."""
+    monkeypatch.setenv("SCAN_ALIAS", "1")
+    with _detail_client(seeded_pg, monkeypatch) as (baseline_client, _):
+        baseline = _get_detail(baseline_client, EAN_HISTORY).json()
+    with _detail_client(seeded_pg, monkeypatch) as (nohist_client, _):
+        nohist = _get_detail(nohist_client, EAN_NO_HISTORY).json()
+
+    with caplog.at_level(logging.WARNING, logger="service.routers.v2"):
+        with _detail_client(seeded_pg, monkeypatch, fail_history_pinned=True) as (
+            client,
+            calls,
+        ):
+            r = _get_detail(client, EAN_HISTORY)
+
+    assert r.status_code == 200, r.text
+    assert calls == ["history"]
+    body = r.json()
+    assert _chains_without_akcija(body) == _chains_without_akcija(baseline)
+    akcija = body["chains"][0]["akcija"]
+    assert akcija == nohist["chains"][0]["akcija"]
+    assert akcija["history_days"] == 0
+    assert akcija["history_min"] is None
+    warns = [
+        rec
+        for rec in caplog.records
+        if rec.levelno == logging.WARNING and "history_read_timeout" in rec.getMessage()
+    ]
+    assert len(warns) == 1, [rec.getMessage() for rec in warns]

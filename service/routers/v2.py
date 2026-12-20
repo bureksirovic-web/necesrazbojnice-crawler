@@ -3768,7 +3768,16 @@ async def _build_products_response(
     if with_akcija:
         history_by_cp = {}
         try:
-            hist_rows = await _v2db().fetch(
+            # #735 (PR #723 review, nano r1): the read runs in a SAVEPOINT
+            # (one helper, ``ReadOnlyDatabase.fetch_in_savepoint``). Under
+            # SCAN_ALIAS=1 this request pins one connection inside a
+            # repeatable-read transaction; a cancellation ON that pinned
+            # connection would otherwise abort the whole transaction and
+            # the reads after the degrade (chain codes, packs) would
+            # answer InFailedSQLTransactionError -> 500. The savepoint
+            # rollback keeps the pinned transaction usable; with SCAN_ALIAS
+            # off this is an ordinary transaction, same rows and semantics.
+            hist_rows = await _v2db().fetch_in_savepoint(
                 _HISTORY_PRICES_SQL.format(eff=_EFF.format(a="p")),
                 [cp["id"] for cp in cp_rows],
                 date - dt.timedelta(days=2 * HISTORY_WINDOW_DAYS),
