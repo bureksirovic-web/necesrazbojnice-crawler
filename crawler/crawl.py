@@ -196,16 +196,40 @@ def crawl(
     if date is None:
         date = datetime.date.today()
 
-    path = root / date.strftime("%Y-%m-%d")
-    zip_path = root / f"{date:%Y-%m-%d}.zip"
-    os.makedirs(path, exist_ok=True)
+    # A chain with a fallback window (dm) stores its data under the date of
+    # the selected list itself, a chain without one crawls the target date
+    # (issue #722). A chain whose list date cannot be resolved is skipped,
+    # so a failure never stores a stale fallback under the target date.
+    chain_days: dict[str, datetime.date | None] = {}
+    for chain in chains:
+        crawler_cls = CRAWLERS[chain]
+        if not getattr(crawler_cls, "FALLBACK_WINDOW_DAYS", 0):
+            chain_days[chain] = date
+            continue
+        try:
+            chain_days[chain] = crawler_cls().resolve_list_date(date) or date
+        except Exception as e:
+            logger.warning(f"{chain}: list resolution failed, skipping: {e}")
+            chain_days[chain] = None
+
+    day_dirs: dict[datetime.date, Path] = {}
 
     results = {}
 
     t0 = time()
     for chain in chains:
-        logger.info(f"Starting crawl for {chain} on {date:%Y-%m-%d}")
-        r = crawl_chain(chain, date, path / chain)
+        chain_day = chain_days[chain]
+        if chain_day is None:
+            logger.info(
+                f"{chain}: no list within "
+                f"{CRAWLERS[chain].FALLBACK_WINDOW_DAYS} days of "
+                f"{date:%Y-%m-%d}, nothing to crawl"
+            )
+            continue
+        day_dir = day_dirs.setdefault(chain_day, root / f"{chain_day:%Y-%m-%d}")
+        os.makedirs(day_dir, exist_ok=True)
+        logger.info(f"Starting crawl for {chain} on {chain_day:%Y-%m-%d}")
+        r = crawl_chain(chain, chain_day, day_dir / chain)
         results[chain] = r
     t1 = time()
 
@@ -218,8 +242,10 @@ def crawl(
     if createzip is False:
         return
 
-    copy_archive_info(path)
-    create_archive(path, zip_path)
+    for chain_day, day_dir in day_dirs.items():
+        zip_path = root / f"{chain_day:%Y-%m-%d}.zip"
+        copy_archive_info(day_dir)
+        create_archive(day_dir, zip_path)
 
-    logger.info(f"Created archive {zip_path} with data for {date:%Y-%m-%d}")
-    print(f"Archive created: {zip_path}")
+        logger.info(f"Created archive {zip_path} with data for {chain_day:%Y-%m-%d}")
+        print(f"Archive created: {zip_path}")

@@ -9,11 +9,17 @@ Friday one of 2026-12-18.
 
 import datetime
 import json
+import logging
+from decimal import Decimal
 from pathlib import Path
+from zipfile import ZipFile
 
 import pytest
 
+import crawler.crawl as crawler_crawl
+from crawler.crawl import crawl
 from crawler.store.dm import DmCrawler
+from crawler.store.models import Product, Store
 
 FIXTURE = Path(__file__).parent / "fixtures" / "dm_index_2026-12.json"
 
@@ -64,3 +70,118 @@ def test_list_older_than_three_days_is_not_imported(index_json: str):
     """Target 2026-12-09: the newest list on or before it is the one of 2026-12-04, 5 days old."""
     with pytest.raises(ValueError, match="within 3 days"):
         DmCrawler().find_price_list(index_json, datetime.date(2026, 12, 9))
+
+
+# --- the direct crawl() path stores dm under the list's own date (review
+# of #724): `crawler.cli.crawl` -> `crawler.crawl.crawl()` must not discard
+# the resolved list date the way the daily runner does.
+
+TARGET_DAY = datetime.date(2026, 12, 20)  # Sunday, no dm list for this date
+LIST_DAY = datetime.date(2026, 12, 18)  # Friday list, 2 days old
+
+
+def _product() -> Product:
+    return Product(
+        product="Test",
+        product_id="1",
+        brand="Test brand",
+        quantity="1",
+        unit="kom",
+        price=Decimal("1.99"),
+        unit_price=Decimal("1.99"),
+        barcode="1234567890123",
+        category="Test",
+    )
+
+
+class FakeDmCrawler:
+    CHAIN = "dm"
+    FALLBACK_WINDOW_DAYS = 3
+    resolved: datetime.date | None = LIST_DAY
+    error: Exception | None = None
+
+    def __init__(self):
+        self.blocked = False
+
+    def resolve_list_date(self, target: datetime.date):
+        if self.error is not None:
+            raise self.error
+        return self.resolved
+
+    def iter_stores(self, target: datetime.date):
+        yield Store(
+            chain=self.CHAIN,
+            store_id="all",
+            name="DM",
+            store_type="store",
+            street_address="",
+            city="",
+            zipcode="",
+            items=[_product()],
+        )
+
+
+@pytest.fixture
+def fake_dm(monkeypatch: pytest.MonkeyPatch) -> type:
+    monkeypatch.setitem(crawler_crawl.CRAWLERS, "dm", FakeDmCrawler)
+    FakeDmCrawler.resolved = LIST_DAY
+    FakeDmCrawler.error = None
+    return FakeDmCrawler
+
+
+def _fake_plain(monkeypatch: pytest.MonkeyPatch, chain: str) -> None:
+    class FakePlain(FakeDmCrawler):
+        CHAIN = chain
+        FALLBACK_WINDOW_DAYS = 0
+
+    monkeypatch.setitem(crawler_crawl.CRAWLERS, chain, FakePlain)
+
+
+def test_direct_crawl_stores_dm_under_the_list_date(tmp_path, fake_dm):
+    """Sunday target with only the Friday list: dm lands under Friday."""
+    crawl(tmp_path, TARGET_DAY, chains=["dm"], createzip=True)
+
+    assert (tmp_path / "2026-12-18" / "dm" / "prices.csv").is_file()
+    with ZipFile(tmp_path / "2026-12-18.zip") as zf:
+        assert "dm/prices.csv" in zf.namelist()
+    assert not (tmp_path / "2026-12-20" / "dm").exists()
+
+
+def test_direct_crawl_mixed_dates_get_one_zip_per_date(tmp_path, fake_dm, monkeypatch):
+    """dm under Friday, a plain chain under the target: both ZIPs exist."""
+    _fake_plain(monkeypatch, "lidl")
+
+    crawl(tmp_path, TARGET_DAY, chains=["dm", "lidl"], createzip=True)
+
+    assert (tmp_path / "2026-12-18" / "dm" / "prices.csv").is_file()
+    assert (tmp_path / "2026-12-20" / "lidl" / "prices.csv").is_file()
+    with ZipFile(tmp_path / "2026-12-18.zip") as zf:
+        assert "dm/prices.csv" in zf.namelist()
+        assert not any(n.startswith("lidl/") for n in zf.namelist())
+    with ZipFile(tmp_path / "2026-12-20.zip") as zf:
+        assert "lidl/prices.csv" in zf.namelist()
+        assert not any(n.startswith("dm/") for n in zf.namelist())
+
+
+def test_direct_crawl_non_fallback_chain_keeps_the_target_date(tmp_path, monkeypatch):
+    """A chain without a fallback window crawls and stores the target day."""
+    _fake_plain(monkeypatch, "lidl")
+
+    crawl(tmp_path, TARGET_DAY, chains=["lidl"], createzip=True)
+
+    assert (tmp_path / "2026-12-20" / "lidl" / "prices.csv").is_file()
+    assert (tmp_path / "2026-12-20.zip").is_file()
+
+
+def test_direct_crawl_resolution_failure_skips_dm(
+    tmp_path, fake_dm, caplog: pytest.LogCaptureFixture
+):
+    """A failed list resolution skips dm, never stores it under Sunday."""
+    caplog.set_level(logging.INFO, logger="crawler.crawl")
+    fake_dm.error = RuntimeError("list feed down")
+
+    crawl(tmp_path, TARGET_DAY, chains=["dm"], createzip=True)
+
+    assert "list resolution failed" in caplog.text
+    assert not (tmp_path / "2026-12-20" / "dm").exists()
+    assert not (tmp_path / "2026-12-18" / "dm").exists()
