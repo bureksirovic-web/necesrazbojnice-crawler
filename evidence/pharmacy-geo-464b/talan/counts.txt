@@ -1,0 +1,5 @@
+listed stores for 2026-12-17: P-6, P-5
+measured date: 2026-12-17
+P-5: price rows=1428
+P-6: price rows=1428
+n_stores=2 n_products(distinct product_id)=1428 n_prices(rows kept)=2856

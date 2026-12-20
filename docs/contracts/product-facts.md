@@ -50,5 +50,47 @@
 ## Proving command
 `CJENA_CI_DSN=postgresql://postgres:postgres@127.0.0.1:55432/postgres uv run python -m pytest tests/test_product_facts.py -q` → 7 passed (migration applies twice idempotently; duplicate and cross-batch keys enforced; head move publishes / rollback hides; bulk reader order + unknown → None).
 
+## Release steps
+
+For #622 and #625, Claude runs this once via rig-admin from the tagged checkout after the #622 head backup, migration and reader grants, outside crawl slots. Keep the facts timer stopped until the seed succeeds. Set `FACTS_INPUT` to the approved production export with matching product and offer IDs, including the reviewed #588 overrides. Use a fresh directory so the rules and OFF seed includes no staging or Qwen files.
+
+```bash
+set +x
+set -euo pipefail
+umask 077
+src=${FACTS_INPUT:?production export required}
+dir=/home/tomi/.local/share/cjena/facts
+mkdir -p "$(dirname "$dir")"
+mkdir -m 700 "$dir"
+install -m 600 "$src"/{leaf,pack,facts_overrides}.tsv "$dir/"
+printf 'cjena\n' > "$dir/.database"
+
+sudo /usr/local/sbin/rig-admin -u postgres -- psql -X -v ON_ERROR_STOP=1 -d cjena <<'SQL'
+GRANT USAGE ON SCHEMA cjena TO cjena_rw;
+GRANT SELECT ON cjena.fold_runs, cjena.product_facts_active, cjena.offer_pack_active TO cjena_rw;
+GRANT SELECT, INSERT ON cjena.facts_batch TO cjena_rw;
+GRANT INSERT ON cjena.product_facts, cjena.offer_pack TO cjena_rw;
+GRANT SELECT, INSERT, UPDATE ON cjena.facts_head TO cjena_rw;
+GRANT USAGE ON SEQUENCE cjena.facts_batch_id_seq TO cjena_rw;
+SQL
+# The writer password is never decrypted into a shell variable, file or argv:
+# the seed runs as a transient unit that loads the encrypted credential, and
+# the code reads it from $CREDENTIALS_DIRECTORY (fails closed if absent).
+sudo /usr/local/sbin/rig-admin -- systemd-run --pipe --wait --collect \
+  -p User=tomi -p WorkingDirectory="$PWD" -p UMask=0077 \
+  -p LoadCredentialEncrypted=importer-db-password.cred:/etc/cjena/importer-db-password.cred \
+  /usr/bin/uv run --frozen python -m scripts.facts.merge --prod --qwen-dir /home/tomi/.local/share/cjena/facts
+sudo /usr/local/sbin/rig-admin -- systemctl link "$PWD/ops/systemd/cjena-facts.service" "$PWD/ops/systemd/cjena-facts.timer"
+sudo /usr/local/sbin/rig-admin -- systemctl daemon-reload
+sudo /usr/local/sbin/rig-admin -- systemctl start cjena-facts.service
+sudo /usr/local/sbin/rig-admin -- systemctl enable --now cjena-facts.timer
+```
+
+`cjena-facts.service` is a SYSTEM unit (a user manager ignores `User=` and cannot be assumed to decrypt a host-key credential). UNVERIFIED: that systemd decrypts the existing `importer-db-password.cred` for this unit has not been exercised, nor has the transient-unit seed. Before enabling the timer, the operator checks the first `systemctl start` log shows the credential loaded; tracked as a needs-admin issue.
+
+The Qwen pass (`cjena-facts-qwen.*`, staging only) is a user unit pair. #625 criterion 3 (nightly 01:00-05:00) is met by engine-idle gating (`admit()` plus ENGINE-HOLD) rather than a clock window.
+
+On failure leave the timer stopped and restore the saved #622 head, including NULL.
+
 ## Rollback
 `git revert` the migration + reader; `DROP VIEW cjena.product_facts_active; DROP VIEW cjena.offer_pack_active; DROP TABLE cjena.offer_pack; DROP TABLE cjena.product_facts; DROP TABLE cjena.facts_head; DROP TABLE cjena.facts_batch;` (additive; nothing reads facts until the fill ships).

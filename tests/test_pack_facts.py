@@ -115,9 +115,18 @@ def test_owner_water_6x15l():
 
 
 def test_unknown_stays_unknown_in_exporter():
-    facts = classify_offer("Tablete za str. pr. posuđa 80x12g", "0,96", "g (1kg)")
-    # the canonical pass cannot resolve 80x12g against the gram quantity
+    facts = classify_offer("Tablete za posuđa XX", None, None)
+    # "XX" is not a unit alias: fail-closed, unknown stays unknown
     assert facts["confidence"] == "unknown"
+
+
+def test_case_format_piece_goods_resolves_in_exporter():
+    # crawler #301: the case format 80x12g on a piece-goods name now
+    # resolves (80 × 12 g = 0.96 kg, matching the declared quantity)
+    facts = classify_offer("Tablete za str. pr. posuđa 80x12g", "0,96", "g (1kg)")
+    assert facts["confidence"] == "high"
+    assert facts["pack_qty"] == Decimal("0.012")
+    assert facts["pack_count"] == 80
 
 
 # --- GROCERY F2 (crawler#581): differential vs the live search path + coffee ---

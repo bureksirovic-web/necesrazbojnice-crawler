@@ -1,0 +1,6 @@
+listed stores for 2026-12-18: PJ-01, PJ-02, PJ-03
+measured date: 2026-12-18
+PJ-01: price rows=5457
+PJ-02: price rows=7959
+PJ-03: price rows=4007
+n_stores=3 n_products(distinct product_id)=13968 n_prices(rows kept)=17423

@@ -7,10 +7,15 @@ After=cjena-crawl.service
 
 [Service]
 Type=oneshot
-WorkingDirectory=/home/tomi/cjena-crawler
-# Luna #619 round 14 finding 1: the oneshot gets no CJENA_DSN of its own, so
-# load the writer credential the same way cjena-crawl.service does; refresh's
-# _resolve_dsn() reads $CREDENTIALS_DIRECTORY and builds the DSN.
+# SYSTEM unit (not a user unit: User= is ignored by the user manager and the
+# host-encrypted credential needs the system manager). Installed with
+# `rig-admin -- systemctl link` from the deployed checkout; %Y resolves to its
+# ops/systemd. The qwen-dir below is the install location named in the release
+# steps (docs/contracts/product-facts.md).
+WorkingDirectory=%Y
+# #713: the writer password is delivered only as an encrypted systemd
+# credential ($CREDENTIALS_DIRECTORY/importer-db-password.cred); it is never
+# written to an env file, argv or log. A missing credential fails closed.
 LoadCredentialEncrypted=importer-db-password.cred:/etc/cjena/importer-db-password.cred
-ExecStart=/home/tomi/.local/bin/uv run python -m scripts.facts.refresh
+ExecStart=/usr/bin/uv run --directory ../.. --frozen python -m scripts.facts.refresh --prod --qwen-dir /home/tomi/.local/share/cjena/facts
 User=tomi

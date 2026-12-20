@@ -1,0 +1,14 @@
+[Unit]
+Description=Resume staging grocery facts whenever the local engine is idle
+
+# #625 criterion 3 (nightly 01:00-05:00) is met by engine-idle gating instead of
+# a clock window: scripts/facts/qwen.py admit() runs only when engine-load is
+# clear and no ENGINE-HOLD exists, and the pass exits when the queue is empty.
+[Timer]
+OnBootSec=2min
+OnUnitInactiveSec=2min
+AccuracySec=15s
+Unit=cjena-facts-qwen.service
+
+[Install]
+WantedBy=timers.target
