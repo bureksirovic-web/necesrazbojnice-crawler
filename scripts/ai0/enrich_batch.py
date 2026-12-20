@@ -19,7 +19,8 @@ Behaviour (ticket + amendments)
   list; ambiguous => quarantine), search_exclusions[], confidence 0-1
   (owner final review 10.12 additions).
 - Off-peak gate: the batch runs only when ``engine-load`` exits 0 AND local
-  time is within 00:30-05:30 (``offpeak_ok``). Both conditions, fail-closed.
+  time is within 00:30-05:30 (``offpeak_ok``). The #625 refresh instead checks
+  for idle capacity before each facts request, at any hour.
 - Max ``max_inflight`` requests in flight (default 4 per the ticket).
 - Cache/work key (amendment [B24]): sha256 over the ordered nine parts
   chain|ean|raw_name|quantity|unit|source_row_hash|prompt_version|
@@ -42,9 +43,9 @@ Behaviour (ticket + amendments)
   residue fill — leaf_id + confidence only, 20 names per request, residue
   ordered by distinct available open offers in the gate towns
   (djakovo/zagreb/drenje-2), kind/fresh derived locally via kind_rules,
-  TSV export matching leaf.tsv (facts-20261213/kind_qwen.tsv). Same
-  off-peak gate, same in-flight cap, same cache-resume semantics (facts
-  cache keys are isolated from product/branch keys).
+  TSV export matching leaf.tsv (facts-20261213/kind_qwen.tsv). Facts
+  transport rejects are retried on subsequent passes. Refresh uses smaller
+  batches and a separate per-attempt idle-engine gate.
 
 Queue-row schema (crawler#329, branch ai0-extract-329r2 / PR #357 — NOT
 merged into main yet; this module codes against the documented schema and
@@ -70,6 +71,7 @@ import math
 import re
 import subprocess
 import uuid
+from collections.abc import Callable
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -92,7 +94,7 @@ DEFAULT_MAX_INFLIGHT = 4
 DEFAULT_REQUEST_TIMEOUT = 120.0
 
 # "never retried more than twice": at most two retries after the first
-# attempt => at most three attempts per row, then a terminal reject record.
+# attempt => at most three attempts per row per pass.
 MAX_RETRIES = 2
 
 # Off-peak window: local time 00:30 (inclusive) to 05:30 (exclusive).
@@ -189,7 +191,10 @@ _FACTS_SCHEMA: dict[str, Any] = {
         "additionalProperties": False,
         "required": ["leaf_id", "confidence"],
         "properties": {
-            "leaf_id": {"type": "string"},
+            "leaf_id": {
+                "type": "string",
+                "enum": [*sorted(kind_rules._BY_ID), "unknown"],
+            },
             "confidence": {"type": "number"},
         },
     },
@@ -332,9 +337,7 @@ def _cache_path(cache_dir: Path) -> Path:
 
 
 def _load_cache(cache_dir: Path) -> dict[str, dict[str, Any]]:
-    """Terminal records by work_key. Any record (proposed, rejected,
-    quarantined) is terminal: a row is never re-processed in the same
-    cache generation. Last write wins for duplicate keys."""
+    """Last record by work_key. Facts transport rejects remain retryable."""
     path = _cache_path(cache_dir)
     records: dict[str, dict[str, Any]] = {}
     if not path.exists():
@@ -696,6 +699,7 @@ async def _process_facts_batch(
     base_url: str,
     timeout: float,
     batch_id: str,
+    gate: Callable[[], bool] | None = None,
 ) -> list[dict[str, Any]]:
     """One request for up to FACTS_BATCH_SIZE names; returns one terminal
     record per row, identities never shifted.
@@ -713,6 +717,8 @@ async def _process_facts_batch(
     last_error = "unknown error"
     attempts = 0
     for attempt in range(1, MAX_RETRIES + 2):  # 1 initial + up to 2 retries
+        if gate is not None and not gate():
+            return []  # leave undispatched work uncached
         attempts = attempt
         try:
             content = await _post_completion(payload, "facts", base_url, timeout)
@@ -820,7 +826,8 @@ def _build_request(row: dict[str, Any], mode: str) -> dict[str, Any]:
         system_prompt = _PRODUCT_SYSTEM_PROMPT
     elif mode == "facts":
         # row is a batch payload: {"names": [{"product_id", "name"}, ...]}.
-        schema = _FACTS_SCHEMA
+        n = len(row["names"])
+        schema = {**_FACTS_SCHEMA, "minItems": n, "maxItems": n}
         schema_name = "ai0_facts"
         system_prompt = _FACTS_SYSTEM_PROMPT
     else:
@@ -854,7 +861,7 @@ async def _post_completion(
     """One POST; returns the assistant content string. Raises on any
     transport/shape error (counted as a failed attempt by the caller)."""
     body = _build_request(row, mode)
-    async with httpx.AsyncClient(timeout=timeout) as client:
+    async with httpx.AsyncClient(timeout=timeout, trust_env=mode != "facts") as client:
         response = await client.post(f"{base_url}/v1/chat/completions", json=body)
         response.raise_for_status()
         data = response.json()
@@ -1003,12 +1010,14 @@ async def run(
     request_timeout: float = DEFAULT_REQUEST_TIMEOUT,
     offer_counts: dict[int, int] | None = None,
     facts_tsv: Path | str | None = None,
+    facts_batch_size: int = FACTS_BATCH_SIZE,
+    facts_gate: Callable[[], bool] | None = None,
 ) -> dict[str, Any]:
     """Run the batch over ``queue`` rows, resumable via ``cache_dir``.
 
-    Gate: nothing runs unless :func:`offpeak_ok` (engine-load exit 0 AND
-    local time 00:30-05:30). Rows whose work key is already in the cache
-    (any terminal status) are skipped. At most ``max_inflight`` requests
+    The default gate is :func:`offpeak_ok`. In facts mode, refresh supplies
+    its own per-attempt admission gate. Rows whose work key is already in the cache
+    (except facts transport rejects) are skipped. At most ``max_inflight`` requests
     are in flight. Every completed row appends its terminal record to the
     cache immediately, so an interrupted run resumes where it stopped.
 
@@ -1042,7 +1051,12 @@ async def run(
         "quarantined": 0,
         "rejected": 0,
     }
-    if not offpeak_ok():
+    if mode == "facts" and (
+        type(facts_batch_size) is not int
+        or not 1 <= facts_batch_size <= FACTS_BATCH_SIZE
+    ):
+        raise ValueError(f"facts_batch_size must be 1..{FACTS_BATCH_SIZE}")
+    if (mode != "facts" or facts_gate is None) and not offpeak_ok():
         return summary
     summary["gate"] = "open"
 
@@ -1050,7 +1064,14 @@ async def run(
         residue = _facts_residue(queue)
         summary["residue"] = len(residue)
         cached = _load_cache(cache)
-        todo = [row for row in residue if facts_work_key(row) not in cached]
+        # Only transport/shape failures get another bounded pass. Reuse
+        # model abstentions, and keep the original append-only audit trail.
+        todo = [
+            row
+            for row in residue
+            if (prior := cached.get(facts_work_key(row))) is None
+            or prior.get("status") == "rejected"
+        ]
         summary["cached_skipped"] = len(residue) - len(todo)
 
         def _valid_pid(row: dict[str, Any]) -> bool:
@@ -1087,22 +1108,33 @@ async def run(
                 int(row.get("product_id") or 0),
             )
         )
-        semaphore = asyncio.Semaphore(max_inflight)
+        # Pull from one finite iterator so a closed gate stops admission
+        # immediately without scheduling the entire backlog as asyncio tasks.
+        batches = iter(range(0, len(todo), facts_batch_size))
 
-        async def facts_worker(batch: list[dict[str, Any]]) -> list[dict[str, Any]]:
-            async with semaphore:
+        def admit() -> bool:
+            if summary["gate"] == "closed":
+                return False
+            if facts_gate is not None and not facts_gate():
+                summary["gate"] = "closed"
+                return False
+            return True
+
+        async def facts_worker() -> list[dict[str, Any]]:
+            completed = []
+            for i in batches:
+                batch = todo[i : i + facts_batch_size]
                 records = await _process_facts_batch(
-                    batch, base_url, request_timeout, batch_id
+                    batch, base_url, request_timeout, batch_id, admit
                 )
+                if not records:
+                    break
                 for record in records:
                     _append_record(cache, record)
-                return records
+                completed.extend(records)
+            return completed
 
-        batches = [
-            todo[i : i + FACTS_BATCH_SIZE]
-            for i in range(0, len(todo), FACTS_BATCH_SIZE)
-        ]
-        groups = await asyncio.gather(*(facts_worker(batch) for batch in batches))
+        groups = await asyncio.gather(*(facts_worker() for _ in range(max_inflight)))
         records = pid_quarantined + [record for group in groups for record in group]
         for record in records:
             summary[record["status"]] = summary.get(record["status"], 0) + 1
