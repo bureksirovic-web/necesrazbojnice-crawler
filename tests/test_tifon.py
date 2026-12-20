@@ -210,6 +210,38 @@ def test_no_kept_quantity_contradicts_name_pack_size():
     assert not contradictions, contradictions
 
 
+def test_dorina_krem_rows_keep_name_pack_size_over_feed_shift():
+    # #690 Luna round-3 finding: the two ČOK.DORINA KREM rows carry a feed
+    # "Neto količina" of 0,3800 KG under names declaring 38 g / 37 g. The
+    # feed interpretation was verified before publishing these quantities:
+    # - the live Tifon price list (2026-12-20 Banići-Slano file, the same
+    #   public feed) still publishes 0,3800 KG for both rows, so the shift
+    #   is on the publisher's side; its own price arithmetic corroborates
+    #   it: Maloprodajna 1,18 = Cijena-za-jedinicu 3,11 × 0,38, and
+    #   1,18 / 0,038 kg = 31,05 €/kg = 3,105 €/100 g ≈ 3,11, i.e. column 6
+    #   is the per-100-g price of the bar and column 4 is the shifted
+    #   38 g/37 g. A genuine 380 g bag at 3,11 €/kg would retail at 1,18 €,
+    #   an order of magnitude below every other Dorina KG row (12,88 to
+    #   32,38 €/kg in this very capture).
+    # - the Open Food Facts package photo for barcode 3850102018642 (Krem
+    #   Lješnjak, Kraš Dorina) shows a single thin bar, consistent with a
+    #   37-38 g bar, not a 380 g bag.
+    # The name-first rewrite (0,0380 / 0,0370) is therefore the verified
+    # pack size; the shifted 0,3800 is never published.
+    crawler = TifonCrawler()
+    text = open(SAMPLE, encoding="utf-8").read()
+    items = crawler.parse_csv(text, delimiter=";")
+    by_id = {i.product_id: i for i in items}
+
+    kakao = by_id["29293"]  # ČOK.DORINA KREM KAKAO 38 g, feed 0,3800 KG
+    assert kakao.quantity == "0,0380"
+    assert kakao.unit == "KG"
+
+    ljesnjak = by_id["29295"]  # ČOK.DORINA KREM LJEŠNJAK 37 g, feed 0,3800 KG
+    assert ljesnjak.quantity == "0,0370"
+    assert ljesnjak.unit == "KG"
+
+
 def test_ne_row_with_sale_name_stays_unspecial():
     # Explicit NE row whose sale-NAME column is filled: the row must NOT
     # become a sale. The name is preserved in special_sale_type, the

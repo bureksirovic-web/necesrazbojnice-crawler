@@ -1,0 +1,23 @@
+[
+ {
+  "place_id": 459043,
+  "licence": "Data © OpenStreetMap contributors, ODbL 1.0. http://osm.org/copyright",
+  "osm_type": "way",
+  "osm_id": 277854142,
+  "lat": "46.3034067",
+  "lon": "16.3382761",
+  "category": "building",
+  "type": "apartments",
+  "place_rank": 30,
+  "importance": 9.99999999995449e-06,
+  "addresstype": "building",
+  "name": "",
+  "display_name": "13, Zagrebačka ulica, Vidovski konec, Đurek, Centar, Varaždin, Grad Varaždin, Varaždinska županija, 42000, Hrvatska",
+  "boundingbox": [
+   "46.3031634",
+   "46.3036568",
+   "16.3379971",
+   "16.3385519"
+  ]
+ }
+]

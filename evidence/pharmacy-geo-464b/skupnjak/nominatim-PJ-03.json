@@ -1,0 +1,65 @@
+[
+ {
+  "place_id": 448840,
+  "licence": "Data © OpenStreetMap contributors, ODbL 1.0. http://osm.org/copyright",
+  "osm_type": "way",
+  "osm_id": 1580136115,
+  "lat": "46.3031467",
+  "lon": "16.4630026",
+  "category": "highway",
+  "type": "primary",
+  "place_rank": 26,
+  "importance": 0.0533433333333333,
+  "addresstype": "road",
+  "name": "Koprivnička ulica",
+  "display_name": "Koprivnička ulica, Šemovec, Općina Trnovec Bartolovečki, Varaždinska županija, 42203, Hrvatska",
+  "boundingbox": [
+   "46.3028810",
+   "46.3033681",
+   "16.4614351",
+   "16.4645764"
+  ]
+ },
+ {
+  "place_id": 451641,
+  "licence": "Data © OpenStreetMap contributors, ODbL 1.0. http://osm.org/copyright",
+  "osm_type": "way",
+  "osm_id": 1000448070,
+  "lat": "46.2997730",
+  "lon": "16.4819389",
+  "category": "highway",
+  "type": "residential",
+  "place_rank": 26,
+  "importance": 0.0533433333333333,
+  "addresstype": "road",
+  "name": "Koprivnička ulica",
+  "display_name": "Koprivnička ulica, Šemovec, Općina Trnovec Bartolovečki, Varaždinska županija, 42203, Hrvatska",
+  "boundingbox": [
+   "46.2997459",
+   "46.2998000",
+   "16.4818522",
+   "16.4820256"
+  ]
+ },
+ {
+  "place_id": 450605,
+  "licence": "Data © OpenStreetMap contributors, ODbL 1.0. http://osm.org/copyright",
+  "osm_type": "way",
+  "osm_id": 1000448072,
+  "lat": "46.2999051",
+  "lon": "16.4814694",
+  "category": "highway",
+  "type": "service",
+  "place_rank": 27,
+  "importance": 0.04000999999999999,
+  "addresstype": "road",
+  "name": "Koprivnička ulica",
+  "display_name": "Koprivnička ulica, Šemovec, Općina Trnovec Bartolovečki, Varaždinska županija, 42203, Hrvatska",
+  "boundingbox": [
+   "46.2996780",
+   "46.3002864",
+   "16.4811584",
+   "16.4818522"
+  ]
+ }
+]
