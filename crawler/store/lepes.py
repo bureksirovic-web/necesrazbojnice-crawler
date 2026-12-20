@@ -267,6 +267,10 @@ class LepesCrawler(BaseCrawler):
         host = urlparse(self.BASE_URL).netloc
         soup = BeautifulSoup(html, "html.parser")
         best: dict[str, tuple[tuple[datetime.date, str], str, datetime.date]] = {}
+        # Links whose file-name stamp is not a real calendar date (Astra
+        # #695): reported in the ValueError so callers can tell "the date
+        # published no lists" from "lists rejected for bad stamps".
+        bad_date_links = 0
         for link in soup.select("a[href]"):
             href = str(link["href"]).strip()
             if not href:
@@ -296,6 +300,7 @@ class LepesCrawler(BaseCrawler):
                 # adapters use for bad rows — so the chain's other valid
                 # files are still selected. If nothing valid remains, the
                 # ValueError below still marks the chain incomplete.
+                bad_date_links += 1
                 logger.warning(
                     f"{self.CHAIN}: skipping {file_name!r}: "
                     f"invalid date {m.group('date')}"
@@ -315,9 +320,15 @@ class LepesCrawler(BaseCrawler):
                 best[store_id] = (key, url, published)
 
         if not best:
-            raise ValueError(
+            message = (
                 f"{self.CHAIN}: no price-list links for {date} in {self.INDEX_URL}"
             )
+            if bad_date_links:
+                # Astra #695: a file for the date may exist with an
+                # unreadable stamp; the caller must be able to fail closed
+                # on that instead of stepping back onto another day.
+                message += f" (bad-date links: {bad_date_links})"
+            raise ValueError(message)
         return [
             (url, store_id, published)
             for store_id, (_key, url, published) in sorted(best.items())
