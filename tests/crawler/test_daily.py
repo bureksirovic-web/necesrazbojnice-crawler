@@ -388,3 +388,17 @@ def test_dm_no_recent_list_does_nothing(
     assert "no list within 3 days" in caplog.text
     assert not (dm_daily.root / "data" / "2026-12-20" / "dm").exists()
     assert not dm_daily.archive.exists()
+
+
+def test_every_crawler_offers_the_fallback_interface():
+    """
+    The runner reads FALLBACK_WINDOW_DAYS and calls resolve_list_date on
+    CRAWLERS values as one union (ty check, review round 1 of #724): every
+    crawler class must declare the interface, chains without a fallback
+    window simply carry 0 and the base resolve_list_date.
+    """
+    for chain, crawler_cls in daily.CRAWLERS.items():
+        assert isinstance(getattr(crawler_cls, "FALLBACK_WINDOW_DAYS", None), int), (
+            chain
+        )
+        assert callable(getattr(crawler_cls, "resolve_list_date", None)), chain

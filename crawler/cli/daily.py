@@ -346,20 +346,20 @@ def kill(proc: subprocess.Popen) -> None:
 
 
 def crawl_chains(
-    paths: Paths, chains: list[str], force: set[str], dates: dict[str, date]
+    paths: Paths, chains: list[str], force: set[str], dates: dict[str, date | None]
 ) -> dict[str, Attempt]:
     """
     Start one crawler process per chain and decide each chain when it exits.
 
     `dates` maps a chain to the date whose data it crawls; a chain missing
-    from it crawls the run date.
+    from it, or mapped to None, crawls the run date.
     """
     paths.logs.mkdir(parents=True, exist_ok=True)
     paths.staging.mkdir(parents=True, exist_ok=True)
 
     running: dict[str, tuple[subprocess.Popen, float, IO[str], date]] = {}
     for chain in chains:
-        chain_day = dates.get(chain, paths.day)
+        chain_day = dates.get(chain) or paths.day
         staging_chain = paths.staging_root / f"{chain_day:%Y-%m-%d}" / chain
         shutil.rmtree(staging_chain, ignore_errors=True)
         log = open(paths.logs / f"{chain}.log", "a")
