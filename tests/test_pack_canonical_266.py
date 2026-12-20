@@ -844,3 +844,49 @@ def test_outlandish_price_cannot_confirm_multipack_mass(price, rate):
     assert pack.unit_base == "kg"
     assert pack.size == Decimal("4.80")
     assert pack.source == "name-slash"
+
+
+# crawler #718 (residual of cjena-hr #1222): the live Lidl row
+# (EAN 7613287379306, Osijek) "Nescafé Dolce Gusto Cortado 3x16kom",
+# unit "g (1kg)", quantity "0,302", €12.89 published 0.27 €/kg — the
+# name's piece-count multipack 3×16 won as a 48 kg base under the kg
+# declaration. The row's own quote (42.90 €/kg × 0.302 kg ≈ 12.89,
+# within 3 %) corroborates the measured mass: parent ruling 12.12
+# (corroborated mass wins) applies when the declared family is MASS.
+def test_kg_declared_piece_multipack_corroborated_mass_wins():
+    row = _aggregate_chains(
+        [_listing("Nescafé Dolce Gusto Cortado 3x16kom", "0,302", "g (1kg)")],
+        [_price("12.89", "42.90")],
+        {1: "lidl"},
+    )["lidl"][0]
+
+    assert row["unit"] == "kg"
+    assert row["base_quantity"] == pytest.approx(0.302)
+    assert row["unit_price_min"] == pytest.approx(12.89 / 0.302)
+    assert row["canonical_pack"]["evidence"] == "quantity"
+    assert row["wholesale_case"] is False
+
+
+@pytest.mark.parametrize("quote", [None, "0.27", "99.00"])
+def test_uncorroborated_kg_declared_piece_multipack_keeps_count_pack(quote):
+    # When corroboration fails, keep today's behaviour: the 3×16 kom pack.
+    row = _aggregate_chains(
+        [_listing("Nescafé Dolce Gusto Cortado 3x16kom", "0,302", "g (1kg)")],
+        [_price("12.89", quote)],
+        {1: "lidl"},
+    )["lidl"][0]
+
+    assert row["unit"] == "kom"
+    assert row["base_quantity"] == 48
+
+
+def test_kg_declared_plain_kilogram_bag_unchanged():
+    row = _aggregate_chains(
+        [_listing("NESCAFE GOLD 1KG", "1", "g (1kg)")],
+        [_price("12.89", "12.89")],
+        {1: "lidl"},
+    )["lidl"][0]
+
+    assert row["unit"] == "kg"
+    assert row["base_quantity"] == 1
+    assert row["unit_price_min"] == pytest.approx(12.89)

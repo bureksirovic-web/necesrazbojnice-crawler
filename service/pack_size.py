@@ -1293,6 +1293,29 @@ def canonicalise_pack(
             source="quantity",
         )
 
+    # #718 (residual of cjena-hr #1222): a kg-declared row whose name
+    # carries a piece-count multipack ("3x16kom") keeps the measured mass
+    # when the row's own quote corroborates it (parent ruling 12.12): the
+    # 3×16 kom name pack would otherwise become a 48 kg base under the kg
+    # declaration. Same corroboration gate as #506; when it fails, today's
+    # name-branch behaviour stands.
+    if (
+        not wholesale_channel
+        and declared is not None
+        and declared[0] is QuantityFamily.MASS
+        and named.family is QuantityFamily.PIECE
+        and named.pack_count > 1
+        and family is QuantityFamily.MASS
+        and valid_feed
+        and not fallback
+        and _quote_confirms_multipack_mass(scan, price_row, feed_size)
+    ):
+        return CanonicalPack(
+            family=family,
+            inner_quantity=feed_size,
+            source="quantity",
+        )
+
     if name_size is not None:
         if (
             family is named.family is QuantityFamily.PIECE
