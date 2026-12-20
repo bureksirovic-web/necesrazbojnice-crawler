@@ -38,6 +38,36 @@ CASES = {
         "conditional",
     ),
     "loyalty_name": ("Brasno 500 g uz karticu", {}, "wholesale"),
+    "lidl_plus": ("Brasno 500 g cijena uz Plus karticu", {}, "wholesale"),
+    "lidl_plus_karticom": ("Brasno 500 g s Lidl Plus karticom", {}, "wholesale"),
+    "konzum_plus": ("Konzum Plus kartica Brasno 500 g", {}, "wholesale"),
+    "dm_kartica": ("Cijena s DM karticom Brasno 500 g", {}, "wholesale"),
+    "vlasnici_kartice": ("Cijena za vlasnike kartice Brasno", {}, "wholesale"),
+    "card_reader": ("Citac kartica USB", {}, None),
+    "memory_card": ("Memorijska kartica 64 GB", {}, None),
+    "sd_card": ("SD kartica 32 GB", {}, None),
+    "member_price": (
+        "Brasno 500 g",
+        {"special_sale_type": "Cijena za članove"},
+        "conditional",
+    ),
+    "member_offer": (
+        "Brasno 500 g",
+        {"special_sale_type": "Ponuda za članove"},
+        "conditional",
+    ),
+    "member_clanska": (
+        "Brasno 500 g",
+        {"special_sale_type": "članska cijena"},
+        "conditional",
+    ),
+    "moje_dm": ("Brasno 500 g", {"special_sale_type": "Moje dm"}, "conditional"),
+    "digital_coupon": (
+        "Brasno 500 g",
+        {"special_sale_type": "Digitalni kupon"},
+        "conditional",
+    ),
+    "klub": ("Brasno 500 g", {"special_sale_type": "Klub popust"}, "conditional"),
     "multibuy": ("Brasno 500 g", {"special_sale_type": "2+1"}, "conditional"),
 }
 
@@ -141,3 +171,51 @@ def test_product_fallback_skips_rejected_nearest_offer(monkeypatch):
     out = asyncio.run(v2._product_price_fallback(1, "zagreb", TODAY, None, 5.0, False))
     assert out["nearby_offer"]["address"] == "A 2"
     assert out["national_price_range"]["min"] == 3.0
+
+
+def test_label_is_read_from_the_decider():
+    """label() has no rejection order of its own: it reports decide()'s reason."""
+    for case in CASES:
+        cheap, _o, eligible, label = _setup(case)
+        quote, reason = eligible.decide(cheap)
+        assert (quote is None) == (label is not None)
+        if label is not None:
+            assert reason == label == eligible.label(cheap)
+
+
+def test_search_sql_matches_quote_on_seeded_db(v2_dsn):
+    """Parity: the SQL pre-filter and quote() agree on every name/sale-type case."""
+    import asyncio
+
+    import asyncpg
+
+    sale_types = [None] + [c[1].get("special_sale_type") for c in CASES.values()]
+    names = [c[0] for c in CASES.values()]
+    sql = RetailEligibility.search_sql("offer")
+
+    async def run():
+        conn = await asyncpg.connect(v2_dsn)
+        try:
+            out = {}
+            for name in names:
+                for sale in sale_types:
+                    got = await conn.fetchval(
+                        "SELECT 1 FROM (SELECT $1::text AS name) cp, "
+                        "(SELECT $2::text AS special_sale_type, "
+                        "NULL::numeric AS special_price, "
+                        "NULL::numeric AS regular_price) offer "
+                        "WHERE TRUE " + sql,
+                        name,
+                        sale,
+                    )
+                    out[(name, sale)] = got == 1
+            return out
+        finally:
+            await conn.close()
+
+    sql_result = asyncio.run(run())
+    for (name, sale), sql_ok in sql_result.items():
+        row = _row(202, 7, Decimal("1"), price_date=TODAY, special_sale_type=sale)
+        listings = {202: {"id": 202, "chain_id": 1, "name": name}}
+        py_ok = RetailEligibility(TODAY, listings).quote(row) is not None
+        assert sql_ok == py_ok, (name, sale)

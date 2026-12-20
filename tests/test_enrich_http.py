@@ -53,6 +53,7 @@ def make_client(tmp_path, handler, clock=None):
         transport=httpx.MockTransport(timed),
         url_validator=lambda u: True,
         min_interval=0.0,
+        log_path=tmp_path / "fetch-log.txt",
     )
     return client, led, clock
 

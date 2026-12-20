@@ -74,9 +74,10 @@ logger = logging.getLogger(__name__)
 
 # Card readers and memory cards are merchandise. Require promotion language
 # in names, or a structured special_sale_type on the observation.
-_LOYALTY_COND_RE = re.compile(
-    r"\b(?:vjerno\w*|sa?\s+karticom|"
-    r"(?:uz|klub|club|vjerna|(?:popust|cijena|akcija)\s+sa?)\s+kartic\w*)\b",
+_LOYALTY_COND_RE = re.compile(r"\b(?:vjerno\w*|kartic\w*)\b", re.IGNORECASE)
+# Card readers, memory/SIM/graphics cards are merchandise, not a loyalty card.
+_CARD_MERCH_RE = re.compile(
+    r"\b(?:citac\w*|memorijsk\w*|sdhc|sdxc|micro\s*sd|sd|sim|graficka|zvucna|mrezna)\b",
     re.IGNORECASE,
 )
 _WHOLESALE_NAME_RE = re.compile(r"\b(?:gastro|horeca)\b", re.IGNORECASE)
@@ -84,7 +85,10 @@ _WHOLESALE_NAME_RE = re.compile(r"\b(?:gastro|horeca)\b", re.IGNORECASE)
 
 def has_loyalty_conditional_marker(name: str | None) -> bool:
     """True when the listing name carries a loyalty/conditional marker."""
-    return bool(name and _LOYALTY_COND_RE.search(_fold(name)))
+    if not name:
+        return False
+    folded = _fold(name)
+    return bool(_LOYALTY_COND_RE.search(folded)) and not _CARD_MERCH_RE.search(folded)
 
 
 def is_payable_retail(
@@ -142,6 +146,10 @@ _LOYALTY_CONDITIONAL_TOKENS = (
     "2+1",
     "3+1",
     "n+1",
+    "clan",
+    "klub",
+    "kupon",
+    "moje dm",
 )
 
 
@@ -869,10 +877,12 @@ class RetailEligibility:
         """
         wholesale = _WHOLESALE_NAME_RE.pattern.replace(r"\b", r"\y")
         loyalty = _LOYALTY_COND_RE.pattern.replace(r"\b", r"\y")
+        merch = _CARD_MERCH_RE.pattern.replace(r"\b", r"\y")
         conditional = "|".join(map(re.escape, _LOYALTY_CONDITIONAL_TOKENS))
         return f"""
           AND NOT COALESCE({reviewed_wholesale}, regexp_like(lower(cp.name), '{wholesale}'))
-          AND NOT regexp_like(lower(immutable_unaccent(cp.name)), '{loyalty}')
+          AND NOT (regexp_like(lower(immutable_unaccent(cp.name)), '{loyalty}')
+                   AND NOT regexp_like(lower(immutable_unaccent(cp.name)), '{merch}'))
           AND ({offer}.special_sale_type IS NULL
                OR ({offer}.special_price IS NOT NULL AND {offer}.regular_price > 0)
                OR NOT regexp_like(lower(immutable_unaccent({offer}.special_sale_type)), '{conditional}'))
@@ -903,75 +913,34 @@ class RetailEligibility:
     def quotes(self, rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
         return [quote for row in rows if (quote := self.quote(row)) is not None]
 
-    def label(self, row: dict[str, Any]) -> str:
-        """#679 AC2: the dominant rejection reason of an ineligible row.
-
-        Mirrors ``quote``'s rejection order: an undated/stale/zero-priced
-        observation is ``stale``, a wholesale-case row/listing/pack is
-        ``wholesale``, a conditional promotion without an independently
-        payable price is ``conditional``. Used only to LABEL listed losers;
-        the eligibility decision itself stays ``quote``.
-        """
-        observed = row.get("price_date")
-        if (
-            observed is None
-            or not 0 <= (self.as_of - observed).days <= 7
-            or row.get("eff_price") is None
-            or row["eff_price"] <= 0
-        ):
-            return "stale"
-        if row.get("wholesale_case"):
-            return "wholesale"
-        cp_id = row["chain_product_id"]
-        reviewed = self.packs.get(cp_id)
-        if reviewed and reviewed.wholesale_case:
-            return "wholesale"
-        cp = self.listings.get(cp_id)
-        if cp is None and self.listings:
-            return "wholesale"
-        cp = cp or {}
-        if not is_payable_retail(
-            cp.get("name"),
-            cp.get("wholesale_case", False),
-            True,
-            reviewed=reviewed is not None,
-        ):
-            return "wholesale"
-        chain = self.chain_by_store.get(row["store_id"]) or self.chain_by_id.get(
-            cp.get("chain_id", -1)
-        )
-        if not reviewed and cp:
-            canonical = _pack(
-                cp.get("name") or "",
-                cp.get("quantity"),
-                cp.get("unit"),
-                chain,
-                chain == "pivac" and is_missing_or_fallback_unit_price(row),
-            )
-            if canonical.wholesale_case:
-                return "wholesale"
-        if _is_conditional_sale(row.get("special_sale_type")):
-            return "conditional"
-        return "stale"
-
     def quote(self, row: dict[str, Any]) -> dict[str, Any] | None:
         """Return the payable quote without changing the source observation."""
+        return self.decide(row)[0]
+
+    def label(self, row: dict[str, Any]) -> str:
+        """#679 AC2: the rejection reason of an ineligible row (stale,
+        wholesale or conditional), read from the one decider."""
+        return self.decide(row)[1] or "stale"
+
+    def decide(self, row: dict[str, Any]) -> tuple[dict[str, Any] | None, str | None]:
+        """The single eligibility rule: (quote, None) or (None, reason)."""
         observed = row.get("price_date")
         if (
             observed is None
             or not 0 <= (self.as_of - observed).days <= 7
             or row.get("eff_price") is None
             or row["eff_price"] <= 0
-            or row.get("wholesale_case")
         ):
-            return None
+            return None, "stale"
+        if row.get("wholesale_case"):
+            return None, "wholesale"
         cp_id = row["chain_product_id"]
         reviewed = self.packs.get(cp_id)
         if reviewed and reviewed.wholesale_case:
-            return None
+            return None, "wholesale"
         cp = self.listings.get(cp_id)
         if cp is None and self.listings:
-            return None
+            return None, "wholesale"
         cp = cp or {}
         if not is_payable_retail(
             cp.get("name"),
@@ -979,7 +948,7 @@ class RetailEligibility:
             True,
             reviewed=reviewed is not None,
         ):
-            return None
+            return None, "wholesale"
         chain = self.chain_by_store.get(row["store_id"]) or self.chain_by_id.get(
             cp.get("chain_id", -1)
         )
@@ -993,14 +962,14 @@ class RetailEligibility:
                 chain == "pivac" and is_missing_or_fallback_unit_price(row),
             )
             if canonical.wholesale_case:
-                return None
+                return None, "wholesale"
             size = canonical.size
         if not _is_conditional_sale(row.get("special_sale_type")):
-            return row
+            return row, None
         # A conditional-only quote has no independently payable price.
         regular = row.get("regular_price")
         if row.get("special_price") is None or regular is None or regular <= 0:
-            return None
+            return None, "conditional"
         # A pack count alone cannot prove the price covers the whole pack.
         # Check the supplier's rate before removing the promotion fields.
         from service.routers.v2 import _per_piece_evidence, _reviewed_pack_inputs
@@ -1022,7 +991,7 @@ class RetailEligibility:
                 for price in (row["eff_price"], regular)
             ):
                 unit_price = Decimal(str(regular)) / size
-        return dict(
+        quote = dict(
             row,
             eff_price=regular,
             special_price=None,
@@ -1030,6 +999,7 @@ class RetailEligibility:
             unit_price=unit_price,
             _unit_price_unproven=unit_price is None,
         )
+        return quote, None
 
 
 def _offer_pack(
