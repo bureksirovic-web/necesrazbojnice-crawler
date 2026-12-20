@@ -10,9 +10,15 @@ from __future__ import annotations
 import os
 import random
 import unittest
+from argparse import ArgumentParser
 from pathlib import Path
 
-from scripts.facts.merge import _apply_qwen_overlay, load_staging, merge_facts
+from scripts.facts.merge import (
+    _apply_qwen_overlay,
+    artifact_paths,
+    load_staging,
+    merge_facts,
+)
 
 MIGRATION = (
     Path(__file__).resolve().parents[1]
@@ -585,6 +591,43 @@ class TestMergeStaging(unittest.IsolatedAsyncioTestCase):
                 await conn.close()
         finally:
             deprovision(prov)
+
+
+class TestArtifactPathsStagingMarker(unittest.TestCase):
+    """Luna #626 r10 f2: an explicit --qwen-dir for staging must carry a
+    matching .database marker; only the implicit default grocery dir keeps the
+    legacy-shared-ID shortcut."""
+
+    def _parser(self):
+        return ArgumentParser(exit_on_error=False)
+
+    def test_explicit_staging_dir_without_marker_is_rejected(self):
+        import tempfile
+
+        with tempfile.TemporaryDirectory() as tmp:
+            with self.assertRaises(SystemExit):
+                artifact_paths(self._parser(), "cjena_stage_grocery", Path(tmp))
+
+    def test_explicit_staging_dir_with_matching_marker_uses_it(self):
+        import tempfile
+
+        with tempfile.TemporaryDirectory() as tmp:
+            d = Path(tmp)
+            (d / ".database").write_text("cjena_stage_grocery\n")
+            directory, overrides = artifact_paths(
+                self._parser(), "cjena_stage_grocery", d
+            )
+            self.assertEqual(directory, d)
+            self.assertEqual(overrides, d / "facts_overrides.tsv")
+
+    def test_explicit_staging_dir_with_mismatched_marker_is_rejected(self):
+        import tempfile
+
+        with tempfile.TemporaryDirectory() as tmp:
+            d = Path(tmp)
+            (d / ".database").write_text("cjena\n")
+            with self.assertRaises(SystemExit):
+                artifact_paths(self._parser(), "cjena_stage_grocery", d)
 
 
 if __name__ == "__main__":
