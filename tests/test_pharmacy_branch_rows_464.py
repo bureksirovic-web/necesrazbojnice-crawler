@@ -99,11 +99,20 @@ def test_rows_schema_unique_lf():
     assert len(keys) == len(set(keys)), "(chain_code, code) must be unique"
 
     new_rows = [r for r in rows if r["chain_code"] in NEW_CHAINS]
-    assert any(r["chain_code"] == "talan" for r in new_rows), "talan rows missing"
-    assert any(r["chain_code"] == "skupnjak" for r in new_rows), "skupnjak rows missing"
+    # Pinned exactly (review round 1, finding 4): the five rows this lane
+    # appends, with their ids. A deleted or re-keyed row fails here instead
+    # of passing on any() + subset checks; all ids stay above the previous
+    # maximum (10711).
+    pinned = {
+        ("talan", "P-6"): 10712,
+        ("talan", "P-5"): 10713,
+        ("skupnjak", "PJ-01"): 10714,
+        ("skupnjak", "PJ-02"): 10715,
+        ("skupnjak", "PJ-03"): 10716,
+    }
+    actual = {(r["chain_code"], r["code"]): int(r["id"]) for r in new_rows}
+    assert actual == pinned, f"appended rows must be exactly {pinned}, got {actual}"
     for r in new_rows:
-        assert r["id"], "new rows must carry an id"
-        assert int(r["id"]) > LAST_PREVIOUS_ID
         assert r["type"] == "pharmacy"
         assert len(r) == 10
 
@@ -151,6 +160,7 @@ def test_rows_codes_match_adapter_fixtures():
         produced.update(store.store_id for _url, store in entries)
     talan_codes = {r["code"] for r in rows if r["chain_code"] == "talan"}
     assert talan_codes, "no talan rows in enrichment"
+    assert talan_codes == {"P-5", "P-6"}, f"talan codes changed: {talan_codes}"
     assert talan_codes <= produced, (
         f"talan codes not produced: {talan_codes - produced}"
     )
@@ -167,26 +177,59 @@ def test_rows_codes_match_adapter_fixtures():
     skupnjak_produced = {store.store_id for _url, store, _pub in entries}
     skupnjak_codes = {r["code"] for r in rows if r["chain_code"] == "skupnjak"}
     assert skupnjak_codes, "no skupnjak rows in enrichment"
+    assert skupnjak_codes == {"PJ-01", "PJ-02", "PJ-03"}, (
+        f"skupnjak codes changed: {skupnjak_codes}"
+    )
     assert skupnjak_codes <= skupnjak_produced, (
         f"skupnjak codes not produced: {skupnjak_codes - skupnjak_produced}"
     )
 
 
-def test_talan_p5_coords_match_exact_pharmacy_node():
-    """P-5 Trg slobode 1 carries the coordinates of the exact house-level
-    OSM pharmacy hit (node 13233284774, "Adiva Lekarna, 1, Trg slobode,
-    ... Varaždin ... 42000" in talan/nominatim-P-5.json), not the
-    building-level way 229126022 hit (the PJ-02 exact-house rule)."""
+def test_talan_p5_coords_stay_blank_unverified():
+    """Regression (#700): P-5 Trg slobode 1 keeps blank coordinates. The
+    saved Nominatim hit osm node 13233284774 ("Adiva Lekarna, 1, Trg
+    slobode, ... Varaždin ... 42000", talan/nominatim-P-5.json) is
+    addresstype=amenity, place_rank=30 — street quality under
+    geocoder_client._quality (exact requires addresstype=house), not
+    exact-house evidence. Branch identity is also unproven: the census's
+    "Ljekarna Adiva" (owner Ljekarne Talan) is at Cvjetna cesta 9 (row
+    10712), not Trg slobode 1, and the census Trg slobode 1 rows carry no
+    coordinates. Rejected under the same exact-house rule as PJ-01/
+    PJ-02/PJ-03; logged in unresolved.txt."""
     hits = json.loads((EVIDENCE / "talan" / "nominatim-P-5.json").read_text())
     node = next(
         h for h in hits if h["osm_type"] == "node" and h["osm_id"] == 13233284774
     )
-    assert node["type"] == "pharmacy"
-    assert "1, Trg slobode" in node["display_name"]
+    assert node["addresstype"] == "amenity"
+    assert node["place_rank"] == 30, "the hit must stay street-quality evidence"
     p5 = [r for r in _rows() if r["chain_code"] == "talan" and r["code"] == "P-5"]
     assert len(p5) == 1
-    assert p5[0]["lat"] == node["lat"]
-    assert p5[0]["lon"] == node["lon"]
+    assert p5[0]["lat"] == "", "P-5 lat must be blank (street-quality hit)"
+    assert p5[0]["lon"] == "", "P-5 lon must be blank"
+    unresolved = (EVIDENCE / "unresolved.txt").read_text(encoding="utf-8")
+    assert "P-5" in unresolved and "13233284774" in unresolved
+
+
+def test_p6_coords_pinned_and_unverified_branches_blank():
+    """Counterexample guard (review round 1, finding 4): P-6 carries the
+    census coordinates exactly (45.792175/15.962386, provenance.txt), and
+    the four branches whose exact-house evidence is unverified stay blank
+    — blanking P-6 or filling an unverified branch fails here."""
+    rows = {
+        (r["chain_code"], r["code"]): r
+        for r in _rows()
+        if r["chain_code"] in NEW_CHAINS
+    }
+    p6 = rows[("talan", "P-6")]
+    assert (p6["lat"], p6["lon"]) == ("45.792175", "15.962386")
+    for key in (
+        ("talan", "P-5"),
+        ("skupnjak", "PJ-01"),
+        ("skupnjak", "PJ-02"),
+        ("skupnjak", "PJ-03"),
+    ):
+        assert rows[key]["lat"] == "", f"{key} lat must be blank"
+        assert rows[key]["lon"] == "", f"{key} lon must be blank"
 
 
 def test_expected_floors_not_below_measured_evidence():
@@ -425,3 +468,73 @@ def test_scratch_counts_thirty_empty_dates_fail(tmp_path, monkeypatch, capsys):
     text = capsys.readouterr().out
     assert "No talan price lists" in text
     assert not (tmp_path / "out" / "stores.csv").exists()
+
+
+def test_scratch_counts_phase_transition_keeps_pacing(tmp_path, monkeypatch):
+    """#701 regression: enumeration (scratch_counts get_index) and the
+    crawl_chain crawl share ONE crawler, so the per-host 2 s clock is not
+    reset between phases. The real fetch_text path runs (pacing included)
+    over a MockTransport; robots is preloaded so the measured sends are
+    the index and the price file. Fake clock + sleep recorder: three
+    sends to the one host (index in phase 1, index + file in phase 2)
+    must cost two full REQUEST_DELAY waits; two crawler instances would
+    send the phase-transition index instantly (committed evidence:
+    175 ms)."""
+    import httpx
+
+    from crawler.store import base as store_base
+
+    script = _load_script()
+    talan_mod = _load_test_module("test_talan")
+    csv_text = talan_mod.FIXTURE.read_text(encoding="utf-8-sig")
+    file_url = f"https://ljekarnatalan.hr/cjenici/{talan_mod.REAL_FILE_NAME}"
+    pages = {
+        TalanCrawler.INDEX_URL: talan_mod._page(
+            [f"/cjenici/{talan_mod.REAL_FILE_NAME}"]
+        ),
+        file_url: csv_text,
+    }
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        target = str(request.url)
+        if target not in pages:
+            raise AssertionError(f"unexpected URL requested: {target}")
+        return httpx.Response(200, text=pages[target])
+
+    real_init = TalanCrawler.__init__
+
+    def init(self):
+        real_init(self)
+        self.client = httpx.Client(transport=httpx.MockTransport(handler))
+        # Robots preloaded (None = no rules, allow all): the test measures
+        # the index/file sends, not the robots fetch.
+        self._robots[TalanCrawler._robots_host_key(TalanCrawler.INDEX_URL)] = None
+
+    monkeypatch.setattr(TalanCrawler, "__init__", init)
+
+    now = [1000.0]
+    recorded: list[float] = []
+
+    def fake_sleep(seconds: float) -> None:
+        recorded.append(seconds)
+        now[0] += seconds
+
+    monkeypatch.setattr(store_base, "monotonic", lambda: now[0])
+    monkeypatch.setattr(store_base, "sleep", fake_sleep)
+
+    assert TalanCrawler.REQUEST_DELAY == 2.0
+    rc = script.main(
+        [
+            "talan",
+            "--date",
+            "2026-12-11",
+            "--scratch",
+            str(tmp_path / "scratch"),
+            "--out",
+            str(tmp_path / "out"),
+        ]
+    )
+    assert rc == 0
+    assert recorded == [2.0, 2.0], (
+        f"phase transition reset the pacing clock: sleeps {recorded}"
+    )

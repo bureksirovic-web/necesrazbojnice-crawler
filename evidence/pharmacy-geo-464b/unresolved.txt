@@ -1,5 +1,16 @@
 #464b unresolved branches (coords left blank, #93: never invented):
 
+talan P-5, Trg slobode 1, 42000 Varaždin — coords left blank (#700):
+the saved Nominatim hit osm node 13233284774 ("Adiva Lekarna, 1, Trg
+slobode, ... Varaždin ... 42000", talan/nominatim-P-5.json) is
+addresstype=amenity, place_rank=30 — street quality under the
+geocoder_client._quality contract (exact requires addresstype=house),
+not exact-house evidence. Branch identity is also unproven: the
+census's "Ljekarna Adiva" (owner Ljekarne Talan) is at Cvjetna cesta
+9 (row 10712), not Trg slobode 1, and the census Trg slobode 1 rows
+carry no coords/osm_id. Rejected under the same exact-house rule that
+rejected PJ-01/PJ-02/PJ-03.
+
 skupnjak PJ-01, Frana Supila 50, 42000 Varaždin — Nominatim returns only
 road-level hits ("Ulica Frana Supila", osm 365609205/365609211, no house
 number, zip 42104 diverges from the census 42000). Street-only, rejected.

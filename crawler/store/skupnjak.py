@@ -214,6 +214,10 @@ class SkupnjakCrawler(BaseCrawler):
             return True
         return self._robots.can_fetch(self.USER_AGENT or "*", url)
 
+    def _robots_ok(self, url: str) -> bool:
+        """Base redirect hook (#702): the per-host robots decision."""
+        return self._robots_allow(url)
+
     # --- index -----------------------------------------------------------
 
     def get_index(self, date: datetime.date) -> list[tuple[str, Store, datetime.date]]:

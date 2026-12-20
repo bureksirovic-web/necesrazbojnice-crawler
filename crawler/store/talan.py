@@ -275,6 +275,10 @@ class TalanCrawler(BaseCrawler):
         user_agent = self.client.headers.get("User-Agent") or "*"
         return parser.can_fetch(user_agent, url)
 
+    def _robots_ok(self, url: str) -> bool:
+        """Base redirect hook (#702): the per-host robots decision."""
+        return self._robots_allow(url)
+
     # -- index --------------------------------------------------------------
 
     def get_index(self, date: datetime.date) -> list[tuple[str, Store]]:

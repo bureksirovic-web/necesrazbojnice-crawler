@@ -4,14 +4,14 @@
   (pharmacies-20261211: Ljekarna Adiva, osm_id n1669007147); street/number/
   locality confirmed against Nominatim amenity hit osm 1669007147 "Ljekarna
   Adiva, 9, Cvjetna cesta, ... Zagreb" (nominatim-P-6.json).
-10713,talan,P-5,Trg slobode 1,Varaždin,42000,46.3069090,16.3371499 —
-  osm-nominatim pharmacy hit osm node 13233284774 "Adiva Lekarna,
-  1, Trg slobode, ... Varaždin ... 42000" (amenity=pharmacy; exact
-  house number, street and locality match the census address Trg
-  slobode 1; census carries no coords for it). The same query's
-  building hit way 229126022 ("1, Trg slobode", addresstype=building,
-  place_rank=30) is rejected as building-level, not exact house-level
-  evidence (the PJ-02 rule).
+10713,talan,P-5,Trg slobode 1,Varaždin,42000,,, — blank, see
+  unresolved.txt (#700): the saved Nominatim hit osm node 13233284774
+  "Adiva Lekarna, 1, Trg slobode, ... Varaždin ... 42000" is
+  addresstype=amenity, place_rank=30 — street quality under
+  geocoder_client._quality, not exact-house evidence — and the census's
+  "Ljekarna Adiva" is at Cvjetna cesta 9 (row 10712), not Trg slobode 1,
+  so the branch identity is unproven. The census Trg slobode 1 rows
+  carry no coords/osm_id.
 10714,skupnjak,PJ-01,Frana Supila 50,Varaždin,42000,,, — blank, see unresolved.txt.
 10715,skupnjak,PJ-02,Zagrebačka 13,Varaždin,42000,,, — blank, see
   unresolved.txt: census node n14382708461 is house 94/42104 (not this

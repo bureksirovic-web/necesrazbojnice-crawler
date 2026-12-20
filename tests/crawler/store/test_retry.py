@@ -824,3 +824,49 @@ class TestOneBadStoreDoesNotKillTheChain:
         stores = crawler.get_all_products(self.DATE)
 
         assert sorted(s.store_id for s in stores) == ["1", "2"]
+
+
+class TestRedirects:
+    """#702: a redirect hop is a send too — paced like one and robots-
+    checked per target, never jumped by the transport between throttle
+    slots."""
+
+    def test_redirect_hop_is_paced(self, sleeps):
+        crawler, requested = make_crawler(
+            [
+                httpx.Response(301, headers={"Location": "https://example.test/b.csv"}),
+                httpx.Response(200, text="ok"),
+            ],
+            REQUEST_DELAY=2.0,
+        )
+
+        assert crawler.fetch_text("https://example.test/a.csv") == "ok"
+        assert requested == [
+            "https://example.test/a.csv",
+            "https://example.test/b.csv",
+        ]
+        # The hop waited out the per-host delay like any other send.
+        assert sleeps == [2.0]
+
+    def test_redirect_to_robots_disallowed_target_blocks(self, sleeps):
+        class DenyingCrawler(_Crawler):
+            def _robots_ok(self, url: str) -> bool:
+                return "/private" not in url
+
+        crawler, requested = make_crawler(
+            [
+                httpx.Response(
+                    301,
+                    headers={"Location": "https://example.test/private/b.csv"},
+                ),
+                httpx.Response(200, text="ok"),
+            ],
+            crawler_class=DenyingCrawler,
+            REQUEST_DELAY=2.0,
+        )
+
+        with pytest.raises(CrawlerBlocked):
+            crawler.fetch_text("https://example.test/a.csv")
+
+        assert crawler.blocked is True
+        assert len(requested) == 1, "the disallowed hop was fetched anyway"

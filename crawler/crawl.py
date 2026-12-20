@@ -6,7 +6,7 @@ from pathlib import Path
 from time import time
 from typing import List
 
-from crawler.store.base import CrawlerBlocked
+from crawler.store.base import BaseCrawler, CrawlerBlocked
 from crawler.store.bipa import BipaCrawler
 from crawler.store.boso import BosoCrawler
 from crawler.store.branka import BrankaCrawler
@@ -382,7 +382,12 @@ class CrawlResult:
     n_prices: int = 0
 
 
-def crawl_chain(chain: str, date: datetime.date, path: Path) -> CrawlResult:
+def crawl_chain(
+    chain: str,
+    date: datetime.date,
+    path: Path,
+    crawler: BaseCrawler | None = None,
+) -> CrawlResult:
     """
     Crawl a specific retail chain for product/pricing data and save it.
 
@@ -390,13 +395,18 @@ def crawl_chain(chain: str, date: datetime.date, path: Path) -> CrawlResult:
         chain: The name of the retail chain to crawl.
         date: The date for which to fetch the product data.
         path: The directory path where the data will be saved.
+        crawler: An existing instance to reuse, so a prior get_index
+            enumeration shares this crawl's per-host pacing and robots
+            state (#701); a fresh instance of the chain's class is built
+            when omitted.
     """
 
     crawler_class = CRAWLERS.get(chain)
     if not crawler_class:
         raise ValueError(f"Unknown retail chain: {chain}")
 
-    crawler = crawler_class()
+    if crawler is None:
+        crawler = crawler_class()
     writer = ChainWriter(path)
     t0 = time()
 

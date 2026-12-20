@@ -124,10 +124,12 @@ def main(argv: list[str] | None = None) -> int:
     listed_ids = listed_store_ids(entries)
     print(f"listed stores for {date}: {', '.join(listed_ids)}")
 
-    # The production crawl path into a fresh staging layout.
+    # The production crawl path into a fresh staging layout, reusing the
+    # enumeration crawler above so the per-host pacing clock is not reset
+    # between the phases (#701).
     paths = Paths(root=args.scratch, day=date, archive_dir=args.scratch / "archive")
     chain_dir = paths.staging / args.chain
-    result = crawl_chain(args.chain, date, chain_dir)
+    result = crawl_chain(args.chain, date, chain_dir, crawler=crawler)
 
     # Gate 1: all three raw CSVs exist (a crawl that wrote nothing fails here).
     missing = [name for name in CSV_NAMES if not (chain_dir / name).is_file()]
