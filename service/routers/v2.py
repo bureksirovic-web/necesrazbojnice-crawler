@@ -3739,14 +3739,30 @@ async def _build_products_response(
     history_by_cp: dict[int, list[tuple[int | None, HistoryRow]]] | None = None
     if with_akcija:
         history_by_cp = {}
-        hist_rows = await _v2db().fetch(
-            _HISTORY_PRICES_SQL.format(eff=_EFF.format(a="p")),
-            [cp["id"] for cp in cp_rows],
-            date - dt.timedelta(days=2 * HISTORY_WINDOW_DAYS),
-            date,
-            store_ids,
-            include_unavailable,
-        )
+        try:
+            hist_rows = await _v2db().fetch(
+                _HISTORY_PRICES_SQL.format(eff=_EFF.format(a="p")),
+                [cp["id"] for cp in cp_rows],
+                date - dt.timedelta(days=2 * HISTORY_WINDOW_DAYS),
+                date,
+                store_ids,
+                include_unavailable,
+            )
+        except QueryCanceledError:
+            # #720 (S2): the statement timeout can cancel this history read
+            # (prod 2026-12-20 18:16-18:19: 5/5 scanner probes -> 500 on the
+            # main product-detail read). The read only feeds the akcija /
+            # 30-day-low annotations, and the current-price rows above were
+            # already fetched: degrade to the exact no-history shape (empty
+            # history_by_cp -> annotations as if no history exists, never a
+            # fabricated discount or 30-day low). A cancellation on the
+            # current-price read is NOT caught here — it still fails (never
+            # serve a guessed price).
+            logger.warning(
+                "history_read_timeout eans=%s",
+                [p["ean"] for p in products][:5],
+            )
+            hist_rows = []
         for r in hist_rows:
             # #38 (F07): keep the store attribution — the verdict must be
             # built on the claimed branch's OWN history. Synthetic rows

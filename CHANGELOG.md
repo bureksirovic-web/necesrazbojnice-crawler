@@ -1,5 +1,17 @@
 ## [Unreleased]
 
+### Fixed
+- `/v2/products/{ean}/` no longer answers 500 when the 2 s statement timeout cancels the
+  history-prices read (`_HISTORY_PRICES_SQL` under `with_akcija` in `_build_products_response`):
+  that read only feeds the akcija / 30-day-low annotations, so a `QueryCanceledError` there
+  degrades to the exact no-history shape — same price rows, annotations absent (never a
+  fabricated discount or 30-day low), one WARNING `history_read_timeout` (≤5 EANs, no SQL).
+  A cancellation on the current-price read still fails (never a guessed price); a genuine
+  non-cancellation DB error still 500s. Prod evidence: 2026-12-20 18:16–18:19 v0.1.10,
+  5/5 probes for two widely sold EANs → 500 (#683 comment). Prove:
+  `uv run pytest tests/test_history_timeout_degrades.py -q` → 4 passed; existing
+  product-detail tests and ruff green. Rollback: `git revert`. (Fixes #720. Refs #683.)
+
 ## [0.1.10] - 2026-12-17
 
 ### Fixed
