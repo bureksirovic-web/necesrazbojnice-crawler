@@ -62,3 +62,13 @@ n_stores=9 n_products(distinct sifra)=7350 n_prices(rows kept)=26345
 
 Unchanged vs the 2026-12-12 baseline in EXPECTED["zadar"] (9, 7_350, 26_345): daily.py
 keeps its single re-verified comment and CHANGELOG its single #465 bullet, unchanged.
+Repair round 1 (PR #740, nano-gate findings 1-3): scratch_counts.py re-run at the
+repaired head (branch gates extracted as branch_row_gates/product_join_gates;
+gate 8 now requires kept == raw feed rows and positive == kept; gate 10 now
+checks products/prices set equality in BOTH directions). Exit 0, 23 x "200 OK"
+(same request count as the 2026-12-20 run above), counts unchanged:
+n_stores=9 n_products(distinct sifra)=7350 n_prices(rows kept)=26345; all nine
+branches published Stavaka == raw rows == kept == positive. counts.txt,
+per-branch.tsv, join-report.txt, robots-live.txt and stderr.log regenerated
+from this run (join-report.txt now records "0 unused in products.csv");
+.scratch-465-repair/.rerun-465-out removed afterwards, nothing scratch committed.

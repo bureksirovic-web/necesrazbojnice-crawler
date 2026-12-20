@@ -9,5 +9,5 @@ prices/store join: prices.csv store IDs ['011', '019', '021', '027', '035', '051
 060: id=10724 address='Ive Mašine 4' city='Preko' coords=blank
 078: id=10725 address='Put vrela 2' city='Zadar' coords=blank
 094: id=10726 address='Put Petrića 34' city='Zadar' coords=blank
-products/prices join: 7350 distinct product_ids in products.csv (7350 rows, one per product_id); prices.csv references 7350 distinct product_ids, 0 unknown
+products/prices join: 7350 distinct product_ids in products.csv (7350 rows, one per product_id); prices.csv references 7350 distinct product_ids, 0 unknown, 0 unused in products.csv
 count_rows vs CrawlResult: count_rows=(9, 7350, 26345) CrawlResult=(9, 7350, 26345)

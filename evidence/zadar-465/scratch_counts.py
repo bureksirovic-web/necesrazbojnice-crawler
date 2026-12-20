@@ -25,8 +25,10 @@ chain:
     enrichment/stores.csv are joined by ``code`` — exactly one enrichment
     row per code, no unknown or missing price store IDs, no unknown IDs in
     any direction.
-  * Referential integrity: every prices.csv product_id must exist in the
-    exported products.csv.
+  * Referential integrity, both directions: every prices.csv product_id
+    must exist in the exported products.csv AND every products.csv
+    product_id must be referenced by prices.csv (an unused product with no
+    price row fails the join).
   * No raw CSV dump into the evidence tree: only counts.txt, per-branch.tsv
     and join-report.txt are written to --out.
 
@@ -44,14 +46,17 @@ Gates (all fail closed, each failure writes a BLOCKED report under --out):
   5. count_rows equals the crawl_chain CrawlResult counters;
   6. raw stores.csv store IDs equal the nine listed codes;
   7. each branch's raw feed data-row count equals its published Stavaka;
-  8. all nine branches parsed (>=1 kept price row) and carry positive
-     prices;
+  8. all nine branches account for EVERY raw feed row: kept == raw feed
+     rows (no silently dropped/unparsed rows) and positive == kept (no
+     zero-price rows); kept > 0 alone never passes;
   9. enrichment/stores.csv carries exactly one zadar row per code; EVERY
      prices.csv store ID is one of the nine codes (none unknown, none
      missing), recorded explicitly in join-report.txt;
- 10. every prices.csv product_id exists in products.csv, and products.csv
-     carries exactly counts.products DISTINCT product_ids (one row each),
-     so the "distinct sifra" count is genuinely distinct.
+ 10. every prices.csv product_id exists in products.csv and every
+     products.csv product_id is referenced by prices.csv (set equality in
+     both directions), and products.csv carries exactly counts.products
+     DISTINCT product_ids (one row each), so the "distinct sifra" count is
+     genuinely distinct.
 
 The Zadar adapter is used unchanged: ZadarCrawler (robots.txt via
 _ensure_robots/_robots_allow before the index and every feed request,
@@ -157,6 +162,64 @@ def raw_feed_row_count(content: str) -> int:
     reader = csv.reader(io.StringIO(content), delimiter=";")
     records = list(reader)
     return max(len(records) - 1, 0)
+
+
+def branch_row_gates(
+    code: str,
+    published: int | None,
+    raw_rows: int,
+    kept: int,
+    positive: int,
+) -> list[str]:
+    """
+    Gate 7/8 failures for one branch.
+
+    Gate 7: the raw feed data-row count equals the published Stavaka.
+    Gate 8: every published row is accounted for — kept == raw_rows (no
+    silently dropped or unparsed rows between the feed and the export)
+    and positive == kept (no zero-price rows). A branch that keeps fewer
+    rows than its feed published fails closed; kept > 0 alone is not
+    enough. ``published`` None is already a gate-3 failure elsewhere.
+    """
+    fails: list[str] = []
+    if published is not None and raw_rows != published:
+        fails.append(
+            f"{code}: raw feed rows {raw_rows} != published Stavaka {published}"
+        )
+    if kept == 0:
+        fails.append(f"{code}: no kept price rows (parse failure?)")
+    if kept != raw_rows:
+        fails.append(
+            f"{code}: kept rows {kept} != raw feed rows {raw_rows} "
+            f"({raw_rows - kept} row(s) dropped between feed and export)"
+        )
+    if positive == 0:
+        fails.append(f"{code}: no positive price rows")
+    if positive != kept:
+        fails.append(f"{code}: positive-price rows {positive} != kept rows {kept}")
+    return fails
+
+
+def product_join_gates(product_ids: set[str], price_product_ids: set[str]) -> list[str]:
+    """
+    Gate 10 referential-integrity failures, both directions.
+
+    Every prices.csv product_id must exist in products.csv (unknown IDs)
+    AND every products.csv product_id must be referenced by prices.csv (an
+    unused product with no price row fails even when the crawl/count
+    totals agree).
+    """
+    fails: list[str] = []
+    unknown = price_product_ids - product_ids
+    if unknown:
+        fails.append(f"{len(unknown)} prices.csv product_ids absent from products.csv")
+    unused = product_ids - price_product_ids
+    if unused:
+        fails.append(
+            f"{len(unused)} products.csv product_ids never referenced by "
+            f"prices.csv: {sorted(unused)[:20]}"
+        )
+    return fails
 
 
 def per_branch_price_counts(
@@ -338,18 +401,17 @@ def main(argv: list[str]) -> int:
                 continue
             raw_rows = raw_feed_row_count(content)
             published_count = stavaka.get(code)
-            if published_count is None:
-                continue  # already a gate failure above
-            if raw_rows != published_count:
-                failures.append(
-                    f"{code}: raw feed rows {raw_rows} != published Stavaka "
-                    f"{published_count}"
+            # Gates 7-8: published == raw rows, kept == raw rows (no
+            # dropped rows), positive == kept (no zero-price rows).
+            failures.extend(
+                branch_row_gates(
+                    code,
+                    published_count,
+                    raw_rows,
+                    kept.get(code, 0),
+                    positive.get(code, 0),
                 )
-            # Gate 8: every branch parsed and carries positive prices.
-            if kept.get(code, 0) == 0:
-                failures.append(f"{code}: no kept price rows (parse failure?)")
-            if positive.get(code, 0) == 0:
-                failures.append(f"{code}: no positive price rows")
+            )
             per_branch_lines.append(
                 f"{code}\t{name}\t{published_count}\t{raw_rows}\t"
                 f"{kept.get(code, 0)}\t{positive.get(code, 0)}\t"
@@ -434,16 +496,14 @@ def main(argv: list[str]) -> int:
             for row in csv.DictReader(f):
                 price_product_ids.add(row["product_id"])
         unknown_product_ids = price_product_ids - product_ids
-        if unknown_product_ids:
-            failures.append(
-                f"{len(unknown_product_ids)} prices.csv product_ids absent "
-                f"from products.csv"
-            )
+        unused_product_ids = product_ids - price_product_ids
+        failures.extend(product_join_gates(product_ids, price_product_ids))
         join_lines.append(
             f"products/prices join: {len(product_ids)} distinct product_ids in "
             f"products.csv ({len(products_rows)} rows, one per product_id); "
             f"prices.csv references {len(price_product_ids)} distinct "
-            f"product_ids, {len(unknown_product_ids)} unknown"
+            f"product_ids, {len(unknown_product_ids)} unknown, "
+            f"{len(unused_product_ids)} unused in products.csv"
         )
         join_lines.append(
             f"count_rows vs CrawlResult: count_rows=({counts.stores}, "
