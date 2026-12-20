@@ -461,6 +461,7 @@ def test_live_storeless_town_gets_plan(client, dbq, slug):
                 AND earth_distance(s.earth_point, ll_to_earth($2, $3)) <= $1
             )
           AND pr.price_date <= CURRENT_DATE
+          AND pr.price_date >= CURRENT_DATE - 7  -- #679: older offers are never ranked
           AND pr.available IS DISTINCT FROM FALSE
         GROUP BY p.ean
         ORDER BY COUNT(DISTINCT pr.store_id) DESC
