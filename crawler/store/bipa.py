@@ -25,10 +25,16 @@ class BipaCrawler(BaseCrawler):
     enrichment/stores.csv, keyed by the store code in the file name.
 
     Each CSV has a Croatian header line, then an English one. The Croatian
-    header is UTF-8 and the data rows are ISO-8859-2, so UTF-8 decoding fails
-    and the file is decoded as ISO-8859-2. UTF-8 is tried first because
+    header is ISO-8859-2 and the data rows are ISO-8859-2, so UTF-8 decoding
+    fails and the file is decoded as ISO-8859-2. UTF-8 is tried first because
     rulebook 1584 (NN 132/2026) requires it. Rows are read from the English
     header, which is ASCII and so the same in both encodings.
+
+    Since 2026-12-12 the English header starts with "article_name;" instead
+    of "filiale;" (the store column was dropped; the store code lives only in
+    the file name), "anchor_price" became "base_price", promo_name,
+    anchor_date and availability were dropped, and net_quantity and
+    ean_barcode were added. The pre-2026-12-12 header is still accepted.
     """
 
     CHAIN = "bipa"
@@ -40,19 +46,23 @@ class BipaCrawler(BaseCrawler):
     # "ROBA" is the goods list; a services list ("USLUGE") would not match.
     FILE_PATTERN = re.compile(r"_(P-\d+)_ROBA_(\d+)_\d{8}_(\d{4})\.csv$")
 
-    ENGLISH_HEADER = "filiale;"
+    ENGLISH_HEADER = "article_name;"
+    # Pre-2026-12-12 format: the English header started with the store column.
+    LEGACY_ENGLISH_HEADER = "filiale;"
 
     PRICE_MAP = {
         "price": ("retail_price", False),
         "unit_price": ("price_per_uom", False),
-        "anchor_price": ("anchor_price", False),
+        # "Bazna cijena" (base price) is the reference price; it was
+        # published as "anchor_price" until 2026-12-11.
+        "anchor_price": ("base_price", False),
     }
 
     FIELD_MAP = {
         "product": ("article_name", True),
         "product_id": ("code", True),
         "brand": ("brand", False),
-        "quantity": ("", False),  # not published, part of the name
+        "quantity": ("net_quantity", False),  # published since 2026-12-12
         "unit": ("unit_of_measure", False),
         "barcode": ("barcode", False),
         "category": ("", False),
@@ -74,7 +84,7 @@ class BipaCrawler(BaseCrawler):
         "unit_of_measure",
         "retail_price",
         "promo_active",
-        "anchor_price",
+        "base_price",
         "barcode",
     ]
 
@@ -151,7 +161,11 @@ class BipaCrawler(BaseCrawler):
         # parse_csv reports the missing columns.
         lines = text.splitlines()
         start = next(
-            (i for i, line in enumerate(lines) if line.startswith(self.ENGLISH_HEADER)),
+            (
+                i
+                for i, line in enumerate(lines)
+                if line.startswith((self.ENGLISH_HEADER, self.LEGACY_ENGLISH_HEADER))
+            ),
             0,
         )
         return DictReader(lines[start:], delimiter=delimiter)

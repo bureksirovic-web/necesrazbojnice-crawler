@@ -1,5 +1,18 @@
 ## [Unreleased]
 
+### Fixed
+- bipa daily crawl ("no data" since 2026-12-12, shoppers saw prices stale from 2026-12-11):
+  Bipa restructured the per-store price-list CSVs — the English header no longer starts with
+  `filiale;` (store column dropped), `anchor_price` became `base_price`, `promo_name`,
+  `anchor_date` and `availability` were dropped, `net_quantity` and `ean_barcode` added.
+  `read_csv` fell back to the Croatian header, every store file failed `check_columns` and
+  all 153 stores were abandoned. The adapter now reads the new header (legacy still
+  accepted), maps `base_price` to the anchor price and `net_quantity` to the quantity;
+  missing `availability` stays `None` (NN 101/2026: absence is not "unavailable").
+  Fixture: trimmed live capture `tests/fixtures/bipa/beli_manastir_20261220.csv` (2026-12-20).
+  Prove: `tests/test_bipa_nodata_1220.py` (4 passed; 3 fail without the fix); ruff clean.
+  Rollback: `git revert`.
+
 ## [0.1.10] - 2026-12-17
 
 ### Fixed
