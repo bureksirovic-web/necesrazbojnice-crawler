@@ -5238,7 +5238,10 @@ async def staples(
     ]
     # A fresh candidate can still have stale or conditional prices at other stores.
     offers = RetailEligibility(
-        today, {cp["id"]: cp for cp in listings}, chain_by_id=chain_codes
+        today,
+        {cp["id"]: cp for cp in listings},
+        await _reviewed_packs([cp["id"] for cp in listings]),
+        chain_by_id=chain_codes,
     ).quotes(offers)
     matches: list[dict[int, int]] = [{} for _ in _HOME_STAPLES]
     for index, product_id, tier in row["matches"]:

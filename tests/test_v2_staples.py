@@ -159,3 +159,36 @@ def test_staples_selects_first_usable_price_and_breaks_chain_ties_by_code():
             "cheapest": {"chainCode": "konzum", "date": "2026-12-01", "price": 1.99},
         },
     }
+
+
+def test_staples_ignores_reviewed_wholesale_pack(monkeypatch):
+    """#679. A reviewed wholesale case never becomes the tile's cheapest price."""
+    from service.product_facts import OfferPack
+
+    async def batch(sql, town, today, *args, **kwargs):
+        return [
+            {
+                "matches": [(0, 1, 3)],
+                "products": [(1, "3858001000003", None, "Mlijeko", 1, "L", None)],
+                "listings": [
+                    (10, 1, 1, "milk-case", "Mlijeko", None, None, "L", "1", "lidl"),
+                    (11, 1, 1, "milk", "Mlijeko", None, None, "L", "1", "lidl"),
+                ],
+                "offers": [
+                    (10, 1, today, 1, 1, None, None, None, None, None, None),
+                    (11, 1, today, 3, 3, None, None, None, None, None, None),
+                ],
+            }
+        ]
+
+    async def reviewed(cp_ids):
+        assert {10, 11} <= set(cp_ids)
+        return {10: OfferPack(10, "volume", 1, 6, 3, True, "rule", False, None, "test")}
+
+    db = AsyncMock()
+    db.fetch.side_effect = batch
+    monkeypatch.setattr(v2, "_v2db", lambda: db)
+    monkeypatch.setattr(v2, "_reviewed_packs", reviewed)
+    tile = asyncio.run(v2.staples("zagreb")).tiles[0]
+    assert tile.status == "hit"
+    assert tile.hit.cheapest.price == 3

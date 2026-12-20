@@ -1007,9 +1007,14 @@ class RetailEligibility:
 
         unit_price = None
         # Do not infer the size from the very rate being checked.
+        reviewed_size = None
         if reviewed and (inputs := _reviewed_pack_inputs(reviewed, cp)):
-            size = Decimal(inputs[0])
-        if size and _per_piece_evidence([row])[0]:
+            size = reviewed_size = Decimal(inputs[0])
+        if reviewed_size == 1:
+            # A reviewed one-unit pack is its own unit: price / 1 needs no
+            # independent supplier rate.
+            unit_price = Decimal(str(regular))
+        elif size and _per_piece_evidence([row])[0]:
             rate = Decimal(str(row["unit_price"]))
             if any(
                 (Decimal(str(price)) / size).quantize(_PRICE_QUANT, ROUND_HALF_UP)
