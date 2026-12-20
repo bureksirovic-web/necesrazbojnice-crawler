@@ -17,10 +17,13 @@ fetch/parse logs go to stderr, so a run's stderr capture (the evidence
 Completeness is proven by those raw-export gates only — never is_complete
 and never a log substring. The date steps back one day at a time (up to 30)
 while get_index raises ValueError ("no price lists for that date"); that is
-the only exception allowed to trigger a step-back, and no broad fallback
-swallows anything else. Mirrors the salus/vzz/zadar scratch_counts pattern
-(evidence/salus-436). The robots.txt gate is active (the adapters'
-fetch_polite path) and each host is throttled at the crawler's
+the only exception allowed to trigger a step-back. When the adapters report
+dropped bad-date links (Astra #695 — a file for the date exists but its
+stamp is unreadable), the run fails closed instead of stepping back onto
+another day's data, and no broad fallback swallows anything else. Mirrors
+the salus/vzz/zadar scratch_counts pattern (evidence/salus-436). The
+robots.txt gate is active (the adapters' fetch_polite path) and each host
+is throttled at the crawler's
 REQUEST_DELAY. No chain-specific adapter imports: the chain is resolved
 through crawler.crawl.CRAWLERS and the entry shape is handled generically,
 so lepes (string store ids) and dvorzak (Store objects) both work.
@@ -34,6 +37,7 @@ import argparse
 import csv
 import datetime
 import logging
+import re
 import shutil
 import sys
 from typing import Any, cast
@@ -43,6 +47,21 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
 from crawler.cli.daily import Counts, Paths, count_rows  # noqa: E402
 from crawler.crawl import CRAWLERS, crawl_chain  # noqa: E402
+
+
+_BAD_DATE_LINKS_RE = re.compile(r"bad-date links: (\d+)")
+
+
+def _published_no_lists(exc: ValueError) -> bool:
+    """Whether the ValueError says the date truly published no lists.
+
+    The adapters append "bad-date links: N" when links whose file-name
+    stamp is not a real calendar date were dropped (Astra #695): the
+    date's file may exist with an unreadable stamp, so stepping back
+    would measure a different day's data and report success on it.
+    """
+    m = _BAD_DATE_LINKS_RE.search(str(exc))
+    return m is None or m.group(1) == "0"
 
 
 def listed_store_ids(entries: list[Any]) -> list[str]:
@@ -109,7 +128,16 @@ def main(argv: list[str]) -> int:
         try:
             entries = crawler.get_index(day)
             break
-        except ValueError:
+        except ValueError as exc:
+            if not _published_no_lists(exc):
+                # Astra #695: the date's file(s) exist but carry an
+                # unreadable stamp; stepping back would measure another
+                # day's data and report success on it. Fail closed.
+                print(
+                    f"{args.chain}: price-list link(s) for {day} rejected "
+                    f"for bad-date stamp; not stepping back"
+                )
+                return 1
             # The only narrow step-back: the date published no lists.
             day -= datetime.timedelta(days=1)
     if entries is None:

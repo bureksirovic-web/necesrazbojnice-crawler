@@ -8,16 +8,20 @@ Two halves:
    tests/test_lepes.py through LepesCrawler (no substring/prefix-only
    assertion). Dvoržak: the real live-index URLs (robots-checked
    2026-12-18) for 003 (the census REAL_URL), 006 and 007 parse through
-   DvorzakCrawler to the exact store IDs 003/006/007, and row 10717 keeps
-   the published file metadata Gandhijeva 3/Zagrebsusedgrad/10090 with
-   blank coordinates (the census's Gandhijeva 1-3/10000 disagrees; the row
-   is not normalized — see evidence/pharmacy-geo-464b/provenance.txt).
+   DvorzakCrawler to the exact store IDs 003/006/007; row 10717 keeps the
+   published file metadata Gandhijeva 3/10090 with the city canonicalized
+   to Zagreb (the published blob reads ZAGREBSUSEDGRAD; 10090 is a Zagreb
+   postcode zone and every other dvorzak row and the census say Zagreb,
+   #694) and blank coordinates (the census's Gandhijeva 1-3/10000
+   disagrees — see evidence/pharmacy-geo-464b/provenance.txt).
 
 2. The #464b staging script (evidence/pharmacy-geo-464b/scratch_counts.py)
    gates a production crawl_chain export offline: success copies the gated
    CSVs to --out with the final counts line; a partial download fails the
    raw store-ID set gate; a date with no published lists steps back one day
-   (the only ValueError-triggered step-back); thirty empty dates give up.
+   (the only ValueError-triggered step-back); a file for the date whose
+   stamp is unreadable fails the run closed instead of stepping back onto
+   another day's data (Astra #695); thirty empty dates give up.
    All network paths are mocked at the adapters' fetch boundary with the
    real fixtures; all script output goes to tmp_path.
 
@@ -29,6 +33,7 @@ the 2026-12-13 measurement, unchanged by this PR.
 import csv
 import datetime
 import importlib.util
+import io
 import re
 from pathlib import Path
 
@@ -123,8 +128,8 @@ def test_dvorzak_007_row_keeps_published_file_metadata():
     assert store is not None
     assert store.store_id == "007"
     # The published file blob GANDHIJEVA310090ZAGREBSUSEDGRADHRVATSKA
-    # parses to this; the census's Gandhijeva 1-3/10000 disagrees and the
-    # row is NOT normalized to it (provenance.txt).
+    # parses to this; the census's Gandhijeva 1-3/10000 disagrees (street
+    # and zipcode are NOT normalized to it, provenance.txt).
     assert store.street_address == "Gandhijeva 3"
     assert store.city == "Zagrebsusedgrad"
     assert store.zipcode == "10090"
@@ -134,12 +139,68 @@ def test_dvorzak_007_row_keeps_published_file_metadata():
     row = rows[0]
     assert row["id"] == "10717"
     assert row["address"] == "Gandhijeva 3"
-    assert row["city"] == "Zagrebsusedgrad"
+    # The row canonicalizes the city the blob mangles: 10090 is a Zagreb
+    # postcode zone, every other dvorzak row and the census say Zagreb,
+    # and "Zagrebsusedgrad" is not shopper-findable (#694, Luna BLOCK).
+    assert row["city"] == "Zagreb"
     assert row["zipcode"] == "10090"
     # Blank coordinates: no OSM candidate (unresolved.txt), #93 never
     # invented.
     assert row["lat"] == ""
     assert row["lon"] == ""
+
+
+# --- issue #464 guide: schema, LF and coordinate constraints --------------
+
+
+def test_rows_schema_unique_lf():
+    """Guide: header exact, ids unique and > 10711, LF only,
+    (chain_code, code) unique; the appended rows carry exactly 10 columns.
+
+    Scope: the blank-id legacy rows and the 78 pre-existing tommy
+    (chain, code) dups are out of #464b's scope (reviewer at c8ba7f62),
+    so id uniqueness covers the numeric ids and pair uniqueness covers
+    the #464b chains plus every appended row file-wide.
+    """
+    raw = STORES_CSV.read_bytes()
+    assert b"\r" not in raw, "stores.csv must be LF-only (grep -c $'\\r' == 0)"
+    text = raw.decode("utf-8")
+    rows = list(csv.reader(io.StringIO(text)))
+    header = "id,chain_code,code,type,address,city,zipcode,lat,lon,phone".split(",")
+    assert rows[0] == header, "header must be exact"
+    body = rows[1:]
+    numeric = [row for row in body if row[0].strip().isdigit()]
+    ids = [row[0] for row in numeric]
+    assert len(ids) == len(set(ids)), "numeric ids must be unique"
+    appended = [row for row in numeric if int(row[0]) > 10711]
+    assert appended, "the #464b appended row(s) must exist"
+    scoped = [(row[1], row[2]) for row in body if row[1] in ("lepes", "dvorzak")]
+    assert len(scoped) == len(set(scoped)), "(chain_code, code) must be unique"
+    all_pairs = [(row[1], row[2]) for row in body]
+    for row in appended:
+        pair = (row[1], row[2])
+        assert all_pairs.count(pair) == 1, f"appended pair not unique: {pair}"
+        assert len(row) == 10, f"appended row must carry 10 columns: {row}"
+
+
+def test_rows_coordinates_in_croatia_or_blank():
+    """Guide: the appended rows carry coordinates inside Croatia
+    (lat 42.4-46.6, lon 13.4-19.5) or both blank (#93: never invented)."""
+    with open(STORES_CSV, newline="", encoding="utf-8") as f:
+        rows = [
+            row
+            for row in csv.DictReader(f)
+            if row["id"].strip().isdigit() and int(row["id"]) > 10711
+        ]
+    assert rows, "the #464b appended row(s) must exist"
+    for row in rows:
+        lat, lon = row["lat"], row["lon"]
+        if lat == "" and lon == "":
+            # Unverified: logged in evidence/.../unresolved.txt (#93).
+            continue
+        assert lat != "" and lon != "", f"half-set coordinates: {row}"
+        assert 42.4 <= float(lat) <= 46.6, f"lat outside Croatia: {row}"
+        assert 13.4 <= float(lon) <= 19.5, f"lon outside Croatia: {row}"
 
 
 # --- EXPECTED: lepes pinned to the measured counts file -------------------
@@ -337,6 +398,62 @@ def test_scratch_counts_steps_back_one_day_on_empty_date(
     out = capsys.readouterr().out
     assert "measured date: 2026-12-11" in out
     assert (out_dir / "stores.csv").is_file()
+
+
+def test_scratch_counts_bad_stamp_file_fails_instead_of_stepping_back(
+    tmp_path: Path, capsys, monkeypatch
+):
+    # Astra #695: the requested date 2026-12-12 DID publish its 007 list,
+    # but the file name carries an unreadable stamp (20261312, month 13),
+    # so parse_index drops the link at debug level. The broad ValueError
+    # step-back then measured 2026-12-11's single list and reported success
+    # on stale data, silently dropping the whole 007 branch. The run must
+    # fail closed instead of stepping back.
+    monkeypatch.setattr(DvorzakCrawler, "REQUEST_DELAY", 0)
+    bad_stamp_url = (
+        "https://www.ljekarne-dvorzak.hr/wp-content/uploads/ji-cjenici/"
+        "7%20-%20Zagreb%20Gajnice/"
+        "21981372220_007_GANDHIJEVA310090ZAGREBSUSEDGRADHRVATSKA_004_ROBA_0008_"
+        "20261312_0700.xml"
+    )
+    index_html = (
+        f'<a href="{dvorzak_fixtures.REAL_URL}">list</a>\n'
+        f'<a href="{bad_stamp_url}">list</a>'
+    )
+    fixture_bytes = dvorzak_fixtures.FIXTURE.read_bytes()
+
+    def fake_fetch_text(self, url, **kwargs):
+        if url.endswith("/robots.txt"):
+            return ROBOTS_ALLOW
+        assert url == DvorzakCrawler.INDEX_URL
+        return index_html
+
+    def fake_fetch_binary(self, url, fp, **kwargs):
+        assert url == dvorzak_fixtures.REAL_URL
+        fp.write(fixture_bytes)
+
+    monkeypatch.setattr(DvorzakCrawler, "fetch_text", fake_fetch_text)
+    monkeypatch.setattr(DvorzakCrawler, "fetch_binary", fake_fetch_binary)
+
+    scratch_dir = tmp_path / "scratch"
+    out_dir = tmp_path / "out"
+    rc = scratch.main(
+        [
+            "dvorzak",
+            "--date",
+            "2026-12-12",
+            "--scratch",
+            str(scratch_dir),
+            "--out",
+            str(out_dir),
+        ]
+    )
+    assert rc == 1
+    out = capsys.readouterr().out
+    # No step-back onto the stale 2026-12-11 measurement.
+    assert "measured date: 2026-12-11" not in out
+    assert "bad-date" in out
+    assert not out_dir.exists()
 
 
 def test_scratch_counts_gives_up_after_thirty_empty_dates(
