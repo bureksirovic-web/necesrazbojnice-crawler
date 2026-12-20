@@ -1688,3 +1688,36 @@ def test_reader_never_serves_conflicting_or_chained_rows(offers, extra):
         (*extra[:1], extra[1], extra[2], "[]", "plodine", "[]"),
     )
     assert asyncio.run(_load_v2()._alias_listings([SCAN.ean, CARTON.ean], None)) == []
+
+
+def test_snapshot_survives_any_failed_read_and_shares_across_child_tasks(v2_dsn):
+    # Nano #638 round 2 (#693/#699): inside the pinned snapshot an optional
+    # read that fails WITHOUT being marked recoverable (fetchrow / fetchval, or
+    # any caller that merely catches the error) must not abort the snapshot,
+    # and child tasks (gather / TaskGroup copy the context) must not drive the
+    # one connection concurrently ("another operation is in progress").
+    async def scenario():
+        db = ReadOnlyDatabase(v2_dsn)
+        await db.connect()
+        try:
+            async with db.repeatable_read():
+                for call in (db.fetch, db.fetchrow, db.fetchval):
+                    with pytest.raises(asyncpg.PostgresError):
+                        await call("SELECT * FROM cjena.ean_alias_missing_xyz")
+                    assert await db.fetchval("SELECT 1") == 1
+
+                async def run_one(n):
+                    row = await db.fetchrow("SELECT $1::int AS n", n)
+                    return row["n"]
+
+                got = await asyncio.gather(*(run_one(n) for n in range(8)))
+                assert got == list(range(8))
+                # every task sees the one pinned transaction
+                pids = await asyncio.gather(
+                    *(db.fetchval("SELECT pg_backend_pid()") for _ in range(4))
+                )
+                assert len(set(pids)) == 1
+        finally:
+            await db.close()
+
+    asyncio.run(scenario())

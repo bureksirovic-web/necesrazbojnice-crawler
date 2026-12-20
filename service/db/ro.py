@@ -27,12 +27,13 @@ read-only" is enforced by the code surface, not by review alone.
 
 from __future__ import annotations
 
+import asyncio
 import logging
-import os
 import re
 from collections.abc import AsyncIterator, Sequence
-from contextlib import asynccontextmanager, nullcontext
+from contextlib import asynccontextmanager
 from contextvars import ContextVar
+from dataclasses import dataclass, field
 from typing import Any
 
 import asyncpg
@@ -83,6 +84,14 @@ def assert_public_safe_dsn(dsn: str) -> None:
         )
 
 
+@dataclass(eq=False)
+class _Pin:
+    """The connection one request pinned, shared with its child tasks."""
+
+    conn: asyncpg.Connection
+    lock: asyncio.Lock = field(default_factory=asyncio.Lock)
+
+
 class ReadOnlyDatabase:
     """A minimal read-only asyncpg pool with a server-side statement timeout."""
 
@@ -101,12 +110,7 @@ class ReadOnlyDatabase:
         self.max_size = max_size
         self.application_name = application_name
         self._pool: asyncpg.Pool | None = None
-        self._snapshot: ContextVar[asyncpg.Connection | None] = ContextVar(
-            "read_snapshot", default=None
-        )
-        self._pinned = ContextVar[asyncpg.Connection | None](
-            "v2_snapshot", default=None
-        )
+        self._pinned = ContextVar["_Pin | None"]("v2_snapshot", default=None)
 
     def _server_settings(self) -> dict[str, str]:
         """Per-connection GUCs handed to every pool connection."""
@@ -131,13 +135,6 @@ class ReadOnlyDatabase:
             # Keep the fixed eight-term staple statement in asyncpg's bounded
             # cache. Its shared search predicates exceed the 15 KiB default.
             max_cacheable_statement_size=64 * 1024,
-            # Luna #640 r2: keep asyncpg's 60 s default for live requests so a
-            # unavailable PostgreSQL fails fast, but loaded CI runners need a
-            # longer connect window (the postgres service container can exceed
-            # 60 s under load — tests/test_search_trgm.py and
-            # tests/test_stage2_exact_carts.py timed out on 2026-12-16 CI).
-            # Connect only — statement_timeout still bounds every query.
-            timeout=180 if os.environ.get("CI") else 60,
             server_settings=self._server_settings(),
         )
 
@@ -157,54 +154,49 @@ class ReadOnlyDatabase:
 
     @asynccontextmanager
     async def repeatable_read(self) -> AsyncIterator[None]:
-        """Pin sequential reads in this task to one read-only snapshot.
+        """Pin this request's reads to ONE read-only snapshot connection.
 
-        Reentrant (issues #693/#699): when a snapshot is ALREADY pinned in
-        this task (an outer ``repeatable_read()`` or ``snapshot()``), the
-        nested entry reuses that connection instead of acquiring a second
-        pool connection. One request then services every read — prices,
-        aliases, history, packs, topology — from ONE snapshot, so an import
-        committing between reads cannot mix two views within one request.
+        Reentrant (issues #693/#699): a nested entry reuses the pinned
+        connection instead of acquiring a second pool connection, so one
+        request services prices, aliases, history, packs and topology from
+        one snapshot.
+
+        Task-safe: child tasks created inside the block (``gather``,
+        ``TaskGroup``) inherit the pin through their copied context; the pin's
+        lock serialises their statements on the one connection (asyncpg allows
+        one operation at a time), and every statement runs behind a savepoint,
+        so an optional read that fails (missing table, timeout) cannot abort
+        the snapshot for the reads that follow.
         """
-        if self._snapshot.get() is not None or self._pinned.get() is not None:
+        if self._pinned.get() is not None:
             yield
             return
         async with self._require_pool().acquire() as conn:
             async with conn.transaction(isolation="repeatable_read", readonly=True):
-                token = self._snapshot.set(conn)
-                try:
-                    yield
-                finally:
-                    self._snapshot.reset(token)
-
-    @asynccontextmanager
-    async def snapshot(self):
-        """Pin this task's sequential reads, including nested helpers, to one snapshot.
-
-        Reentrant like ``repeatable_read()`` (issues #693/#699): an already
-        pinned connection is reused, never re-acquired.
-        """
-        if self._snapshot.get() is not None or self._pinned.get() is not None:
-            yield
-            return
-        async with self._require_pool().acquire() as conn:
-            async with conn.transaction(isolation="repeatable_read", readonly=True):
-                token = self._pinned.set(conn)
+                token = self._pinned.set(_Pin(conn))
                 try:
                     yield
                 finally:
                     self._pinned.reset(token)
 
-    def _connection(self):
-        conn = self._snapshot.get() or self._pinned.get()
-        return nullcontext(conn) if conn is not None else self._require_pool().acquire()
+    snapshot = repeatable_read
+
+    @asynccontextmanager
+    async def _connection(self):
+        pin = self._pinned.get()
+        if pin is None:
+            async with self._require_pool().acquire() as conn:
+                yield conn, False
+            return
+        async with pin.lock:
+            yield pin.conn, True
 
     async def fetch(
         self,
         query: str,
         *args: Any,
         set_config: Sequence[tuple[str, str]] = (),
-        recoverable: bool = False,
+        recoverable: bool = True,
     ) -> list[asyncpg.Record]:
         """SELECT rows, optionally with transaction-local GUC overrides.
 
@@ -214,17 +206,12 @@ class ReadOnlyDatabase:
         can never leak to the next query on the same pooled connection.
         The pool's ``default_transaction_read_only=on`` still applies, and
         the rollback keeps this method read-only by construction — it is
-        not a general execute path. Within a repeatable-read snapshot,
-        ``recoverable`` isolates an optional query behind a savepoint.
+        not a general execute path. Inside a pinned snapshot every statement
+        runs behind a savepoint (``recoverable``, default on).
         """
-        async with self._connection() as conn:
+        async with self._connection() as (conn, pinned):
             if not set_config:
-                # Roll back a failed optional query to a savepoint so the
-                # caller can continue reading from the same snapshot.
-                if (
-                    recoverable
-                    and (self._snapshot.get() or self._pinned.get()) is not None
-                ):
+                if pinned and recoverable:
                     async with conn.transaction():
                         return await conn.fetch(query, *args)
                 return await conn.fetch(query, *args)
@@ -249,9 +236,15 @@ class ReadOnlyDatabase:
                     )
 
     async def fetchrow(self, query: str, *args: Any) -> asyncpg.Record | None:
-        async with self._connection() as conn:
+        async with self._connection() as (conn, pinned):
+            if pinned:
+                async with conn.transaction():
+                    return await conn.fetchrow(query, *args)
             return await conn.fetchrow(query, *args)
 
     async def fetchval(self, query: str, *args: Any) -> Any:
-        async with self._connection() as conn:
+        async with self._connection() as (conn, pinned):
+            if pinned:
+                async with conn.transaction():
+                    return await conn.fetchval(query, *args)
             return await conn.fetchval(query, *args)
