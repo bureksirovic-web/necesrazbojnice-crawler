@@ -171,8 +171,13 @@ class HocuKnjiguCrawler(BaseCrawler):
     def keep_row(self, row: dict[str, str]) -> bool:
         # The placeholder row (Šifra 100000) carries prices but is not a
         # product. Its name was whitespace-only until the 2026-12-19 files
-        # (which name it "tian"), so the Šifra identifies it.
-        if (row.get("Šifra artikla") or row.get("Šifra robe") or "") == "100000":
+        # (which name it "tian"), so the Šifra identifies it. The base
+        # parser strips product_id before synthesizing the barcode, so the
+        # guard must compare the STRIPPED Šifra: a padded "100000 " would
+        # otherwise pass and the "tian" placeholder (5,31) would be
+        # imported as a product with barcode hocu_knjigu:100000.
+        sifra = (row.get("Šifra artikla") or row.get("Šifra robe") or "").strip()
+        if sifra == "100000":
             return False
         name = row.get("Naziv proizvoda") or row.get("Naziv robe") or ""
         return bool(name.strip())
@@ -217,7 +222,13 @@ class HocuKnjiguCrawler(BaseCrawler):
         entries: list[tuple[str, str, str]] = []
         for heading in section.find_all("h3"):
             m = self.STORE_HEADING.match(heading.get_text(" ", strip=True))
-            link = heading.find_next("a", href=True)
+            # Scope the link to this store's own block: find_next scans the
+            # rest of the document, so a block without an anchor would
+            # borrow the next store's CSV URL. Each block is the wrapper
+            # holding the <h3> and its single "Preuzmi CSV" link (both
+            # index shapes measured 2026-12-08 and 2026-12-20).
+            block = heading.find_parent()
+            link = block.find("a", href=True) if isinstance(block, Tag) else None
             if m is None or not isinstance(link, Tag):
                 logger.warning(
                     f"Skipping unrecognized store block {heading.get_text()!r}"

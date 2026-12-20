@@ -150,6 +150,33 @@ def test_keep_row_new_format(crawler: HocuKnjiguCrawler):
     )
 
 
+def test_keep_row_padded_placeholder(crawler: HocuKnjiguCrawler):
+    # The base parser strips product_id before barcode synthesis
+    # (base.py _field_specs), so keep_row must compare the STRIPPED Šifra:
+    # a padded "100000 " otherwise passes the guard and the "tian"
+    # placeholder (5,31) is imported as a product with the synthesized
+    # barcode hocu_knjigu:100000.
+    assert crawler.keep_row({"Naziv robe": "tian", "Šifra robe": "100000 "}) is False
+    assert crawler.keep_row({"Naziv robe": "tian", "Šifra artikla": " 100000"}) is False
+    # A padded real ID is not the placeholder.
+    assert crawler.keep_row({"Naziv robe": "Boka", "Šifra robe": "100001 "}) is True
+
+
+def test_padded_placeholder_row_not_parsed(crawler: HocuKnjiguCrawler):
+    # End-to-end: padding the placeholder row's Šifra in the real new-format
+    # fixture must not add the "tian" row to the parsed products.
+    text = load_fixture(NEW_FIXTURE)
+    header, *rows = text.splitlines()
+    columns = header.split(";")
+    sifra_at = columns.index("Šifra robe")
+    padded = rows[0].split(";")
+    padded[sifra_at] = f"{padded[sifra_at]} "
+    rows[0] = ";".join(padded)
+    products = crawler.parse_csv("\n".join([header, *rows]), delimiter=";")
+    assert len(products) == 152
+    assert all(p.product != "tian" for p in products)
+
+
 def test_parse_new_format_fixture(crawler: HocuKnjiguCrawler):
     """The 2026-12-19 format: renamed columns, Bazna cijena, no Dostupnost.
 
@@ -171,11 +198,21 @@ def test_parse_new_format_fixture(crawler: HocuKnjiguCrawler):
     assert first.anchor_price == Decimal("35.84")
     # The new format publishes no availability column.
     assert first.available is None
+    # "Cijena za jedinicu mjere" is empty on every row of the fixture
+    # (measured), so unit_price must equal the published price.
+    for product in products:
+        assert product.unit_price == product.price
 
     da = [p for p in products if p.special_price is not None]
     assert len(da) == 3
     # As before: on a DA row the published price IS the sale price.
     assert all(p.special_price == p.price for p in da)
+    # The exact published DA prices, so an incorrect price mapping fails.
+    assert [p.price for p in da] == [
+        Decimal("6.37"),
+        Decimal("1.22"),
+        Decimal("5.04"),
+    ]
     # "Bazna cijena" carries the pre-sale price on DA rows.
     assert [p.anchor_price for p in da] == [
         Decimal("10.62"),
@@ -184,12 +221,11 @@ def test_parse_new_format_fixture(crawler: HocuKnjiguCrawler):
     ]
 
 
-def test_index_details_markup(crawler: HocuKnjiguCrawler):
+def test_index_details_markup(crawler: HocuKnjiguCrawler, monkeypatch):
     # The redesigned index (measured 2026-12-20) puts the day id on the
     # <h2> inside a <details>, not on a section[aria-labelledby]. The
     # evidence page carries the full blocks of 2026-12-19 and 2026-12-18.
     html = INDEX_NEW.read_text(encoding="utf-8")
-    monkeypatch = pytest.MonkeyPatch()
     monkeypatch.setattr(crawler, "fetch_text", lambda url, **kw: html)
     entries = crawler.get_index(date(2026, 12, 19))
     assert len(entries) == 12
@@ -215,6 +251,36 @@ def test_index_details_markup(crawler: HocuKnjiguCrawler):
     assert len(crawler.get_index(date(2026, 12, 18))) == 12
     with pytest.raises(ValueError, match="No Hoću knjigu price lists listed"):
         crawler.get_index(date(2026, 12, 20))
+
+
+def test_index_link_scoped_to_store_block(crawler: HocuKnjiguCrawler, monkeypatch):
+    # A store block without an anchor must not borrow the NEXT block's CSV
+    # URL: find_next("a") scans the rest of the document, so P07 would be
+    # assigned P08's file and get_store_prices would give P08's prices to
+    # P07. Blocks are the per-store <div> wrappers of the evidence page.
+    html = (
+        "<html><body><details><summary>"
+        '<h2 id="day-20261219">2026-12-19</h2></summary><div>'
+        '<div class="py-4">'
+        "<h3>PRODAVAONICA: AVENIJAVHOLJEVCA62, "
+        "ZAGREBSLOBO&#x160;TINA (P07)</h3>"
+        "<ul><li><span>P07_ROBA_01_20261219_0730.CSV</span></li></ul>"
+        "</div>"
+        '<div class="py-4">'
+        "<h3>PRODAVAONICA: GAJEVA17, VARA&#x17D;DIN (P08)</h3>"
+        '<ul><li><a href="/HocuKnjigu/media/Cjenici/cjenici/2026-12-19/'
+        'P08_ROBA_01_20261219_0730.CSV">Preuzmi CSV</a></li></ul>'
+        "</div>"
+        "</div></details></body></html>"
+    )
+    monkeypatch.setattr(crawler, "fetch_text", lambda url, **kw: html)
+    entries = crawler.get_index(date(2026, 12, 19))
+    # P07 (no anchor in its own block) is skipped, not given P08's URL.
+    assert [code for code, _, _ in entries] == ["P08"]
+    assert entries[0][2] == (
+        "https://hocuknjigu.hr/HocuKnjigu/media/Cjenici/cjenici/"
+        "2026-12-19/P08_ROBA_01_20261219_0730.CSV"
+    )
 
 
 def test_barcode_fallback_for_unnamed_barcode_rows(crawler: HocuKnjiguCrawler):
