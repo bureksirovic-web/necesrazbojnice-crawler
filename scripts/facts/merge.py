@@ -32,13 +32,14 @@ import asyncio
 import csv
 import hashlib
 import json
+import os
 import re
 import sys
 from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
 from typing import Any
-from urllib.parse import parse_qsl, urlsplit
+from urllib.parse import parse_qsl, quote, urlsplit
 
 
 REPO = Path(__file__).resolve().parents[2]
@@ -51,6 +52,54 @@ OVERRIDES = REPO / "data" / "facts_overrides.tsv"
 DEFAULT_QWEN_DIR = JOB / "facts-20261213"
 STAGING_DB = "cjena_stage_grocery"
 STAGING_DSN = f"postgresql:///{STAGING_DB}?host=/run/postgresql"
+
+
+CREDENTIAL_NAME = "importer-db-password.cred"
+PROD_DSN = "postgresql://cjena_rw@127.0.0.1:5432/cjena"
+
+
+def credential_password() -> str | None:
+    """Writer password from the systemd credential, never from env/argv/files
+    this code writes. None when the credential is not delivered."""
+    cred_dir = os.environ.get("CREDENTIALS_DIRECTORY")
+    if not cred_dir:
+        return None
+    try:
+        return (Path(cred_dir) / CREDENTIAL_NAME).read_text("utf-8").strip() or None
+    except OSError:
+        return None
+
+
+def production_dsn(parser: argparse.ArgumentParser, dsn: str | None) -> str:
+    """Production DSN = password-free URI + the systemd credential.
+
+    A DSN carrying a password (argv or env) is refused; a missing credential
+    fails closed. Messages never echo the DSN or the password."""
+    raw = dsn or PROD_DSN
+    userinfo = raw.split("//", 1)[-1].rsplit("@", 1)[0] if "@" in raw else ""
+    if ":" in userinfo:
+        parser.error(
+            "--prod refuses a DSN that carries a password; the writer password "
+            f"comes only from the systemd credential {CREDENTIAL_NAME}"
+        )
+    try:
+        uri = urlsplit(raw)
+        port = uri.port
+    except ValueError:
+        parser.error("invalid PostgreSQL URI")
+    password = credential_password()
+    if not password:
+        parser.error(
+            f"missing systemd credential {CREDENTIAL_NAME} "
+            "(start through cjena-facts.service with LoadCredentialEncrypted=)"
+        )
+    user = quote(uri.username or "cjena_rw", safe="")
+    host = uri.hostname or "127.0.0.1"
+    if ":" in host:
+        host = f"[{host}]"
+    port = f":{port}" if port else ""
+    netloc = f"{user}:{quote(password, safe='')}@{host}{port}"
+    return uri._replace(netloc=netloc).geturl()
 
 
 def check_target(parser: argparse.ArgumentParser, dsn: str, prod: bool) -> str:
@@ -675,7 +724,7 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         description=__doc__.splitlines()[0], allow_abbrev=False
     )
-    parser.add_argument("--dsn", default=STAGING_DSN)
+    parser.add_argument("--dsn", help="PostgreSQL URI (default staging)")
     parser.add_argument("--prod", action="store_true")
     parser.add_argument(
         "--qwen-dir", type=Path, help="directory with kind_qwen_YYYYMMDD.tsv files"
@@ -705,6 +754,10 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--no-pack", action="store_true")
     args = parser.parse_args(argv)
 
+    if args.prod:
+        args.dsn = production_dsn(parser, args.dsn)
+    elif args.dsn is None:
+        args.dsn = STAGING_DSN
     database = check_target(parser, args.dsn, args.prod)
     directory, overrides = artifact_paths(
         parser, database, args.qwen_dir or (args.qwen.parent if args.qwen else None)

@@ -30,7 +30,6 @@ import argparse
 import hashlib
 import inspect
 import json
-import os
 import sys
 from datetime import date, datetime, timezone
 from pathlib import Path
@@ -668,18 +667,13 @@ def refresh(
     return __import__("asyncio").run(_arefresh(db, now=now, qwen_dir=qwen_dir))
 
 
-def _resolve_dsn() -> str | None:
-    """Writer URI supplied by the production unit's EnvironmentFile."""
-    return os.environ.get("CJENA_DSN") or os.environ.get("DB_DSN")
-
-
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(prog="scripts.facts.refresh", allow_abbrev=False)
     ap.add_argument("--dsn", help="PostgreSQL URI (default staging)")
     ap.add_argument(
         "--prod",
         action="store_true",
-        help="require production DSN from --dsn or CJENA_DSN/DB_DSN",
+        help="production: password-free DSN plus the systemd credential",
     )
     ap.add_argument(
         "--qwen",
@@ -692,20 +686,14 @@ def main(argv: list[str] | None = None) -> int:
         help="overlay directory (.database must name the target outside grocery staging)",
     )
     args = ap.parse_args(argv)
-    if args.dsn is None:
-        # Luna #626: the production unit's EnvironmentFile supplies the writer
-        # DSN (CJENA_DSN/DB_DSN). When present it IS the target — default to it
-        # and treat it as production; fall back to grocery staging only when no
-        # production DSN is set. Previously a manual ``refresh.main([])``
-        # ignored the env DSN and silently refreshed staging.
-        env_dsn = _resolve_dsn()
-        if env_dsn:
-            args.dsn = env_dsn
-            args.prod = True
-        else:
-            args.dsn = merge.STAGING_DSN
-    if not args.dsn:
-        ap.error("--prod requires a writer DSN")
+    if args.dsn is None and not args.prod and merge.credential_password():
+        # The production unit delivers the writer credential: a bare run with
+        # it present targets production, never silently staging.
+        args.prod = True
+    if args.prod:
+        args.dsn = merge.production_dsn(ap, args.dsn)
+    elif args.dsn is None:
+        args.dsn = merge.STAGING_DSN
     database = merge.check_target(ap, args.dsn, args.prod)
     args.qwen_dir, override_path = merge.artifact_paths(ap, database, args.qwen_dir)
     if args.prod and (override_path is None or not override_path.is_file()):

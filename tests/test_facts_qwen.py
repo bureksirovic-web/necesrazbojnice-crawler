@@ -12,7 +12,6 @@ from pathlib import Path
 from unittest.mock import AsyncMock
 
 import pytest
-from dotenv import dotenv_values
 
 from scripts.ai0 import enrich_batch
 from scripts.facts import merge, qwen, refresh
@@ -415,11 +414,12 @@ def test_overlay_only_preserves_other_facts_and_every_pack(tmp_path, timer):
     assert run() == 0 and db.head_batch() == 9
 
 
-def _unit_env(service, tmp_path, dsn):
-    path = tmp_path / Path(service["EnvironmentFile"]).relative_to("/home/tomi")
-    path.parent.mkdir(parents=True)
-    path.write_text(f"CJENA_DSN={dsn}\n")
-    return {k: v for k, v in dotenv_values(path).items() if v}
+def _credential_dir(tmp_path, password="s3cret-Value/42"):
+    """A stand-in for $CREDENTIALS_DIRECTORY holding the writer credential."""
+    cred = tmp_path / "creds"
+    cred.mkdir()
+    (cred / merge.CREDENTIAL_NAME).write_text(password + "\n")
+    return cred
 
 
 @pytest.mark.parametrize("name", ["cjena-facts", "cjena-facts-qwen"])
@@ -436,8 +436,7 @@ def test_unit_entry_point(name, tmp_path):
         cmd[0] = shutil.which("uv") or cmd[0]
     env = {}
     if name == "cjena-facts":
-        # Load the required file and exercise startup up to the DSN guard.
-        env = _unit_env(service, tmp_path, merge.STAGING_DSN)
+        # No credential delivered: the unit's command must fail closed.
         cmd[cmd.index("--qwen-dir") + 1] = str(tmp_path)
     else:
         cmd.append("--help")
@@ -458,7 +457,7 @@ def test_unit_entry_point(name, tmp_path):
     )
     if name == "cjena-facts":
         assert result.returncode == 2, result.stderr
-        assert "--prod requires the cjena database" in result.stderr
+        assert "missing systemd credential importer-db-password.cred" in result.stderr
         return
     assert result.returncode == 0, result.stderr
     assert "scripts.facts.refresh" in result.stdout and "--qwen" in result.stdout
@@ -474,9 +473,13 @@ def test_production_unit_and_manual_default(monkeypatch, tmp_path):
     args = cmd[cmd.index("scripts.facts.refresh") + 1 :]
     assert args[:2] == ["--prod", "--qwen-dir"]
     args[2] = str(tmp_path)
-    prod = "postgresql://writer:fake@example.invalid/cjena"
-    for key, value in _unit_env(service, tmp_path, prod).items():
-        monkeypatch.setenv(key, value)
+    # #713: the unit delivers the writer password as a systemd credential only.
+    assert "EnvironmentFile" not in service
+    assert service["LoadCredentialEncrypted"].startswith(merge.CREDENTIAL_NAME + ":")
+    cred = _credential_dir(tmp_path)
+    prod = "postgresql://cjena_rw:s3cret-Value%2F42@127.0.0.1:5432/cjena"
+    monkeypatch.setenv("CREDENTIALS_DIRECTORY", str(cred))
+    monkeypatch.setenv("CJENA_DSN", "postgresql://env:ignored@example.invalid/cjena")
     monkeypatch.delenv("DB_DSN", raising=False)
     connect = AsyncMock(return_value=AsyncMock())
     monkeypatch.setattr(asyncpg, "connect", connect)
@@ -489,8 +492,8 @@ def test_production_unit_and_manual_default(monkeypatch, tmp_path):
     db._listings[0] = listing(101)
     run = refresh._arefresh
     monkeypatch.setattr(refresh, "_arefresh", lambda adapter, **kw: run(db, **kw))
-    # Luna #626 fix: with the production unit's env DSN present, even a bare
-    # manual run targets production (and still demands the bound overlay dir).
+    # With the writer credential delivered, even a bare manual run targets
+    # production (and still demands the bound overlay dir); env DSNs are ignored.
     with pytest.raises(SystemExit, match="2"):
         refresh.main([])
     assert refresh.main(["--qwen-dir", str(tmp_path)]) == 0
@@ -498,7 +501,7 @@ def test_production_unit_and_manual_default(monkeypatch, tmp_path):
     assert db.head_batch() == 8
     (fact,) = db.active_facts()
     assert (fact["leaf_id"], fact["source"]) == ("voce.banane", "review")
-    monkeypatch.delenv("CJENA_DSN")
+    monkeypatch.delenv("CREDENTIALS_DIRECTORY")
     for extra in ([], ["--dsn", merge.STAGING_DSN]):
         with pytest.raises(SystemExit, match="2"):
             refresh.main(args + extra)
@@ -532,12 +535,22 @@ def test_release_seed_matches_unit(tmp_path, monkeypatch):
     config = ConfigParser(interpolation=None)
     config.read("ops/systemd/cjena-facts.service")
     service = config["Service"]
-    assert service["EnvironmentFile"] in steps and "CJENA_DSN=" in steps
+    assert service["LoadCredentialEncrypted"] in steps
+    for banned in (
+        "EnvironmentFile",
+        "facts.env",
+        "PGPASSWORD",
+        "CJENA_DSN",
+        "systemd-creds",
+    ):
+        assert banned not in steps
     assert r"printf 'cjena\n'" in steps and "$dir/.database" in steps
+    monkeypatch.setenv("CREDENTIALS_DIRECTORY", str(_credential_dir(tmp_path)))
     seed = next(
         line for line in steps.splitlines() if " -m scripts.facts.merge " in line
     )
     args = shlex.split(seed.split(" -m scripts.facts.merge ")[1])
+    assert "--dsn" not in args  # no DSN, hence no password, on argv
     i = args.index("--qwen-dir") + 1
     assert f"dir={args[i]}" in steps
     assert f"--qwen-dir {args[i]}" in service["ExecStart"]
@@ -559,6 +572,7 @@ def test_release_seed_matches_unit(tmp_path, monkeypatch):
 
 
 def test_merge_bound_verified_overlay(tmp_path, monkeypatch):
+    monkeypatch.setenv("CREDENTIALS_DIRECTORY", str(_credential_dir(tmp_path)))
     (tmp_path / ".database").write_text("cjena\n")
     (tmp_path / "leaf.tsv").write_text(
         "product_id\tleaf\treview_status\n9584\t\tunknown\n"
@@ -776,3 +790,103 @@ def test_off_tags_change_residue_eligibility():
     pids = {r["product_id"] for r in qwen.residue(rows, excluded=set())}
     assert 1 not in pids  # OFF tag -> classified, not residue
     assert 2 in pids  # no OFF evidence -> no_match -> residue
+
+
+SECRET = "Zx9-sentinel/WRITER+pw=42"
+
+
+def _tree(root):
+    return [p for p in Path(root).rglob("*") if p.is_file()]
+
+
+def test_secret_never_written_or_logged(tmp_path, monkeypatch, capsys, caplog):
+    """#713: a secret-shaped writer password must reach only asyncpg.connect —
+    never a file this code writes, argv, stdout/stderr, logs or the env."""
+    import asyncpg
+
+    work = tmp_path / "work"
+    work.mkdir()
+    cred = _credential_dir(tmp_path, SECRET)
+    monkeypatch.chdir(work)
+    monkeypatch.setenv("TMPDIR", str(work))
+    monkeypatch.setenv("CREDENTIALS_DIRECTORY", str(cred))
+    for key in ("CJENA_DSN", "DB_DSN", "PGPASSWORD"):
+        monkeypatch.delenv(key, raising=False)
+    env_before = dict(__import__("os").environ)
+    databound = tmp_path / "bound"
+    databound.mkdir()
+    (databound / ".database").write_text("cjena\n")
+    (databound / "facts_overrides.tsv").write_text("product_id\tleaf\tsource\n")
+    (databound / "leaf.tsv").write_text("product_id\tleaf\treview_status\n")
+    (databound / "pack.tsv").write_text("chain_product_id\n")
+    seen = []
+
+    async def connect(dsn, *a, **kw):
+        seen.append(dsn)
+        raise OSError("connection refused")
+
+    monkeypatch.setattr(asyncpg, "connect", connect)
+    argv = ["--prod", "--qwen-dir", str(databound)]
+    with caplog.at_level("DEBUG"):
+        with pytest.raises(OSError):
+            refresh.main(argv)
+        with pytest.raises(OSError):
+            merge.main(argv)
+    assert len(seen) == 2 and all(
+        SECRET.replace("/", "%2F").replace("+", "%2B").replace("=", "%3D") in d
+        for d in seen
+    )
+    out = capsys.readouterr()
+    haystacks = [
+        out.out,
+        out.err,
+        caplog.text,
+        " ".join(argv),
+        repr(dict(__import__("os").environ)),
+    ]
+    encoded = SECRET.replace("/", "%2F")
+    assert not any(SECRET in h or encoded in h for h in haystacks)
+    assert dict(__import__("os").environ) == env_before
+    for path in _tree(work) + [p for p in _tree(databound)]:
+        assert SECRET not in path.read_text(errors="ignore"), path
+    assert not list(work.iterdir())
+
+
+def test_missing_credential_fails_closed(tmp_path, monkeypatch, capsys):
+    import asyncpg
+
+    monkeypatch.setattr(asyncpg, "connect", lambda *a: pytest.fail("connected"))
+    monkeypatch.setenv("CJENA_DSN", "postgresql://w:envpw@127.0.0.1/cjena")
+    for cred_dir in (None, str(tmp_path)):  # unset, and set but file absent
+        if cred_dir is None:
+            monkeypatch.delenv("CREDENTIALS_DIRECTORY", raising=False)
+        else:
+            monkeypatch.setenv("CREDENTIALS_DIRECTORY", cred_dir)
+        for entry in (refresh.main, merge.main):
+            with pytest.raises(SystemExit, match="2"):
+                entry(["--prod", "--qwen-dir", str(tmp_path)])
+            err = capsys.readouterr().err
+            assert "missing systemd credential importer-db-password.cred" in err
+            assert "envpw" not in err
+    # a password-bearing DSN is refused, and never echoed back
+    monkeypatch.setenv("CREDENTIALS_DIRECTORY", str(_credential_dir(tmp_path)))
+    with pytest.raises(SystemExit, match="2"):
+        refresh.main(["--prod", "--dsn", f"postgresql://w:{SECRET}@h/cjena"])
+    assert SECRET not in capsys.readouterr().err
+
+
+def test_repo_never_persists_credentials():
+    """Static guard: no unit, doc or code path writes a credential to an
+    env file, argv or the environment."""
+    root = Path(".")
+    unit = (root / "ops/systemd/cjena-facts.service").read_text()
+    assert "EnvironmentFile" not in unit and "facts.env" not in unit
+    assert "LoadCredentialEncrypted=importer-db-password.cred:" in unit
+    doc = (root / "docs/contracts/product-facts.md").read_text()
+    code = "".join(
+        (root / f"scripts/facts/{n}.py").read_text() for n in ("refresh", "merge")
+    )
+    for text in (unit, doc, code):
+        for banned in ("facts.env", "PGPASSWORD=", "systemd-creds decrypt"):
+            assert banned not in text, banned
+    assert 'environ.get("CJENA_DSN")' not in code and "DB_DSN" not in code

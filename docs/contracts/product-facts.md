@@ -58,11 +58,9 @@ For #622 and #625, Claude runs this once via rig-admin from the tagged checkout 
 set +x
 set -euo pipefail
 umask 077
-trap 'unset writer' EXIT
 src=${FACTS_INPUT:?production export required}
 dir=/home/tomi/.local/share/cjena/facts
-envfile=/home/tomi/.config/cjena/facts.env
-mkdir -p "$(dirname "$dir")" "$(dirname "$envfile")"
+mkdir -p "$(dirname "$dir")"
 mkdir -m 700 "$dir"
 install -m 600 "$src"/{leaf,pack,facts_overrides}.tsv "$dir/"
 printf 'cjena\n' > "$dir/.database"
@@ -75,12 +73,13 @@ GRANT INSERT ON cjena.product_facts, cjena.offer_pack TO cjena_rw;
 GRANT SELECT, INSERT, UPDATE ON cjena.facts_head TO cjena_rw;
 GRANT USAGE ON SEQUENCE cjena.facts_batch_id_seq TO cjena_rw;
 SQL
-writer=$(sudo /usr/local/sbin/rig-admin -- systemd-creds decrypt /etc/cjena/importer-db-password.cred)
-test -n "$writer"
-printf %s "$writer" | python3 -c 'import sys, urllib.parse as u; print("CJENA_DSN=postgresql://cjena_rw:" + u.quote(sys.stdin.read(), safe="") + "@127.0.0.1:5432/cjena")' > "$envfile"
-chmod 600 "$envfile"
-PGPASSWORD="$writer" uv run --frozen python -m scripts.facts.merge --prod --dsn postgresql://cjena_rw@127.0.0.1:5432/cjena --qwen-dir /home/tomi/.local/share/cjena/facts
-unset writer
+# The writer password is never decrypted into a shell variable, file or argv:
+# the seed runs as a transient unit that loads the encrypted credential, and
+# the code reads it from $CREDENTIALS_DIRECTORY (fails closed if absent).
+sudo /usr/local/sbin/rig-admin -- systemd-run --pipe --wait --collect \
+  -p User=tomi -p WorkingDirectory="$PWD" -p UMask=0077 \
+  -p LoadCredentialEncrypted=importer-db-password.cred:/etc/cjena/importer-db-password.cred \
+  /usr/bin/uv run --frozen python -m scripts.facts.merge --prod --qwen-dir /home/tomi/.local/share/cjena/facts
 systemctl --user link "$PWD/ops/systemd/cjena-facts.service" "$PWD/ops/systemd/cjena-facts.timer"
 systemctl --user daemon-reload
 systemctl --user start cjena-facts.service
