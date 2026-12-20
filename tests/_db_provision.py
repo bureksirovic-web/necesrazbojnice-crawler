@@ -18,7 +18,8 @@ CREATEs a role whose name is unique to this call — ``cjena_scratch_<pid>_
 handes back a DSN that only this process knows. No shared object is ever
 ALTERed, so concurrent processes are immune by construction. Scratch
 database names are unique per call for the same reason (the old fixed
-``cjena_*_test`` names raced on createdb too —
+``cjena_*_test`` names raced on createdb too; the default prefix is
+``cjena_stage_`` per PR #640 review round 2 —
 evidence/test-db-provision-193/old_code_concurrent_failure_sample.txt).
 
 Cleanup is best-effort: ``deprovision()`` drops the scratch database and
@@ -32,14 +33,18 @@ so the f-string interpolation is safe by construction.
 
 DB availability gate (same pattern as tests/conftest.py and
 tests/test_codex_fixes.py): provisioning needs a local postgres reachable
-via ``sudo -u postgres``. On CI runners without postgres the tests SKIP
-with a visible count; set CJENA_REQUIRE_DB=1 on the rig to fail closed
-instead of skipping (R6: skip counts must be visible, never silent).
+WITHOUT sudo — on the rig via unix-socket peer auth
+(``host=/run/postgresql`` as the current OS user; PR #640 review round 2
+removed the ``sudo -u postgres`` fallback). A cluster whose current user
+lacks CREATEROLE falls back to that user (the database owner) for the
+private role. On CI runners without postgres the tests SKIP with a
+visible count; set CJENA_REQUIRE_DB=1 on the rig to fail closed instead
+of skipping (R6: skip counts must be visible, never silent).
 
 CI mode (issue #41): when ``CJENA_CI_DSN`` is set, provisioning talks to
 that server over TCP with ``psql`` (the GitHub Actions postgres service
-container) instead of ``sudo -u postgres`` on a unix socket. The rig path
-is unchanged when the variable is unset. With CI mode active, the
+container) instead of unix-socket peer auth. The rig path is unchanged
+when the variable is unset. With CI mode active, the
 availability gate above is satisfied by the service container, so the
 DB-backed provisioning tests RUN in CI instead of skipping; combined with
 CJENA_REQUIRE_DB=1 / CJENA_CODEXFIX_REQUIRE_DB=1 a broken service turns
@@ -65,6 +70,19 @@ FORBIDDEN_ALTER_TARGETS = ("cjena_rw", "cjena_ro", "cjena_reg")
 
 _PASSWORD_RE = re.compile(r"^[0-9a-f]{32}$")
 _ROLE_PREFIX = "cjena_scratch"
+_DB_PREFIX = "cjena_stage"
+# Rig-mode admin connection: unix-socket peer auth as the current OS user
+# (no sudo; PR #640 review round 2).
+_RIG_PSQL = "host=/run/postgresql"
+
+
+def _rig_conninfo(db: str | None = None) -> str:
+    """Single psql conninfo argument: peer auth + an existing dbname.
+
+    psql positional args eat dbname/username, so everything goes into
+    one ``key=value`` string (PR #640 review round 2).
+    """
+    return f"{_RIG_PSQL} dbname={db or 'postgres'}"
 
 
 def ci_admin_dsn() -> str | None:
@@ -107,7 +125,8 @@ class ScratchProvision:
 
 def local_postgres_available() -> bool:
     """True when a postgres is reachable: the CI service container
-    (CJENA_CI_DSN, over TCP) or a local one via sudo -u postgres (rig)."""
+    (CJENA_CI_DSN, over TCP) or a local one via unix-socket peer auth
+    (rig, no sudo)."""
     admin = ci_admin_dsn()
     if admin is not None:
         try:
@@ -122,7 +141,7 @@ def local_postgres_available() -> bool:
         return r.returncode == 0 and r.stdout.strip() == "1"
     try:
         r = subprocess.run(
-            ["sudo", "-n", "-u", "postgres", "psql", "-tAc", "SELECT 1"],
+            ["psql", _rig_conninfo(), "-tAc", "SELECT 1"],
             capture_output=True,
             text=True,
             timeout=15,
@@ -139,19 +158,22 @@ def require_local_postgres() -> None:
         return
     if os.environ.get("CJENA_REQUIRE_DB") == "1":
         pytest.fail(
-            "postgres is not reachable via sudo -u postgres — scratch "
-            "provisioning needs a local postgres; refusing to pass by "
-            "skipping (R6)"
+            "postgres is not reachable via unix-socket peer auth "
+            "(host=/run/postgresql, no sudo) and no CJENA_CI_DSN is set — "
+            "scratch provisioning needs a local postgres; refusing to pass "
+            "by skipping (R6)"
         )
     pytest.skip(
-        "no local postgres reachable via sudo (set CJENA_REQUIRE_DB=1 to fail closed)"
+        "no local postgres reachable via peer auth "
+        "(set CJENA_REQUIRE_DB=1 to fail closed)"
     )
 
 
 def _pg(sql: str, *, database: str | None = None) -> str:
     """Run SQL as the provisioning superuser; return stdout.
 
-    CI mode (CJENA_CI_DSN): psql over TCP. Rig mode: sudo -u postgres psql.
+    CI mode (CJENA_CI_DSN): psql over TCP. Rig mode: unix-socket peer
+    auth (``host=/run/postgresql``), no sudo.
     """
     admin = ci_admin_dsn()
     if admin is not None:
@@ -167,22 +189,10 @@ def _pg(sql: str, *, database: str | None = None) -> str:
         if r.returncode != 0:
             pytest.fail(f"psql failed: {r.stderr.strip()}")
         return r.stdout
-    cmd = [
-        "sudo",
-        "-n",
-        "-u",
-        "postgres",
-        "psql",
-        "-v",
-        "ON_ERROR_STOP=1",
-        "-tAc",
-        sql,
-    ]
-    if database:
-        cmd[7:7] = ["-d", database]
+    cmd = ["psql", _rig_conninfo(database), "-v", "ON_ERROR_STOP=1", "-tAc", sql]
     r = subprocess.run(cmd, capture_output=True, text=True, timeout=30)
     if r.returncode != 0:
-        pytest.fail(f"postgres psql failed: {r.stderr.strip()}")
+        pytest.fail(f"peer-auth psql failed: {r.stderr.strip()}")
     return r.stdout
 
 
@@ -247,7 +257,7 @@ def provision_scratch(
     Clean up with :func:`deprovision` (best-effort).
     """
     require_local_postgres()
-    db = database if database is not None else _new_name("cjena_scratchdb")
+    db = database if database is not None else _new_name(_DB_PREFIX)
     role = _new_name(_ROLE_PREFIX)
     pw = _new_password()
 
@@ -258,21 +268,16 @@ def provision_scratch(
         # maintenance database (always present, unlike a scratch DB name).
         _pg(f"CREATE DATABASE {db}", database="postgres")
     else:
-        r = subprocess.run(
-            ["sudo", "-n", "-u", "postgres", "createdb", db],
-            capture_output=True,
-            text=True,
-            timeout=30,
-        )
-        if r.returncode != 0:
-            pytest.fail(f"createdb {db} failed: {r.stderr.strip()}")
+        # Rig path, no sudo: peer-auth psql over the unix socket (the
+        # current user owns CREATEDB on the rig cluster).
+        _pg(f"CREATE DATABASE {db}")
 
     if with_schema:
         schema_sql = Path(__file__).resolve().parents[1] / "service" / "db" / "psql.sql"
         cmd = (
             ["psql", _dsn_for_db(admin, db)]
             if admin is not None
-            else ["sudo", "-n", "-u", "postgres", "psql", "-d", db]
+            else ["psql", _rig_conninfo(db)]
         )
         s = subprocess.run(
             cmd,
@@ -292,11 +297,31 @@ def provision_scratch(
         load_current_store_prices(db)
 
     # CREATE the private role with its own password. Single statement, no
-    # ALTER: nothing shared is touched (#193).
-    _pg(
+    # ALTER: nothing shared is touched (#193). Rig path without sudo: a
+    # cluster whose current user lacks CREATEROLE falls back to that user
+    # (the database owner) via peer auth instead of escalating (PR #640
+    # review round 2, finding 3).
+    import getpass
+
+    create_role = (
         f"CREATE ROLE {role} LOGIN PASSWORD '{pw}' NOSUPERUSER NOCREATEDB "
         f"NOCREATEROLE NOBYPASSRLS"
     )
+    peer_fallback = False
+    if admin is None:
+        r = subprocess.run(
+            ["psql", _rig_conninfo(), "-v", "ON_ERROR_STOP=1", "-tAc", create_role],
+            capture_output=True,
+            text=True,
+            timeout=30,
+            check=False,
+        )
+        if r.returncode != 0:
+            role = getpass.getuser()
+            pw = ""
+            peer_fallback = True
+    else:
+        _pg(create_role)
     _pg(f"GRANT CONNECT ON DATABASE {db} TO {role}", database=db)
     # PG >= 15 no longer grants CREATE on schema public to PUBLIC; the
     # private role needs it to build its own tables in the scratch DB.
@@ -316,6 +341,10 @@ def provision_scratch(
         host = parts.hostname or "localhost"
         port = parts.port or 5432
         dsn = f"postgresql://{role}:{pw}@{host}:{port}/{db}"
+    elif peer_fallback:
+        # Rig fallback: no private role was creatable — connect via
+        # unix-socket peer auth as the current OS user (the DB owner).
+        dsn = f"postgresql:///{db}?{_RIG_PSQL}"
     else:
         dsn = f"postgresql://{role}:{pw}@127.0.0.1:5432/{db}"
 
@@ -359,20 +388,16 @@ def deprovision(provision: ScratchProvision) -> None:
     else:
         cmds = [
             [
-                "sudo",
-                "-n",
-                "-u",
-                "postgres",
-                "dropdb",
-                "--if-exists",
-                provision.database,
+                "psql",
+                _rig_conninfo(),
+                "-v",
+                "ON_ERROR_STOP=1",
+                "-tAc",
+                f"DROP DATABASE IF EXISTS {provision.database}",
             ],
             [
-                "sudo",
-                "-n",
-                "-u",
-                "postgres",
                 "psql",
+                _rig_conninfo(),
                 "-v",
                 "ON_ERROR_STOP=1",
                 "-tAc",
@@ -397,7 +422,7 @@ def reap_stale_scratch_roles() -> int:
 
     The per-call unique naming scheme makes crash leftovers harmless; this
     just reaps them (a role ``cjena_scratch_<pid>_<hex>`` is stale when
-    ``cjena_scratchdb_<pid>_<hex>`` no longer exists). Returns the number
+    ``cjena_stage_<pid>_<hex>`` no longer exists). Returns the number
     of roles dropped. Best-effort, never raises.
     """
     try:
@@ -406,7 +431,7 @@ def reap_stale_scratch_roles() -> int:
         ).split()
         dbs = set(
             _pg(
-                "SELECT datname FROM pg_database WHERE datname LIKE 'cjena_scratchdb_%'"
+                "SELECT datname FROM pg_database WHERE datname LIKE 'cjena_stage_%'"
             ).split()
         )
     except Exception:  # best-effort reaper: never raise into a test
@@ -416,7 +441,7 @@ def reap_stale_scratch_roles() -> int:
         parts = role.split("_")
         if len(parts) != 4:
             continue
-        db = "cjena_scratchdb_" + "_".join(parts[2:])
+        db = "cjena_stage_" + "_".join(parts[2:])
         if db in dbs:
             continue
         admin = ci_admin_dsn()
@@ -431,11 +456,8 @@ def reap_stale_scratch_roles() -> int:
             ]
             if admin is not None
             else [
-                "sudo",
-                "-n",
-                "-u",
-                "postgres",
                 "psql",
+                _rig_conninfo(),
                 "-tAc",
                 f"DROP ROLE IF EXISTS {role}",
             ]

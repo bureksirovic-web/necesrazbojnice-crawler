@@ -20,7 +20,12 @@ from pathlib import Path
 import pytest
 
 from scripts.facts import merge
-from scripts.facts.merge import _apply_qwen_overlay, load_staging, merge_facts
+from scripts.facts.merge import (
+    _apply_qwen_overlay,
+    _strict_pid,
+    load_staging,
+    merge_facts,
+)
 
 MIGRATION = (
     Path(__file__).resolve().parents[1]
@@ -690,12 +695,131 @@ def test_quarantined_retry_does_not_displace_published(tmp_path):
     assert overlay[1]["confidence"] == "0.9"
 
 
+def test_overlay_vetoes_off_evidence_rows():
+    """Luna #640 review round 2 (finding 1): the silent check must honour
+    the rule row's own evidence — ``off_tags`` and a ``classifier_reason``
+    other than ``no_match`` — so a published Qwen overlay cannot overwrite
+    a product the classifier already touched (the real PID 4944
+    ``off_rule_conflict`` case: off_tags present, leaf empty, and the
+    overlay won with applied=1)."""
+    classified = [
+        {
+            "product_id": 4944,
+            "leaf": "",
+            "review_status": "unknown",
+            "source": "",
+            "confidence": 0,
+            "off_tags": "en:snacks,en:chocolates",
+            "classifier_reason": "off_rule_conflict",
+        },
+        {
+            "product_id": 4945,
+            "leaf": "",
+            "review_status": "unknown",
+            "source": "",
+            "confidence": 0,
+            "off_tags": "",
+            "classifier_reason": "ambiguous_off",
+        },
+        {
+            "product_id": 4946,
+            "leaf": "",
+            "review_status": "unknown",
+            "source": "",
+            "confidence": 0,
+            "off_tags": "",
+            "classifier_reason": "no_match",
+        },
+    ]
+    overlay = {
+        pid: {
+            "product_id": pid,
+            "leaf": "sl.keksi",
+            "review_status": "published",
+            "source": "qwen",
+            "confidence": 0.9,
+        }
+        for pid in (4944, 4945, 4946)
+    }
+    rebuilt, applied, silent_total = _apply_qwen_overlay(classified, overlay)
+    # 4944 (off_tags) and 4945 (classifier_reason != no_match) keep their
+    # rule-row evidence; only the true no_match row is replaced, and the
+    # coverage counts are recomputed over the true silent set.
+    assert silent_total == 1
+    assert applied == 1
+    assert rebuilt[0]["product_id"] == 4944
+    assert rebuilt[0]["leaf"] == ""
+    assert rebuilt[0]["off_tags"] == "en:snacks,en:chocolates"
+    assert rebuilt[1]["leaf"] == ""
+    assert rebuilt[1]["classifier_reason"] == "ambiguous_off"
+    assert rebuilt[2]["leaf"] == "sl.keksi"
+    assert rebuilt[2]["source"] == "qwen"
+
+
+def test_strict_pid_enforces_int32_bounds():
+    """Luna #640 review round 2 (finding 5): product_facts.product_id is a
+    PostgreSQL integer (signed int32); _strict_pid must reject out-of-range
+    values instead of letting them reach the DB."""
+    assert _strict_pid(2**31 - 1) == 2**31 - 1
+    assert _strict_pid(-(2**31)) == -(2**31)
+    assert _strict_pid(str(2**31 - 1)) == 2**31 - 1
+    assert _strict_pid(2**31) is None
+    assert _strict_pid(-(2**31) - 1) is None
+    assert _strict_pid("2147483648") is None
+    assert _strict_pid("-2147483649") is None
+    assert _strict_pid("99999999999999999999") is None
+
+
+def test_merge_facts_rejects_out_of_int32_product_id():
+    with pytest.raises(ValueError):
+        merge_facts(
+            [
+                {
+                    "product_id": 2**31,
+                    "leaf": "voce.banane",
+                    "review_status": "published",
+                    "source": "rule",
+                    "confidence": 0.8,
+                }
+            ],
+            by_id=_BY_ID,
+        )
+    with pytest.raises(ValueError):
+        merge_facts(
+            [
+                {
+                    "product_id": -(2**31) - 1,
+                    "leaf": "voce.banane",
+                    "review_status": "published",
+                    "source": "rule",
+                    "confidence": 0.8,
+                }
+            ],
+            by_id=_BY_ID,
+        )
+    got = merge_facts(
+        [
+            {
+                "product_id": 2**31 - 1,
+                "leaf": "voce.banane",
+                "review_status": "published",
+                "source": "rule",
+                "confidence": 0.8,
+            }
+        ],
+        by_id=_BY_ID,
+    )
+    assert got[0]["product_id"] == 2**31 - 1
+
+
 def test_pass2_malformed_rows_are_skipped_not_fatal(tmp_path):
     # Luna #640 r2 + review round: one malformed pass-2 row must not crash
     # the merge before facts load — bad JSON, a missing product_id, a
     # non-integer id, a fractional id (1.5 must not veto product 1), a
     # boolean (true must not veto product 1 or 3) and an overflowing 1e999
     # (inf) are skipped (reported), while a valid rejection still vetoes.
+    # Review round 2: valid JSON that is not an object (``[]`` / ``null``)
+    # has no ``.get`` at all and must be skipped, not raise AttributeError.
     header = "product_id\tleaf\tconfidence\treview_status\tsource\n"
     base = tmp_path / "kind_qwen.tsv"
     base.write_text(
@@ -712,6 +836,8 @@ def test_pass2_malformed_rows_are_skipped_not_fatal(tmp_path):
         '{"product_id": true, "match": false}\n'
         '{"product_id": 1e999, "match": false}\n'
         '{"product_id": 2, "match": false}\n'
+        "[]\n"
+        "null\n"
     )
     overlay = merge._read_qwen_union(
         base,
@@ -723,6 +849,28 @@ def test_pass2_malformed_rows_are_skipped_not_fatal(tmp_path):
     assert overlay[1]["leaf"] == "voce.banane"  # untouched by the bad rows
     assert overlay[3]["leaf"] == "voce.banane"  # true did not coerce to 1/3
     assert 2 not in overlay  # the valid rejection still applies
+
+
+def test_pass2_json_non_object_rows_are_skipped(tmp_path, capsys):
+    """Luna #640 review round 2 (finding 2): valid JSON ``[]``/``null``
+    decision lines are skipped with a log line, never AttributeError."""
+    base = tmp_path / "kind_qwen.tsv"
+    base.write_text(
+        "product_id\tleaf\tconfidence\treview_status\tsource\n"
+        "1\tvoce.banane\t0.9\tpublished\tqwen\n"
+    )
+    pass2 = tmp_path / "verify-pass2.jsonl"
+    pass2.write_text('[]\nnull\n{"product_id": 1, "match": false}\n')
+    overlay = merge._read_qwen_union(
+        base,
+        tmp_path / "kind_qwen_v3.tsv",
+        tmp_path / "kind_qwen_v4.tsv",
+        tmp_path / "kind_qwen_verified.tsv",
+        pass2,
+    )
+    assert overlay == {}  # the only dict row vetoed product 1
+    err = capsys.readouterr().err
+    assert err.count("Skipping") >= 2
 
 
 def test_custom_overlay_paths_and_missing_files(tmp_path, monkeypatch, capsys):
@@ -802,14 +950,12 @@ def test_seed_fails_closed_on_missing_leaf(tmp_path, monkeypatch):
 
 
 def _has_local_postgres() -> bool:
-    import socket
+    # Luna #640 review round 2: the rig gate is the same non-sudo probe the
+    # provisioner uses (unix-socket peer auth), not a fixed TCP port that
+    # silently skips when the shared test DB is down.
+    from tests._db_provision import local_postgres_available
 
-    try:
-        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
-            s.settimeout(1)
-            return s.connect_ex(("127.0.0.1", 55432)) == 0
-    except PermissionError:
-        return False
+    return local_postgres_available()
 
 
 @unittest.skipUnless(
@@ -1202,6 +1348,14 @@ def test_empty_pack_replacement_carries_forward_active_packs(tmp_path, monkeypat
     assert len(pack_inserts[0]) == 1
     assert pack_inserts[0][0][0] == batch
     assert conn.head == batch
+    # Luna #640 review round 2 (finding 4): the batch report must reflect
+    # the carried pack count, not the empty replacement's zero.
+    batch_inserts = [
+        args for sql, args in conn.executed if "INSERT INTO cjena.facts_batch" in sql
+    ]
+    assert batch_inserts, "facts_batch row was never inserted"
+    report = json.loads(batch_inserts[0][2])
+    assert report.get("packs") == 1, f"carried pack count missing from report: {report}"
 
 
 def test_manual_seed_preserves_refresh_checkpoint_and_fold_keys(tmp_path, monkeypatch):

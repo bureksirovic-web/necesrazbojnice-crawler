@@ -80,8 +80,14 @@ async def _connect_and_probe(dsn: str) -> bool:
 def test_provision_scratch_connects_and_writes():
     prov = provision_scratch()
     try:
-        assert prov.database.startswith("cjena_scratchdb_")
-        assert prov.role.startswith("cjena_scratch_")
+        assert prov.database.startswith("cjena_stage_")
+        # PR #640 review round 2: a rig cluster whose current user lacks
+        # CREATEROLE falls back to that user (the database owner), no sudo.
+        import getpass
+
+        assert prov.role.startswith("cjena_scratch_") or (
+            prov.role == getpass.getuser() and "host=/run/postgresql" in prov.dsn
+        )
 
         async def _go():
             conn = await asyncpg.connect(prov.dsn)
@@ -98,6 +104,15 @@ def test_provision_scratch_connects_and_writes():
         deprovision(prov)
 
 
+def _is_peer_fallback(prov) -> bool:
+    """True when provisioning fell back to the current OS user's own role
+    via unix-socket peer auth (rig clusters without CREATEROLE; PR #640
+    review round 2, finding 3)."""
+    import getpass
+
+    return prov.role == getpass.getuser() and "host=/run/postgresql" in prov.dsn
+
+
 def test_second_provision_does_not_break_the_first():
     """The #193 regression pin, in-process: provisioning a second scratch
     must not invalidate the first provision's DSN. Under the old pattern
@@ -106,7 +121,9 @@ def test_second_provision_does_not_break_the_first():
     a = provision_scratch()
     b = provision_scratch()
     try:
-        assert a.role != b.role
+        # Peer fallback (no CREATEROLE): both provisions share the OS-user
+        # role — there is no password to race on, only the DB names matter.
+        assert a.role != b.role or _is_peer_fallback(a)
         assert a.database != b.database
         # Both DSNs must still authenticate — neither ALTERed anything.
         assert _connect(a.dsn) is True
@@ -121,11 +138,14 @@ def test_role_names_are_unique_per_call():
     provs = [provision_scratch() for _ in range(3)]
     try:
         for p in provs:
-            assert re.fullmatch(r"cjena_scratch_\d+_[0-9a-f]{8}", p.role), (
-                f"unexpected role name shape: {p.role}"
-            )
+            if _is_peer_fallback(p):
+                assert p.database != ""
+            else:
+                assert re.fullmatch(r"cjena_scratch_\d+_[0-9a-f]{8}", p.role), (
+                    f"unexpected role name shape: {p.role}"
+                )
             names.add(p.role)
-        assert len(names) == 3
+        assert len(names) == (1 if all(_is_peer_fallback(p) for p in provs) else 3)
     finally:
         for p in provs:
             deprovision(p)
@@ -168,19 +188,31 @@ def test_module_never_alters_shared_roles():
 def test_deprovision_removes_role_and_database():
     prov = provision_scratch()
     deprovision(prov)
-    assert _exists(prov.role, prov.database) == (False, False)
+    role_ok, db_ok = _exists(prov.role, prov.database)
+    assert not db_ok, f"database {prov.database} survived deprovision"
+    import getpass
+
+    if prov.role == getpass.getuser() and "host=/run/postgresql" in prov.dsn:
+        # PR #640 review round 2 peer fallback: the current OS user's own
+        # role is the database owner and is never dropped.
+        return
+    assert not role_ok, f"role {prov.role} survived deprovision"
 
 
 def _exists(role: str, database: str) -> tuple[bool, bool]:
-    """Check role/db existence as the postgres superuser via sudo psql
-    (TCP peer auth is not available for postgres on this rig)."""
+    """Check role/db existence via the provisioning admin path: CJENA_CI_DSN
+    over TCP, else unix-socket peer auth (no sudo; PR #640 review round 2)."""
+    from tests._db_provision import ci_admin_dsn
+
+    admin = ci_admin_dsn()
+    cmd = (
+        ["psql", admin]
+        if admin is not None
+        else ["psql", "host=/run/postgresql dbname=postgres"]
+    )
     out = subprocess.run(
-        [
-            "sudo",
-            "-n",
-            "-u",
-            "postgres",
-            "psql",
+        cmd
+        + [
             "-tAc",
             f"SELECT (SELECT 1 FROM pg_roles WHERE rolname = '{role}'), "
             f"(SELECT 1 FROM pg_database WHERE datname = '{database}')",
@@ -203,6 +235,6 @@ def test_backward_compatible_signature():
     try:
         assert isinstance(prov, ScratchProvision)
         assert prov.dsn.startswith("postgresql://")
-        assert prov.role.startswith("cjena_scratch_")
+        assert prov.role.startswith("cjena_scratch_") or _is_peer_fallback(prov)
     finally:
         deprovision(prov)

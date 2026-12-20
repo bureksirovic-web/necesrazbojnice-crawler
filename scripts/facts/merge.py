@@ -52,6 +52,12 @@ OFF_MAP = REPO / "data" / "off_map.yaml"
 # source values the product_facts.source CHECK accepts.
 _SOURCES = {"rule", "OFF", "retailer", "qwen", "review"}
 
+# product_facts.product_id is a PostgreSQL integer (signed int32) —
+# service/db/migrations/2026-12-13_product_facts.sql (Luna #640 review
+# round 2, finding 5).
+_INT32_MIN = -(2**31)
+_INT32_MAX = 2**31 - 1
+
 # #706 (PR #640 review round): the refresh state keys of a facts_batch
 # report that refresh.py consumes (fold checkpoint, scope, fingerprints).
 # A manual seed batch carries them forward from the prior head so the next
@@ -116,7 +122,15 @@ def merge_facts(
         by_id = _leaf_by_id()
     groups: dict[int, list[dict]] = {}
     for row in classified:
-        groups.setdefault(int(row["product_id"]), []).append(row)
+        # Luna #640 review round 2 (finding 5): product_facts.product_id is a
+        # PostgreSQL integer (signed int32) — an out-of-range id must fail
+        # the seed loudly, never truncate at the DB boundary.
+        pid = _strict_pid(row["product_id"])
+        if pid is None:
+            raise ValueError(
+                f"product_id outside signed int32 range: {row['product_id']!r}"
+            )
+        groups.setdefault(pid, []).append(row)
 
     out: list[dict] = []
     for product_id in sorted(groups):
@@ -308,22 +322,26 @@ def _strict_pid(v: Any) -> int | None:
     (Luna #640 review round): booleans, fractional, non-finite and
     overflowing values are rejected, never coerced — ``1.5`` must not
     become product 1, ``true`` must not become 1, ``1e999`` (inf) must
-    not raise OverflowError inside ``int()``."""
+    not raise OverflowError inside ``int()``. Review round 2 (finding 5):
+    the result must also fit a PostgreSQL integer (signed int32), so
+    ``2**31`` and beyond are rejected instead of reaching the DB."""
     if v is None or isinstance(v, bool):
         return None
     if isinstance(v, int):
-        return v
+        return v if _INT32_MIN <= v <= _INT32_MAX else None
     if isinstance(v, float):
         if v != v or v in (float("inf"), float("-inf")):
             return None
         if v != int(v):
             return None
-        return int(v)
+        iv = int(v)
+        return iv if _INT32_MIN <= iv <= _INT32_MAX else None
     if isinstance(v, str):
         try:
-            return int(v.strip())
+            iv = int(v.strip())
         except ValueError:
             return None
+        return iv if _INT32_MIN <= iv <= _INT32_MAX else None
     return None
 
 
@@ -378,6 +396,19 @@ async def load_staging(
                     if key in rep:
                         carried[key] = rep[key]
         report = {**carried, **(report or {})}
+        # Luna #640 review round 2 (finding 4): resolve the pack count
+        # BEFORE the facts_batch insert so the persisted report reflects
+        # what the batch actually carries (an empty pack replacement
+        # carries the prior head's active packs, not zero).
+        prior_packs = None
+        if not pack_rows:
+            prior_packs = await conn.fetch(
+                "SELECT chain_product_id, family, inner_qty, pack_count, size, "
+                "wholesale_case, evidence, price_dependent, price_basis_date, input_hash "
+                "FROM cjena.offer_pack_active"
+            )
+        pack_expected = len(pack_rows) if pack_rows else len(prior_packs or [])
+        report["packs"] = pack_expected
         batch_id = await conn.fetchval(
             "INSERT INTO cjena.facts_batch (taxonomy_sha, rules_sha, report) "
             "VALUES ($1, $2, $3::jsonb) RETURNING id",
@@ -409,8 +440,8 @@ async def load_staging(
         )
         # #705: an empty pack replacement (--no-pack / header-only pack.tsv)
         # must not hide the active packs — carry the prior head's pack rows
-        # into the new batch so offer_pack_active keeps them.
-        pack_expected = len(pack_rows or [])
+        # into the new batch so offer_pack_active keeps them. (prior_packs
+        # was fetched before the batch insert so report["packs"] matches.)
         if pack_rows:
             await conn.executemany(
                 "INSERT INTO cjena.offer_pack "
@@ -435,12 +466,6 @@ async def load_staging(
                 ],
             )
         else:
-            prior_packs = await conn.fetch(
-                "SELECT chain_product_id, family, inner_qty, pack_count, size, "
-                "wholesale_case, evidence, price_dependent, price_basis_date, input_hash "
-                "FROM cjena.offer_pack_active"
-            )
-            pack_expected = len(prior_packs)
             if prior_packs:
                 await conn.executemany(
                     "INSERT INTO cjena.offer_pack "
@@ -593,6 +618,14 @@ def _read_qwen_union(
                             file=sys.stderr,
                         )
                         continue
+                    # Luna #640 review round 2 (finding 2): valid JSON that
+                    # is not an object (``[]`` / ``null``) has no ``.get``.
+                    if not isinstance(decision, dict):
+                        print(
+                            f"Skipping non-object Qwen decision row: {line!r}",
+                            file=sys.stderr,
+                        )
+                        continue
                     pid = _strict_pid(decision.get("product_id"))
                     if pid is None:
                         print(
@@ -638,6 +671,13 @@ def _apply_qwen_overlay(
             not (r.get("leaf") or "").strip()
             and not (r.get("source") or "").strip()
             and r.get("review_status") in (None, "", "unknown")
+            # Luna #640 review round 2 (finding 1): OFF tags and any
+            # classifier reason other than ``no_match`` are evidence — the
+            # Qwen residue only covers true ``no_match`` rows (the real
+            # PID 4944 ``off_rule_conflict`` case). The coverage counts
+            # (qwen_applied / silent_total) are recomputed over this set.
+            and not (r.get("off_tags") or "").strip()
+            and (r.get("classifier_reason") or "").strip() in ("", "no_match")
             for r in rows
         )
         if silent:
