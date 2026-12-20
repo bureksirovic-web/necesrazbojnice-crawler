@@ -44,8 +44,21 @@ class PlodineCrawler(BaseCrawler):
     BASE_URL = "https://www.plodine.hr"
     INDEX_URL = f"{BASE_URL}/info-o-cijenama"
     ZIP_DATE_PATTERN = re.compile(r".*/cjenici/cjenici_(\d{2})_(\d{2})_(\d{4})_.*\.zip")
-    # Publication timestamp (ddmmyyyyHHMMSS) at the end of a CSV filename
-    FILE_TIMESTAMP_PATTERN = re.compile(r"_(\d{14})\.csv$")
+    # Publication timestamp at the end of a CSV filename: ddmmyyyyHHMMSS
+    # until 2026-12-17, yyyymmdd_HHMM from 2026-12-18 on.
+    FILE_TIMESTAMP_PATTERN = re.compile(r"_(\d{14}|\d{8}_\d{4})\.csv$")
+    # From 2026-12-18 the file names carry a numeric prefix, a ROBA marker
+    # and a yyyymmdd_HHMM timestamp, and the ZIP also carries KAFIC files:
+    #   92510683607_SUPERMARKET_ALOJZIJA_STEPINCA_201_32100_VINKOVCI_152_ROBA_584_20261220_0335.csv
+    STORE_FILENAME_NEW = re.compile(
+        r"^(?:\d+_)?(SUPERMARKET|HIPERMARKET|KAFIC)_(.+)_ROBA_\d+_(\d{8}_\d{4})\.csv$"
+    )
+    STORE_FILENAME_NEW_BODY = re.compile(r"^(.+?)_(\d{5})_(.+?)_(\d+)$")
+    # Legacy format until 2026-12-17, still matched for ZIPs that carry
+    # previous-day files under the old names.
+    STORE_FILENAME_OLD = re.compile(
+        r"^(SUPERMARKET|HIPERMARKET)_(.+?)_(\d{5})_(.+)_(\d+)_\d+_\d{14}\.csv$"
+    )
     VERIFY_TLS_CERT = False  # Plodine uses a root CA unsupported by httpx on Debian 12
 
     PRICE_MAP = {
@@ -125,16 +138,25 @@ class PlodineCrawler(BaseCrawler):
         logger.debug(f"Parsing store information from filename: {filename}")
 
         try:
-            pattern = (
-                r"^(SUPERMARKET|HIPERMARKET)_(.+?)_(\d{5})_(.+)_(\d+)_\d+_\d+.*\.csv$"
-            )
-            match = re.match(pattern, filename)
-
-            if not match:
-                logger.warning(f"Failed to match filename pattern: {filename}")
-                return None
-
-            store_type, street_address, zipcode, city, store_id = match.groups()
+            match = self.STORE_FILENAME_NEW.match(filename)
+            if match:
+                store_type, body, _timestamp = match.groups()
+                if store_type == "KAFIC":
+                    return self.parse_kafic_store(body)
+                body_match = self.STORE_FILENAME_NEW_BODY.match(body)
+                if not body_match:
+                    logger.warning(f"Failed to parse address from {filename}")
+                    return None
+                store_type, street_address, zipcode, city, store_id = (
+                    store_type,
+                    *body_match.groups(),
+                )
+            else:
+                match = self.STORE_FILENAME_OLD.match(filename)
+                if not match:
+                    logger.warning(f"Failed to match filename pattern: {filename}")
+                    return None
+                store_type, street_address, zipcode, city, store_id = match.groups()
 
             city = city.replace("_", " ").title()
             zipcode = ZIPCODE_FIXES.get((store_id, zipcode), zipcode)
@@ -159,11 +181,51 @@ class PlodineCrawler(BaseCrawler):
             logger.error(f"Failed to parse store from filename {filename}: {str(e)}")
             return None
 
+    def parse_kafic_store(self, body: str) -> Optional[Store]:
+        """
+        Best-effort parse of a KAFIC file name body (from 2026-12-18).
+
+        KAFIC names carry no postcode, repeat the city label before the
+        store id, and three of the eight publish a "K<number>" token instead
+        of a numeric id (e.g. KAFIC_PRELOG_KAFIC_PRELOG_K128_ROBA_33_...).
+        The K number is used as the store id when no numeric id is present.
+        """
+        tokens = body.split("_")
+        if tokens and tokens[0] == "KAFIC":
+            tokens = tokens[1:]
+        if not tokens:
+            return None
+        city = tokens[0]
+        store_id = None
+        if tokens[-1].isdigit():
+            store_id = tokens.pop()
+        elif re.fullmatch(r"K\d+", tokens[-1]):
+            store_id = tokens.pop()[1:]
+        street = tokens[1:]
+        if street and street[-1] == city:
+            street.pop()
+        if street and street[0] == city:
+            street.pop(0)
+        if street and street[0] == "KAFIC":
+            street.pop(0)
+        return Store(
+            chain="plodine",
+            store_id=store_id or city.lower(),
+            name=f"Plodine {city.title()}",
+            store_type="kafic",
+            city=city.title(),
+            street_address=" ".join(street).replace("_", " ").title(),
+            zipcode="",
+            items=[],
+        )
+
     def parse_file_timestamp(self, filename: str) -> Optional[datetime.datetime]:
         """
         Extract the publication timestamp from a CSV filename.
 
-        Example: ..._VISKOVO_001_509_02102026035529.csv -> 2026-10-02 03:55:29
+        Examples: ..._VISKOVO_001_509_02102026035529.csv -> 2026-10-02 03:55:29
+        (until 2026-12-17); ..._VISKOVO_001_ROBA_586_20261220_0330.csv ->
+        2026-12-20 03:30 (from 2026-12-18 on).
 
         Args:
             filename: Name of the CSV file
@@ -174,10 +236,13 @@ class PlodineCrawler(BaseCrawler):
         match = self.FILE_TIMESTAMP_PATTERN.search(filename)
         if not match:
             return None
-        try:
-            return datetime.datetime.strptime(match.group(1), "%d%m%Y%H%M%S")
-        except ValueError:
-            return None
+        stamp = match.group(1)
+        for fmt in ("%d%m%Y%H%M%S", "%Y%m%d_%H%M"):
+            try:
+                return datetime.datetime.strptime(stamp, fmt)
+            except ValueError:
+                continue
+        return None
 
     def iter_stores(self, date: datetime.date) -> Generator[Store, None, None]:
         """

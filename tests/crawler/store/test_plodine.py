@@ -1,0 +1,133 @@
+"""Regression tests for the plodine file-name change of 2026-12-18.
+
+From the 2026-12-18 price-list ZIP on, Plodine renamed the CSVs inside the
+daily ZIP:
+
+  - a numeric prefix "92510683607_" was added in front of the store type,
+  - the publication timestamp at the end changed from DDMMYYYYHHMMSS
+    ("_20052025014212.csv") to YYYYMMDD_HHMM ("_20261220_0333.csv"),
+  - a "ROBA_<n>" marker was inserted before the timestamp,
+  - the ZIP also carries KAFIC (coffee bar) files, which have no postcode
+    and repeat the city label before the store id.
+
+Before the fix, FILE_TIMESTAMP_PATTERN matched no file ("no timestamp in
+filename") and every CSV was skipped, so the daily run logged
+"plodine: exit 0, no data, discarded" from 2026-12-18 on (issue: shoppers
+saw pre-2026-12-18 prices). The CSV column layout itself did not change:
+the verbatim header and rows below are from the 2026-12-20 ZIP.
+"""
+
+import datetime
+import io
+from decimal import Decimal
+from zipfile import ZipFile
+
+from crawler.store.plodine import PlodineCrawler
+
+# Verbatim from cjenici_20_12_2026_07_00_01.zip,
+# 92510683607_HIPERMARKET_MARINICI_182A_51216_VISKOVO_001_ROBA_586_20261220_0330.csv
+CSV_HEADER = (
+    "Naziv proizvoda;Sifra proizvoda;Marka proizvoda;Neto kolicina;"
+    "Jedinica mjere;MPC;Poseban oblik prodaje;Naziv posebnog oblika prodaje;"
+    "Cijena po JM;Barkod;EAN barkod;Bazna cijena;Dostupno nedostupno;"
+)
+CSV_ROW = (
+    "VODA DONAT 1 L POV.BOCA;010101;DONAT;1 L;KOM;1,11;NE;;1,11;;"
+    "3838600253420;1,11;NEDOSTUPNO;"
+)
+CSV = CSV_HEADER + "\n" + CSV_ROW + "\n"
+
+NEW_SUPERMARKET = (
+    "92510683607_SUPERMARKET_ALOJZIJA_STEPINCA_201_32100_VINKOVCI_152"
+    "_ROBA_584_20261220_0335.csv"
+)
+NEW_HIPERMARKET = (
+    "92510683607_HIPERMARKET_MARINICI_182A_51216_VISKOVO_001_ROBA_586_20261220_0330.csv"
+)
+NEW_KAFIC = (
+    "92510683607_KAFIC_BJELOVAR_KAFIC_PAKRACKA_ULICA_7_BJELOVAR_26"
+    "_ROBA_33_20261220_0335.csv"
+)
+NEW_KAFIC_NO_ID = "92510683607_KAFIC_PRELOG_KAFIC_PRELOG_K128_ROBA_33_20261220_0335.csv"
+OLD_SUPERMARKET = (
+    "SUPERMARKET_SJEVERNA_VEZNA_CESTA_31_35000_SLAVONSKI_BROD_022_6_20052025014212.csv"
+)
+
+
+def test_new_format_supermarket_filename():
+    store = PlodineCrawler().parse_store_from_filename(NEW_SUPERMARKET)
+    assert store is not None
+    assert store.store_id == "152"
+    assert store.store_type == "supermarket"
+    assert store.city == "Vinkovci"
+    assert store.zipcode == "32100"
+    assert store.street_address == "Alojzija Stepinca 201"
+    assert store.name == "Plodine Vinkovci"
+
+
+def test_new_format_hipermarket_filename():
+    store = PlodineCrawler().parse_store_from_filename(NEW_HIPERMARKET)
+    assert store is not None
+    assert store.store_id == "001"
+    assert store.store_type == "hipermarket"
+    assert store.city == "Viskovo"
+    assert store.zipcode == "51216"
+    assert store.street_address == "Marinici 182A"
+
+
+def test_new_format_kafic_filename():
+    store = PlodineCrawler().parse_store_from_filename(NEW_KAFIC)
+    assert store is not None
+    assert store.store_id == "26"
+    assert store.store_type == "kafic"
+    assert store.city == "Bjelovar"
+    assert store.street_address == "Pakracka Ulica 7"
+
+
+def test_new_format_kafic_without_numeric_id():
+    store = PlodineCrawler().parse_store_from_filename(NEW_KAFIC_NO_ID)
+    assert store is not None
+    assert store.store_id == "128"
+    assert store.store_type == "kafic"
+    assert store.city == "Prelog"
+
+
+def test_old_format_filename_still_parses():
+    store = PlodineCrawler().parse_store_from_filename(OLD_SUPERMARKET)
+    assert store is not None
+    assert store.store_id == "022"
+    assert store.city == "Slavonski Brod"
+    assert store.zipcode == "35000"
+
+
+def test_timestamp_new_and_old_formats():
+    crawler = PlodineCrawler()
+    assert crawler.parse_file_timestamp(NEW_HIPERMARKET) == datetime.datetime(
+        2026, 12, 20, 3, 30
+    )
+    assert crawler.parse_file_timestamp(OLD_SUPERMARKET) == datetime.datetime(
+        2025, 5, 20, 1, 42, 12
+    )
+
+
+def test_select_files_and_parse_new_format_zip():
+    """The 2026-12-20 shape end to end: only the requested date's file is
+    used, and its rows parse into products."""
+    crawler = PlodineCrawler()
+    buf = io.BytesIO()
+    with ZipFile(buf, "w") as zip_fp:
+        zip_fp.writestr(NEW_SUPERMARKET, CSV)
+        # Previous-day file of the same store: must be skipped.
+        zip_fp.writestr(NEW_SUPERMARKET.replace("20261220_0335", "20261219_0335"), CSV)
+    buf.seek(0)
+    with ZipFile(buf) as zip_fp:
+        groups = crawler.select_files(zip_fp, datetime.date(2026, 12, 20))
+        assert list(groups) == ["152"]
+        store = crawler.parse_store_files(zip_fp, groups["152"])
+    assert store is not None
+    assert store.store_id == "152"
+    assert len(store.items) == 1
+    product = store.items[0]
+    assert product.product == "VODA DONAT 1 L POV.BOCA"
+    assert product.price == Decimal("1.11")
+    assert product.unit_price == Decimal("1.11")
