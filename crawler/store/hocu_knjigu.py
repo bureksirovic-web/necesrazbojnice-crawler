@@ -19,35 +19,56 @@ class HocuKnjiguCrawler(BaseCrawler):
 
     The chain publishes one CSV per store per day on its website, linked
     from https://hocuknjigu.hr/cjenici ("Preuzmite cjenike poslovnica i
-    webshopa objavljene u posljednjih 30 dana"). The page groups the links
-    into one <section aria-labelledby="day-YYYYMMDD"> per day; each section
-    holds one block per store, headed by an <h3> like
+    webshopa objavljene u posljednjih 30 dana"). Until a redesign around
+    2026-12-10/11 the page grouped the links into one
+    <section aria-labelledby="day-YYYYMMDD"> per day; the redesigned page
+    (measured 2026-12-20) instead uses one <details> per day whose
+    <summary> holds an <h2 id="day-YYYYMMDD">. get_index accepts both.
+    Each day holds one block per store, headed by an <h3> like
     "PRODAVAONICA: AVENIJAVHOLJEVCA62, ZAGREBSLOBOŠTINA (P07)" and a single
-    "Preuzmi CSV" link (measured 2026-12-08: 12 stores, ~22 days kept).
-    The site is ungated: plain httpx with the default user agent gets
-    HTTP 200 on the index and on the CSVs.
+    "Preuzmi CSV" link (measured 2026-12-08 and 2026-12-20: 12 stores,
+    ~29 days kept). The site is ungated: plain httpx with the default user
+    agent gets HTTP 200 on the index and on the CSVs.
 
     Each CSV is UTF-8 without BOM, semicolon-separated, CRLF line endings,
-    with 11 columns (measured on the full 2026-12-01 and 2026-12-07 files,
-    ~80,000 rows each):
+    with 11 columns in two variants (~80,000 rows each). The format until
+    the 2026-12-19 files (measured on the full 2026-12-01 and 2026-12-07
+    files):
 
     Naziv proizvoda; Šifra artikla; Marka proizvoda; Jedinica mjere;
     Cijena za jedinicu mjere; Maloprodajna cijena; Posebni oblik prodaje;
     Naziv posebnog oblika prodaje; Dodatna / sidrena cijena; Barkod;
     Dostupnost
 
+    The format from the 2026-12-19 files on (measured on the full P07 file
+    of 2026-12-19, fetched 2026-12-20):
+
+    Naziv robe; Šifra robe; Marka robe; Neto količina; Jedinica mjere;
+    Maloprodajna cijena; Posebni oblik prodaje; Cijena za jedinicu mjere;
+    Barkod; EAN barkod; Bazna cijena
+
+    The column names were renamed (proizvoda→robe, artikla→robe), "Naziv
+    posebnog oblika prodaje" and "Dostupnost" were dropped, "Neto količina"
+    and "EAN barkod" were added (Neto količina is empty on the measured
+    rows), and "Dodatna / sidrena cijena" became "Bazna cijena".
+
     "Maloprodajna cijena" is the price; "Cijena za jedinicu mjere" is the
     unit price (empty on every row of the measured files, kept as
-    published). "Dodatna / sidrena cijena" is the anchor price under NN
-    101/2026; the header states no date, so ANCHOR_PRICE_DATE stays None.
-    "Posebni oblik prodaje" is a DA/NE flag with the sale's name in
-    "Naziv posebnog oblika prodaje"; there is no separate special price,
-    so on DA rows the published price IS the sale price (as in Pevex and
-    Emmezeta). "Dostupnost" is dostupno/nedostupno.
+    published). The anchor price ("Dodatna / sidrena cijena", now "Bazna
+    cijena") is the pre-sale price under NN 101/2026; the header states no
+    date, so ANCHOR_PRICE_DATE stays None. On DA rows it is the price the
+    sale is measured against; on NE rows it usually equals the published
+    price but is not guaranteed to (measured 2026-12-19: eight rows with
+    Bazna cijena 8,99 under a price of 12,90). "Posebni oblik prodaje" is
+    a DA/NE flag with the sale's name in "Naziv posebnog oblika prodaje"
+    (old format only); there is no separate special price, so on DA rows
+    the published price IS the sale price (as in Pevex and Emmezeta).
+    "Dostupnost" (old format only) is dostupno/nedostupno.
 
-    The first row of each file is a placeholder with a whitespace-only
-    name (Šifra artikla 100000) and is skipped by keep_row: an unnamed row
-    cannot be shown as a product.
+    The first row of each file is a placeholder (Šifra 100000) carrying
+    prices but not a product; it is skipped by keep_row. Its name was
+    whitespace-only until the 2026-12-19 files, which name it "tian"
+    (measured 2026-12-20), so the Šifra identifies the placeholder now.
 
     The CSV carries no store column; the store is identified by the <h3>
     heading of its block on the index page (store code in parentheses,
@@ -65,24 +86,29 @@ class HocuKnjiguCrawler(BaseCrawler):
     PRICE_MAP = {
         "price": ("Maloprodajna cijena", False),
         "unit_price": ("Cijena za jedinicu mjere", False),
-        # "Dodatna / sidrena cijena" is the anchor price; empty on a handful
-        # of rows (9 of 79,763 on 2026-12-01), so row-optional.
-        "anchor_price": ("Dodatna / sidrena cijena", False),
+        # The anchor price ("Dodatna / sidrena cijena", renamed "Bazna
+        # cijena" from the 2026-12-19 files); empty on a handful of rows
+        # (9 of 79,763 on 2026-12-01), so row-optional.
+        "anchor_price": (("Dodatna / sidrena cijena", "Bazna cijena"), False),
     }
 
     FIELD_MAP = {
-        "product": ("Naziv proizvoda", True),
-        "product_id": ("Šifra artikla", True),
-        "brand": ("Marka proizvoda", False),
+        "product": (("Naziv proizvoda", "Naziv robe"), True),
+        "product_id": (("Šifra artikla", "Šifra robe"), True),
+        "brand": (("Marka proizvoda", "Marka robe"), False),
         "unit": ("Jedinica mjere", False),
-        "barcode": ("Barkod", False),
+        "barcode": (("Barkod", "EAN barkod"), False),
         # Not published by Hoću knjigu.
         "category": ("", False),
-        "quantity": ("", False),
+        # "Neto količina" (new in the 2026-12-19 files) is empty on the
+        # measured rows; kept as published.
+        "quantity": (("Neto količina",), False),
         "special_sale_type": ("Naziv posebnog oblika prodaje", False),
     }
 
     # DA/NE; there is no separate special price (see the class docstring).
+    # "Dostupnost" exists only in the pre-2026-12-19 format; the new format
+    # publishes no availability, so available stays None there.
     BOOL_MAP = {
         "on_special": ("Posebni oblik prodaje", False),
         "available": ("Dostupnost", False),
@@ -92,21 +118,21 @@ class HocuKnjiguCrawler(BaseCrawler):
     # price is what issues #507/#509 depend on. A file missing one of these
     # is a breaking format change.
     REQUIRED_COLUMNS = [
-        "Naziv proizvoda",
-        "Šifra artikla",
+        ("Naziv proizvoda", "Naziv robe"),
+        ("Šifra artikla", "Šifra robe"),
         "Jedinica mjere",
         "Maloprodajna cijena",
         "Posebni oblik prodaje",
-        "Dodatna / sidrena cijena",
-        ("Barkod",),
-        "Dostupnost",
+        ("Dodatna / sidrena cijena", "Bazna cijena"),
+        ("Barkod", "EAN barkod"),
     ]
 
     # Not required by NN 101/2026, or empty/variable in the measured files.
     OPTIONAL_COLUMNS = [
-        "Marka proizvoda",
+        ("Marka proizvoda", "Marka robe"),
         "Cijena za jedinicu mjere",
         "Naziv posebnog oblika prodaje",
+        "Neto količina",
     ]
 
     # The header states no anchor date; leave it empty rather than guess.
@@ -129,16 +155,22 @@ class HocuKnjiguCrawler(BaseCrawler):
         return data
 
     def keep_row(self, row: dict[str, str]) -> bool:
-        # The placeholder row (Šifra artikla 100000) carries prices but a
-        # whitespace-only name.
-        return bool((row.get("Naziv proizvoda") or "").strip())
+        # The placeholder row (Šifra 100000) carries prices but is not a
+        # product. Its name was whitespace-only until the 2026-12-19 files
+        # (which name it "tian"), so the Šifra identifies it.
+        if (row.get("Šifra artikla") or row.get("Šifra robe") or "") == "100000":
+            return False
+        name = row.get("Naziv proizvoda") or row.get("Naziv robe") or ""
+        return bool(name.strip())
 
     def get_index(self, date: datetime.date) -> list[tuple[str, str, str]]:
         """
         Return (store code, store name, URL) for each store file of the date.
 
-        The index page carries one <section> per day; the day is its
-        aria-labelledby/id. Raises ValueError when the day is not listed.
+        The index page carries one block per day: a <section
+        aria-labelledby="day-YYYYMMDD"> until the ~2026-12-10/11 redesign,
+        a <details> whose <h2 id="day-YYYYMMDD"> after it. Raises ValueError
+        when the day is not listed.
         """
         content = self.fetch_text(self.INDEX_URL)
         soup = BeautifulSoup(content, "html.parser")
@@ -146,9 +178,22 @@ class HocuKnjiguCrawler(BaseCrawler):
         day_id = f"day-{date.strftime('%Y%m%d')}"
         section = soup.find(attrs={"aria-labelledby": day_id})
         if not isinstance(section, Tag):
+            # Redesigned page: the day id sits on the <h2> inside the day's
+            # <details> (measured 2026-12-20).
+            heading = soup.find(id=day_id)
+            if isinstance(heading, Tag):
+                section = heading.find_parent("details") or heading.parent
+        if not isinstance(section, Tag):
             days = sorted(
-                str(s.get("aria-labelledby") or "").removeprefix("day-")
-                for s in soup.select("section[aria-labelledby]")
+                {
+                    str(s.get("aria-labelledby") or "").removeprefix("day-")
+                    for s in soup.select("section[aria-labelledby]")
+                }
+                | {
+                    str(h.get("id") or "").removeprefix("day-")
+                    for h in soup.select('[id^="day-"]')
+                    if len(str(h.get("id") or "")) == len(day_id)
+                }
             )
             raise ValueError(
                 f"No Hoću knjigu price lists listed for {date} "

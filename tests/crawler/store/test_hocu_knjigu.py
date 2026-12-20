@@ -30,7 +30,9 @@ EVIDENCE = Path(__file__).resolve().parents[3] / "evidence" / "adapter-hocu-knji
 
 P04_FIXTURE = FIXTURES / "hocu_knjigu_p04_20261201_leading.csv"
 P11_FIXTURE = FIXTURES / "hocu_knjigu_p11_20261207_leading.csv"
+NEW_FIXTURE = FIXTURES / "hocu_knjigu_p07_20261219_newformat.csv"
 INDEX_EVIDENCE = EVIDENCE / "cjenici_index_20261208.html"
+INDEX_NEW = EVIDENCE / "cjenici_index_20261220_details.html"
 
 
 def load_fixture(path: Path) -> str:
@@ -134,6 +136,85 @@ def test_keep_row_skips_nameless_placeholder(crawler: HocuKnjiguCrawler):
     row = {"Naziv proizvoda": "   ", "Šifra artikla": "100000"}
     assert crawler.keep_row(row) is False
     assert crawler.keep_row({"Naziv proizvoda": "Boka", "Šifra artikla": "1"}) is True
+
+
+def test_keep_row_new_format(crawler: HocuKnjiguCrawler):
+    # The 2026-12-19 files renamed the columns and the placeholder row:
+    # the placeholder keeps Šifra 100000 but its name is no longer
+    # whitespace (measured 2026-12-20: "tian"), so the Šifra identifies it.
+    assert crawler.keep_row({"Naziv robe": "   ", "Šifra robe": "100000"}) is False
+    assert crawler.keep_row({"Naziv robe": "tian", "Šifra robe": "100000"}) is False
+    assert (
+        crawler.keep_row({"Naziv robe": "Boka Kotorska", "Šifra robe": "100001"})
+        is True
+    )
+
+
+def test_parse_new_format_fixture(crawler: HocuKnjiguCrawler):
+    """The 2026-12-19 format: renamed columns, Bazna cijena, no Dostupnost.
+
+    Fixture: leading 150 rows of the live P07 file of 2026-12-19 (fetched
+    2026-12-20) plus its first three DA rows from further down the file.
+    """
+    products = crawler.parse_csv(load_fixture(NEW_FIXTURE), delimiter=";")
+
+    # 153 data rows minus the Šifra-100000 placeholder row.
+    assert len(products) == 152
+
+    first = products[0]
+    assert first.product_id == "100001"
+    assert first.product == "Boka Kotorska od kampanela do kampanela !!"
+    assert first.price == Decimal("35.84")
+    assert first.barcode == "9789531743983"
+    assert first.unit == "KOM"
+    # On a NE row the new "Bazna cijena" equals the published price.
+    assert first.anchor_price == Decimal("35.84")
+    # The new format publishes no availability column.
+    assert first.available is None
+
+    da = [p for p in products if p.special_price is not None]
+    assert len(da) == 3
+    # As before: on a DA row the published price IS the sale price.
+    assert all(p.special_price == p.price for p in da)
+    # "Bazna cijena" carries the pre-sale price on DA rows.
+    assert [p.anchor_price for p in da] == [
+        Decimal("10.62"),
+        Decimal("6.09"),
+        Decimal("25.20"),
+    ]
+
+
+def test_index_details_markup(crawler: HocuKnjiguCrawler):
+    # The redesigned index (measured 2026-12-20) puts the day id on the
+    # <h2> inside a <details>, not on a section[aria-labelledby]. The
+    # evidence page carries the full blocks of 2026-12-19 and 2026-12-18.
+    html = INDEX_NEW.read_text(encoding="utf-8")
+    monkeypatch = pytest.MonkeyPatch()
+    monkeypatch.setattr(crawler, "fetch_text", lambda url, **kw: html)
+    entries = crawler.get_index(date(2026, 12, 19))
+    assert len(entries) == 12
+    assert {code for code, _, _ in entries} == {
+        "P02",
+        "P04",
+        "P05",
+        "P06",
+        "P07",
+        "P08",
+        "P09",
+        "P10",
+        "P11",
+        "P12",
+        "P13",
+        "P14",
+    }
+    assert all(
+        url.startswith("https://hocuknjigu.hr/") and url.endswith("_20261219_0730.CSV")
+        for _, _, url in entries
+    )
+    # The day before is on the page too and must not leak in.
+    assert len(crawler.get_index(date(2026, 12, 18))) == 12
+    with pytest.raises(ValueError, match="No Hoću knjigu price lists listed"):
+        crawler.get_index(date(2026, 12, 20))
 
 
 def test_barcode_fallback_for_unnamed_barcode_rows(crawler: HocuKnjiguCrawler):
