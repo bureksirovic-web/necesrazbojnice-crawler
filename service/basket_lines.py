@@ -948,6 +948,8 @@ class RetailEligibility:
         self, row: dict[str, Any]
     ) -> tuple[dict[str, Any], None] | tuple[None, str]:
         """The single eligibility rule: (quote, None) or (None, reason)."""
+        from service.routers.v2 import _per_piece_evidence, _reviewed_pack_inputs
+
         observed = row.get("price_date")
         if (
             observed is None
@@ -966,18 +968,22 @@ class RetailEligibility:
         if cp is None and self.listings:
             return None, "wholesale"
         cp = cp or {}
+        # #680: only a USABLE reviewed row (size resolvable, unit resolvable)
+        # is reviewed retail evidence; an unusable active row must not
+        # suppress the wholesale name/canonical checks below.
+        reviewed_inputs = _reviewed_pack_inputs(reviewed, cp) if reviewed else None
         if not is_payable_retail(
             cp.get("name"),
             cp.get("wholesale_case", False),
             True,
-            reviewed=reviewed is not None,
+            reviewed=reviewed_inputs is not None,
         ):
             return None, "wholesale"
         chain = self.chain_by_store.get(row["store_id"]) or self.chain_by_id.get(
             cp.get("chain_id", -1)
         )
         size = None
-        if not reviewed and cp:
+        if not reviewed_inputs and cp:
             canonical = _pack(
                 cp.get("name") or "",
                 cp.get("quantity"),
@@ -996,13 +1002,11 @@ class RetailEligibility:
             return None, "conditional"
         # A pack count alone cannot prove the price covers the whole pack.
         # Check the supplier's rate before removing the promotion fields.
-        from service.routers.v2 import _per_piece_evidence, _reviewed_pack_inputs
-
         unit_price = None
         # Do not infer the size from the very rate being checked.
         reviewed_size = None
-        if reviewed and (inputs := _reviewed_pack_inputs(reviewed, cp)):
-            size = reviewed_size = Decimal(inputs[0])
+        if reviewed_inputs:
+            size = reviewed_size = Decimal(reviewed_inputs[0])
         if reviewed_size == 1:
             # A reviewed one-unit pack is its own unit: price / 1 needs no
             # independent supplier rate.
@@ -1476,6 +1480,10 @@ def _evaluate_line_candidates(
             # `or` only satisfies ty's union-tuple narrowing.
             rejected.append((row, reason or "stale"))
         else:
+            if quote.get("_unit_price_unproven"):
+                # #680: an unproven conditional quote never wins; keep it
+                # listed as a labelled sibling.
+                rejected.append((row, "conditional"))
             quotes.append(quote)
     price_rows = quotes
     # #696/#608 additive-only: an ineligible observation never wins, but it
@@ -1508,7 +1516,9 @@ def _evaluate_line_candidates(
                 or data["cp_by_id"].get(row["chain_product_id"])
                 or {}
             ).get("name"),
-            "wholesale_case": bool(row.get("wholesale_case")),
+            # #680: price rows never carry a wholesale_case key; the sibling's
+            # wholesale flag is the rejection itself.
+            "wholesale_case": reason == "wholesale",
         }
         for sid, (row, reason) in best_rejected.items()
     }
@@ -1817,7 +1827,8 @@ async def _ean_line_prices(
     # search-side ineligible siblings (v2 AC2).
     best_rejected: dict[int, tuple[dict[str, Any], str]] = {}
     for row in price_rows:
-        if eligible.quote(row) is not None:
+        quote = eligible.quote(row)
+        if quote is not None and not quote.get("_unit_price_unproven"):
             continue
         sid = row["store_id"]
         cid = row["chain_product_id"]
@@ -1827,7 +1838,11 @@ async def _ean_line_prices(
             current[0].get("eff_price") or 0,
             current[0]["chain_product_id"],
         ):
-            best_rejected[sid] = (row, eligible.label(row))
+            best_rejected[sid] = (
+                row,
+                # An unproven quote only arises in the conditional branch.
+                "conditional" if quote is not None else eligible.label(row),
+            )
     for sid, (row, reason) in best_rejected.items():
         cid = row["chain_product_id"]
         cp = cp_by_row_id.get(cid)
@@ -1846,7 +1861,9 @@ async def _ean_line_prices(
                 "store_id": sid,
                 "chain_product_id": cid,
                 "name": (cp or {}).get("name") or display,
-                "wholesale_case": bool(row.get("wholesale_case")),
+                # #680: price rows never carry a wholesale_case key; the
+                # sibling's wholesale flag is the rejection itself.
+                "wholesale_case": reason == "wholesale",
             }
         ]
 

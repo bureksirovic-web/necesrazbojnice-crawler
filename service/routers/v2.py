@@ -2085,6 +2085,11 @@ def _cheapest_price_rows(
         ean = ean_by_cp.get(row["chain_product_id"])
         if not ean or (quote := eligible.quote(row)) is None:
             continue
+        # #680: a conditional quote repriced to regular WITHOUT independent
+        # unit evidence is not payable headline evidence — it stays an
+        # ineligible labelled sibling instead of winning the index.
+        if quote.get("_unit_price_unproven"):
+            continue
         key = (row["store_id"], ean)
         current = index.get(key)
         if current is None or _rank(quote) < _rank(current):
@@ -2520,8 +2525,11 @@ _SEARCH_PRICE_SCOPE_SQL = """
           {retail}
 """
 _REVIEWED_WHOLESALE_SQL = (
-    "(SELECT wholesale_case FROM cjena.offer_pack_active "
-    "WHERE chain_product_id = cp.id)"
+    "(SELECT CASE WHEN wholesale_case THEN TRUE "
+    "WHEN (size IS NOT NULL OR inner_qty IS NOT NULL) "
+    "AND (family IS NOT NULL OR cp.unit IS NOT NULL) THEN FALSE "
+    "ELSE NULL END "
+    "FROM cjena.offer_pack_active WHERE chain_product_id = cp.id)"
 )
 
 
@@ -3943,7 +3951,10 @@ def _ineligible_chain_rows(
                 "price_date": (
                     row["price_date"].isoformat() if row.get("price_date") else None
                 ),
-                "wholesale_case": bool(row.get("wholesale_case")),
+                # #680: the price rows never carry a wholesale_case key; the
+                # sibling's wholesale flag is the rejection itself, otherwise
+                # eligibility="wholesale" shipped with wholesale_case=false.
+                "wholesale_case": label == "wholesale",
             }
         )
     out.sort(key=lambda r: (r["chain"], r["store_id"], r["code"]))

@@ -387,6 +387,116 @@ def test_reviewed_retail_pack_overrides_case(monkeypatch, name):
         assert cell["chosen"]["unit_price"] == "6,00 €/kg"
 
 
+def test_unusable_reviewed_pack_keeps_gastro_wholesale(monkeypatch):
+    """#680 finding 1: an active OfferPack with no usable size and no
+    resolvable unit is NOT reviewed retail evidence — the wholesale name
+    check must still reject the GASTRO listing, and the losing row stays a
+    labelled wholesale sibling whose wholesale_case matches the rejection."""
+    client = _make_client(
+        monkeypatch,
+        {"id": 1, "slug": "zagreb", "name": "Zagreb"},
+        [{"store_id": 7, "chain_code": "lidl"}],
+        [{"id": 10, "ean": EAN}],
+        [
+            {"id": 101, "product_id": 10, "name": "KEKS 500 g"},
+            {"id": 202, "product_id": 10, "name": "KEKS GASTRO"},
+        ],
+        {101: {7: Decimal("3")}, 202: {7: Decimal("1")}},
+        {"keks": [(10, 0.9)]},
+    )
+    monkeypatch.setattr(
+        v2,
+        "pack_for",
+        AsyncMock(
+            return_value=[
+                None,
+                OfferPack(202, None, None, 1, None, False, None, False, None, "test"),
+            ]
+        ),
+    )
+    store = _lines(client)
+    lp = store["lines"][0]
+    assert lp["chosen"]["chain_product_id"] == 101
+    assert lp["price"] == 6
+    (sibling,) = lp["ineligible"]
+    assert sibling["eligibility"] == "wholesale"
+    assert sibling["chain_product_id"] == 202
+    assert sibling["min_price"] == 1
+    assert sibling["wholesale_case"] is True
+    # The query route reports the same rejection with the same flag.
+    body = client.post(
+        "/v2/basket/lines", json={"town": "zagreb", "lines": [{"query": "keks"}]}
+    ).json()
+    q_lp = body["stores"][0]["lines"][0]
+    assert q_lp["chosen"]["chain_product_id"] == 101
+    (q_sibling,) = q_lp["ineligible"]
+    assert q_sibling["eligibility"] == "wholesale"
+    assert q_sibling["chain_product_id"] == 202
+    assert q_sibling["wholesale_case"] is True
+
+
+def test_unproven_conditional_quote_is_not_a_payable_winner(monkeypatch):
+    """#680 finding 2: a conditional row repriced to regular WITHOUT
+    independent unit evidence cannot win the exact-EAN headline; the
+    ordinary row wins and the conditional row stays a labelled sibling."""
+    client = _make_client(
+        monkeypatch,
+        {"id": 1, "slug": "zagreb", "name": "Zagreb"},
+        [{"store_id": 7, "chain_code": "lidl"}],
+        [{"id": 10, "ean": EAN}],
+        [
+            {"id": 101, "product_id": 10, "name": "BRAŠNO 500 g"},
+            {"id": 202, "product_id": 10, "name": "BRAŠNO 500 g"},
+        ],
+        {
+            101: {7: Decimal("3")},
+            202: {
+                7: {
+                    "eff_price": Decimal("1"),
+                    "regular_price": Decimal("2"),
+                    "special_price": Decimal("1"),
+                    "unit_price": None,
+                    "special_sale_type": "Loyalty card",
+                }
+            },
+        },
+        {"brasno": [(10, 0.9)]},
+    )
+    monkeypatch.setattr(v2, "pack_for", AsyncMock(return_value=[]))
+    store = _lines(client)
+    lp = store["lines"][0]
+    assert lp["chosen"]["chain_product_id"] == 101
+    assert lp["price"] == 6
+    (sibling,) = lp["ineligible"]
+    assert sibling["eligibility"] == "conditional"
+    assert sibling["chain_product_id"] == 202
+    assert sibling["min_price"] == 1
+    assert sibling["wholesale_case"] is False
+
+
+def test_search_sibling_wholesale_flag_matches_label():
+    """#680 finding 3: the search-side sibling serializer must not ship
+    eligibility="wholesale" together with wholesale_case=false."""
+    cps = [{"id": 202, "chain_id": 1, "code": "202", "name": "KEKS GASTRO"}]
+    row = {
+        "chain_product_id": 202,
+        "store_id": 7,
+        "eff_price": 1,
+        "price_date": None,
+        "wholesale_case": None,
+    }
+    (out,) = v2._ineligible_chain_rows(
+        cps, [(row, "wholesale")], {1: "lidl"}, None
+    )
+    assert out["eligibility"] == "wholesale"
+    assert out["wholesale_case"] is True
+    (stale,) = v2._ineligible_chain_rows(
+        cps, [(row, "stale")], {1: "lidl"}, None
+    )
+    assert stale["eligibility"] == "stale"
+    assert stale["wholesale_case"] is False
+
+
 def test_club_query_uses_regular_price_and_flags(monkeypatch):
     client = _make_client(
         monkeypatch,
@@ -421,7 +531,11 @@ def test_search_checks_age_of_snapshot_before_limit():
     [
         ("Keks GASTRO 4/1", None, None, None, 2),
         ("Keks", None, None, True, 2),
-        ("Keks GASTRO", None, None, False, 1),
+        # #680: an active row without usable size/unit is NOT reviewed
+        # evidence — the wholesale name check must apply to it.
+        ("Keks GASTRO", None, None, False, 2),
+        # A usable reviewed retail pack still suppresses the name check.
+        ("Keks GASTRO", None, None, "retail", 1),
         ("Keks uz karticu", None, None, False, 2),
         ("Keks", "2+1", None, None, 2),
         ("Keks", "Loyalty card", 1, None, 1),
@@ -446,10 +560,21 @@ def test_town_search_limit_skips_ineligible_offers(
     with closing(sqlite3.connect(":memory:")) as db:
         db.execute("ATTACH ':memory:' AS cjena")
         db.execute(
-            "CREATE TABLE cjena.offer_pack_active(chain_product_id, wholesale_case)"
+            "CREATE TABLE cjena.offer_pack_active("
+            "chain_product_id, wholesale_case, size, inner_qty, family)"
         )
         if reviewed is not None:
-            db.execute("INSERT INTO cjena.offer_pack_active VALUES (1, ?)", (reviewed,))
+            # True = reviewed wholesale case; False = unusable active row
+            # (no size, no family); "retail" = usable reviewed retail pack.
+            pack_row = {
+                True: (1, 1, None, None, None),
+                False: (1, 0, None, None, None),
+                "retail": (1, 0, 0.5, None, "mass"),
+            }[reviewed]
+            db.execute(
+                "INSERT INTO cjena.offer_pack_active VALUES (?, ?, ?, ?, ?)",
+                pack_row,
+            )
         # PostgreSQL uses \y for a word boundary.
         db.create_function("immutable_unaccent", 1, v2.fold_name)
         db.create_function(
@@ -459,7 +584,7 @@ def test_town_search_limit_skips_ineligible_offers(
         )
         winner = db.execute(
             f"""
-            WITH cp(id, name) AS (VALUES (1, ?), (2, 'Keks 500 g')),
+            WITH cp(id, name, unit) AS (VALUES (1, ?, 'kg'), (2, 'Keks 500 g', 'kg')),
                  offer(id, special_sale_type, special_price, regular_price)
                  AS (VALUES (1, ?, ?, 3), (2, NULL, NULL, 3))
             SELECT cp.id FROM cp JOIN offer USING (id)
