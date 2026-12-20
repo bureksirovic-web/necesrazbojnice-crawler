@@ -38,6 +38,31 @@ CSV_ROW = (
 )
 CSV = CSV_HEADER + "\n" + CSV_ROW + "\n"
 
+# Previous-day sentinel edition of the same store: distinct product id,
+# price and availability, so selecting it instead of the requested date's
+# file is detectable in the parsed products.
+CSV_PREV_DAY = (
+    CSV_HEADER
+    + "\n"
+    + (
+        "VODA DONAT 1 L POV.BOCA;010199;DONAT;1 L;KOM;9,99;NE;;9,99;;"
+        "3838600253420;9,99;DOSTUPNO;"
+    )
+    + "\n"
+)
+
+# Newer same-day edition of the supermarket 152 file, carrying the
+# promotional-price column: distinct from the verbatim CSV above in price,
+# unit price, special price and availability.
+CSV_NEWER = (
+    "Naziv proizvoda;Sifra proizvoda;Marka proizvoda;Neto kolicina;"
+    "Jedinica mjere;MPC;Poseban oblik prodaje;Naziv posebnog oblika prodaje;"
+    "MPC za vrijeme posebnog oblika prodaje;Cijena po JM;Barkod;EAN barkod;"
+    "Bazna cijena;Dostupno nedostupno;\n"
+    "VODA DONAT 1 L POV.BOCA;010101;DONAT;1 L;KOM;1,29;DA;AKCIJA;0,99;1,29;;"
+    "3838600253420;1,29;DOSTUPNO;\n"
+)
+
 NEW_SUPERMARKET = (
     "92510683607_SUPERMARKET_ALOJZIJA_STEPINCA_201_32100_VINKOVCI_152"
     "_ROBA_584_20261220_0335.csv"
@@ -141,20 +166,62 @@ def test_select_files_and_parse_new_format_zip():
     """The 2026-12-20 shape end to end: only the requested date's file is
     used, and its rows parse into products."""
     crawler = PlodineCrawler()
+    prev_day_name = NEW_SUPERMARKET.replace("20261220_0335", "20261219_0335")
     buf = io.BytesIO()
     with ZipFile(buf, "w") as zip_fp:
         zip_fp.writestr(NEW_SUPERMARKET, CSV)
-        # Previous-day file of the same store: must be skipped.
-        zip_fp.writestr(NEW_SUPERMARKET.replace("20261220_0335", "20261219_0335"), CSV)
+        # Previous-day file of the same store, distinct content: must be skipped.
+        zip_fp.writestr(prev_day_name, CSV_PREV_DAY)
     buf.seek(0)
     with ZipFile(buf) as zip_fp:
         groups = crawler.select_files(zip_fp, datetime.date(2026, 12, 20))
         assert list(groups) == ["152"]
+        assert [f.info.filename for f in groups["152"]] == [NEW_SUPERMARKET]
+        store = crawler.parse_store_files(zip_fp, groups["152"])
+        # Requesting the previous day selects only the previous-day file:
+        # a removed date filter would keep the newer 12-20 file too.
+        groups_19 = crawler.select_files(zip_fp, datetime.date(2026, 12, 19))
+        assert [f.info.filename for f in groups_19["152"]] == [prev_day_name]
+    assert store is not None
+    assert store.store_id == "152"
+    assert len(store.items) == 1
+    product = store.items[0]
+    # The requested date's sentinel row (010101, 1,11, NEDOSTUPNO), not the
+    # previous-day one (010199, 9,99, DOSTUPNO).
+    assert product.product == "VODA DONAT 1 L POV.BOCA"
+    assert product.product_id == "010101"
+    assert product.price == Decimal("1.11")
+    assert product.unit_price == Decimal("1.11")
+    assert product.available is False
+
+
+def test_same_day_newest_edition_wins():
+    """Two editions of the same store on the requested date (the ZIP also
+    carries intra-day updates): the group keeps both, newest first, and the
+    newer edition's rows are the ones parsed."""
+    crawler = PlodineCrawler()
+    older_name = NEW_SUPERMARKET  # _20261220_0335
+    newer_name = NEW_SUPERMARKET.replace("20261220_0335", "20261220_0915")
+    buf = io.BytesIO()
+    with ZipFile(buf, "w") as zip_fp:
+        # Written oldest first on purpose: the group order must come from the
+        # timestamps, not the ZIP order.
+        zip_fp.writestr(older_name, CSV)
+        zip_fp.writestr(newer_name, CSV_NEWER)
+    buf.seek(0)
+    with ZipFile(buf) as zip_fp:
+        groups = crawler.select_files(zip_fp, datetime.date(2026, 12, 20))
+        assert [f.info.filename for f in groups["152"]] == [newer_name, older_name]
         store = crawler.parse_store_files(zip_fp, groups["152"])
     assert store is not None
     assert store.store_id == "152"
     assert len(store.items) == 1
     product = store.items[0]
+    # The newer edition's row (1,29 / 0,99 / DOSTUPNO); the older one would
+    # give 1,11 / no special price / NEDOSTUPNO.
     assert product.product == "VODA DONAT 1 L POV.BOCA"
-    assert product.price == Decimal("1.11")
-    assert product.unit_price == Decimal("1.11")
+    assert product.product_id == "010101"
+    assert product.price == Decimal("1.29")
+    assert product.unit_price == Decimal("1.29")
+    assert product.special_price == Decimal("0.99")
+    assert product.available is True
