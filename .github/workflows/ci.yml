@@ -240,17 +240,17 @@ jobs:
 
           # 4c) #683: deterministic plan proof for the history-read EXPLAIN
           #     test (tests/test_history_prices_query_683.py). A fresh seed
-          #     carries no statistics, and without them the planner takes
-          #     the price_date-leading idx_prices_price_date_chain_product
-          #     on the small homogeneous test DB (measured on the 59,388-row
-          #     seed, PG18). Seed WITH statistics, and make cjena_ro own
-          #     public.prices in the test DB so the test's own ANALYZE runs
-          #     and the plan proof is deterministic on any fresh seed.
-          Q -d cjena_api_test -c "ALTER TABLE public.prices OWNER TO cjena_ro"
+          #     carries no statistics, and without them the planner's index
+          #     choice on the small test DB is not stable (measured on the
+          #     59,388-row seed and a 6,188-row homogeneous scratch, PG18).
+          #     Seed WITH statistics as postgres; cjena_ro stays SELECT-only
+          #     (no ownership transfer). The step runs under set -euo
+          #     pipefail with ON_ERROR_STOP=1, so an ANALYZE failure fails
+          #     the job loudly.
           for db in cjena_api_test cjena; do
             Q -d "$db" -c "ANALYZE public.prices"
           done
-          echo "prices statistics seeded; cjena_ro owns public.prices in cjena_api_test"
+          echo "prices statistics seeded"
 
             # 5) Credential files in the rig's systemd-creds format, so the
           #    suite's existing resolution paths (sudo systemd-creds

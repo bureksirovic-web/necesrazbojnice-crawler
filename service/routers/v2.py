@@ -1971,20 +1971,35 @@ _HISTORY_PRICES_SQL = """
            {eff} AS eff_price
     FROM (SELECT DISTINCT unnest($1::int[]) AS id) AS listing
     CROSS JOIN LATERAL (
-        -- #683: same LATERAL / ORDER BY chain_product_id, store_id pattern
-        -- as the #684 freshness probe: each listing is ONE descent of
+        -- #683: store expansion. $4 NULL (no town) means "the product's own
+        -- stores" — a price row exists only for a store the product has
+        -- history at, so expanding NULL to the product's store set is
+        -- row-identical to no store filter, and it turns store_id into a
+        -- parameterized join key (st.store_id) so BOTH $4 branches descend
         -- UNIQUE (chain_product_id, store_id, price_date)
-        -- (prices_chain_product_id_store_id_price_date_key) instead of
-        -- letting the planner read idx_prices_price_date_chain_product and
-        -- filter chain_product_id per row. DISTINCT keeps the legacy
-        -- ANY($1) duplicate-id semantics.
+        -- (prices_chain_product_id_store_id_price_date_key) with chain,
+        -- store AND date as index conditions. Without it the planner was
+        -- free to take idx_prices_price_date_chain_product (price_date
+        -- leading) on the NULL branch — measured on a small homogeneous
+        -- scratch (6,188 rows / 32 dates, PG18.6) and on the 59,388-row CI
+        -- seed. DISTINCT keeps the legacy ANY($1)/ANY($4) duplicate semantics.
+        SELECT DISTINCT unnest(COALESCE($4::int[],
+            (SELECT ARRAY_AGG(x.store_id) FROM public.prices x
+              WHERE x.chain_product_id = listing.id))) AS store_id
+    ) st
+    CROSS JOIN LATERAL (
+        -- Same LATERAL / ORDER BY chain_product_id, store_id pattern as the
+        -- #684 freshness probe: each (listing, store) pair is ONE descent of
+        -- the unique key instead of letting the planner read
+        -- idx_prices_price_date_chain_product and filter chain_product_id
+        -- per row.
         SELECT p.chain_product_id, p.store_id, p.price_date,
                p.regular_price, p.special_price, p.available
         FROM public.prices p
         WHERE p.chain_product_id = listing.id
+          AND p.store_id = st.store_id
           AND p.price_date >= $2::date
           AND p.price_date < $3::date
-          AND ($4::int[] IS NULL OR p.store_id = ANY($4::int[]))
           AND ($5::bool OR p.available IS DISTINCT FROM FALSE)
         ORDER BY p.chain_product_id, p.store_id, p.price_date
     ) p

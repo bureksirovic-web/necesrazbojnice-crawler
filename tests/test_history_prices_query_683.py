@@ -2,7 +2,9 @@
 v2.py) must descend UNIQUE (chain_product_id, store_id, price_date) —
 prices_chain_product_id_store_id_price_date_key — with the same
 CROSS JOIN LATERAL / ORDER BY chain_product_id, store_id pattern as the
-#684 freshness completeness probe (_FRESHNESS_COMPLETENESS_SQL).
+#684 freshness completeness probe (_FRESHNESS_COMPLETENESS_SQL), plus a
+store-expanding LATERAL (unnest COALESCE($4, the product's own stores))
+so store_id is an index condition on the unique key in BOTH $4 branches.
 
 The legacy plain `FROM public.prices p WHERE p.chain_product_id = ANY($1)`
 read let the planner take idx_prices_price_date_chain_product (price_date
@@ -17,16 +19,17 @@ Pinned here, no-DB for the shape and against the scratch cjena_api_test DB
    listing.id, ORDER BY chain_product_id, store_id (index prefix).
 2. All five parameters keep their exact slots and semantics: $1 listing
    ids, $2/>= date window start, $3/< date window end, $4 store filter
-   (NULL = all), $5 availability flag.
+   (NULL = the product's own stores, any history), $5 availability flag.
 3. EXPLAIN on the scratch DB uses the unique key index on BOTH store-filter
    branches — the PROD-SHAPED non-NULL $4 branch (the town request #683
    timed out on) AND the original UNFILTERED $4=NULL branch. The proof is
-   deterministic on a fresh repo-seeded DB: the test ANALYZEs public.prices
-   first (CI provisioning makes cjena_ro the table owner and seeds with
-   statistics), so the planner's index choice does not depend on whether
-   auto-analyze happened to fire — without statistics the planner takes the
-   price_date-leading idx_prices_price_date_chain_product on a small
-   homogeneous scratch DB (measured on the 59,388-row fresh seed).
+   deterministic on a fresh repo-seeded DB: the store-join form gives the
+   unique key a store_id index condition in both branches, and CI
+   provisioning (ci.yml step 4c) ANALYZEs public.prices as postgres and
+   fails loudly on error — the test does not ANALYZE itself. Measured on
+   PG18.6 with BOTH the 59,388-row/4-date CI seed and a 6,188-row/32-date
+   homogeneous scratch: the main scan takes the unique key and never the
+   price_date-leading idx_prices_price_date_chain_product.
 4. The rewritten query returns EXACTLY the same rows as the legacy ANY()
    read (EXCEPT ALL symmetric, both store-filter branches), with duplicate
    $1 ids deduplicated like ANY() did.
@@ -83,12 +86,13 @@ def test_history_prices_sql_is_lateral_descent_of_unique_index():
     assert "p.chain_product_id, p.store_id, p.price_date" in sql
     assert "LEAST(COALESCE(p.regular_price, p.special_price)" in sql
     # Same parameter slots and semantics: window [>= $2, < $3), store
-    # filter NULL-or-ANY($4), availability $5-or-not-false.
+    # filter = ANY(COALESCE($4, the product's own stores)), availability
+    # $5-or-not-false.
     for fragment in (
         "price_date >= $2::date",
         "price_date < $3::date",
-        "$4::int[] IS NULL OR",
-        "store_id = ANY($4::int[])",
+        "COALESCE($4::int[],",
+        "p.store_id = st.store_id",
         "$5::bool OR",
         "available IS DISTINCT FROM FALSE",
     ):
@@ -97,21 +101,13 @@ def test_history_prices_sql_is_lateral_descent_of_unique_index():
 
 def test_history_prices_explains_unique_index_descent(v2_dsn):
     """Plan proof on the scratch DB, BOTH store-filter branches, with
-    statistics guaranteed: the test ANALYZEs public.prices first, so the
-    plan is the same on a fresh repo-seeded DB as on an aged one. The
-    prod-shaped NON-NULL $4 branch (the /v2/products/<ean>/?town=... request
-    #683 timed out on) AND the original UNFILTERED $4=NULL branch must both
-    descend prices_chain_product_id_store_id_price_date_key, never the
-    price_date-leading idx_prices_price_date_chain_product."""
-    # Deterministic statistics: without them the planner prefers the
-    # price_date-leading index on a fresh seed (measured). cjena_ro owns
-    # public.prices in CI provisioning, so this ANALYZE runs; if the role
-    # lacks the privilege, provisioning's own ANALYZE already supplied the
-    # statistics — either way the EXPLAIN below sees real estimates.
-    try:
-        asyncio.run(_fetch(v2_dsn, "ANALYZE public.prices"))
-    except Exception:
-        pass
+    statistics guaranteed by provisioning: ci.yml step 4c ANALYZEs
+    public.prices as postgres and fails loudly on error (cjena_ro stays
+    SELECT-only; no test-side ANALYZE, nothing swallowed). The prod-shaped
+    NON-NULL $4 branch (the /v2/products/<ean>/?town=... request #683
+    timed out on) AND the original UNFILTERED $4=NULL branch must both
+    descend prices_chain_product_id_store_id_price_date_key on the main
+    scan, never the price_date-leading idx_prices_price_date_chain_product."""
     store_rows = asyncio.run(
         _fetch(
             v2_dsn,
@@ -143,10 +139,12 @@ def test_history_prices_explains_unique_index_descent(v2_dsn):
         sql = "EXPLAIN " + base.replace("$4::int[]", f"{store_literal}::int[]")
         rows = asyncio.run(_fetch(v2_dsn, sql))
         plan = "\n".join(r["QUERY PLAN"] for r in rows)
-        assert "prices_chain_product_id_store_id_price_date_key" in plan, (
+        # Scope to the MAIN scan (alias p): the store-expansion subquery may
+        # legitimately use any index to collect the product's stores.
+        assert "prices_chain_product_id_store_id_price_date_key on prices p" in plan, (
             f"history read ({label}) does not descend the unique index:\n{plan}"
         )
-        assert "idx_prices_price_date_chain_product" not in plan, (
+        assert "idx_prices_price_date_chain_product on prices p" not in plan, (
             f"planner still takes the price_date-leading index ({label}):\n{plan}"
         )
 
