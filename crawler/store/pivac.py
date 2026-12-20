@@ -6,6 +6,7 @@ from urllib.parse import urljoin
 import httpx
 from bs4 import BeautifulSoup
 
+from common.pivac_pack import is_pivac_piece_placeholder
 from crawler.store.models import Store
 
 from .base import BaseCrawler
@@ -135,6 +136,11 @@ class PivacCrawler(BaseCrawler):
 
     def fix_product_data(self, data: dict) -> dict:
         on_special = data.pop("on_special", None)
+
+        # Before super(): it falls unit_price back to price, erasing whether
+        # the chain published a unit price (cjena-crawler#228).
+        data["quantity"] = self._normalize_piece_quantity(data)
+
         data = super().fix_product_data(data)
 
         # One price column plus a DA/NE flag: on sale rows the published price
@@ -143,6 +149,29 @@ class PivacCrawler(BaseCrawler):
             data["special_price"] = data["price"]
 
         return data
+
+    def _normalize_piece_quantity(self, data: dict) -> str:
+        """Preserve the piece-sale quantity before the generic price fallback."""
+        quantity = (data.get("quantity") or "").strip()
+        if (
+            data.get("unit", "").strip().upper() == "KOM"
+            and data.get("unit_price") is None
+            and is_pivac_piece_placeholder(data.get("product") or "", quantity)
+        ):
+            # cjena-hr #801: log the garbage we refuse to propagate as
+            # authoritative — a placeholder NETO on an egg piece-sold row is
+            # normalized to "1" (one purchasable piece at the published price);
+            # debug level keeps the 1.7M-row daily crawl quiet while ops can
+            # still see every rewrite.
+            logger.debug(
+                "cjena-crawler#228/#801: egg piece-sold row %r — placeholder "
+                "NETO quantity %r is not an authoritative pack size; "
+                "normalizing to '1' (per-piece price)",
+                data.get("product") or "",
+                quantity,
+            )
+            return "1"
+        return quantity
 
 
 if __name__ == "__main__":

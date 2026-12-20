@@ -7,6 +7,7 @@ from urllib.parse import unquote, urljoin
 
 from bs4 import BeautifulSoup
 
+from common.test_articles import BIPA_TEST_ARTICLE_RE
 from crawler.store.models import Store
 
 from .base import BaseCrawler, CrawlerBlocked
@@ -93,11 +94,19 @@ class BipaCrawler(BaseCrawler):
     # (2026-11-17 to 11-25), and is half of all rows.
     NEVER_AVAILABLE_BRAND = "BEELINE"
 
+    # cjena-hr#845 (S2, data): Bipa's internal point-of-sale test articles.
+    # The anchored pattern and its measured evidence live in
+    # common.test_articles (single source of truth, shared with the importer
+    # chokepoint). keep_row adds the row-level safety signal: a real product
+    # with a test-sounding name that Bipa marks dostupno survives.
+    TEST_ARTICLE_RE = BIPA_TEST_ARTICLE_RE
+
     def __init__(self):
         super().__init__()
         self._skipped_zero_price = 0
         self._skipped_never_available = 0
         self._kept_never_available = 0
+        self._skipped_test_article = 0
 
     def get_store_urls(self, date: datetime.date) -> dict[str, str]:
         """
@@ -153,6 +162,19 @@ class BipaCrawler(BaseCrawler):
             self._skipped_zero_price += 1
             return False
 
+        # cjena-hr#845: Bipa's internal POS test articles (see TEST_ARTICLE_RE).
+        # Both conditions must hold: the name matches an anchored test-article
+        # family AND the row is explicitly not available. Real products with
+        # test-sounding names that Bipa marks available are kept.
+        name = (row.get("article_name") or "").strip()
+        if (
+            name
+            and self.TEST_ARTICLE_RE.match(name)
+            and self.parse_bool(row.get("availability")) is False
+        ):
+            self._skipped_test_article += 1
+            return False
+
         if (row.get("brand") or "").strip() == self.NEVER_AVAILABLE_BRAND:
             if self.parse_bool(row.get("availability")) is False:
                 self._skipped_never_available += 1
@@ -199,8 +221,10 @@ class BipaCrawler(BaseCrawler):
 
         logger.info(
             f"Bipa: skipped {self._skipped_zero_price} rows with price 0 "
-            f"(testers, coupons, free items) and {self._skipped_never_available} "
-            f"unavailable {self.NEVER_AVAILABLE_BRAND} rows"
+            f"(testers, coupons, free items), {self._skipped_test_article} "
+            f"internal test articles (cjena-hr#845) and "
+            f"{self._skipped_never_available} unavailable "
+            f"{self.NEVER_AVAILABLE_BRAND} rows"
         )
         if self._kept_never_available:
             logger.warning(

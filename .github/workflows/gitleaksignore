@@ -1,0 +1,99 @@
+# gitleaks ignore file for the CI secret scan (.github/workflows/ci.yml,
+# gitleaks job, issue #42). Referenced with `-i .github/workflows/gitleaksignore`.
+#
+# Format: one gitleaks FINGERPRINT per line (commit:file:rule:line), as
+# documented since gitleaks v8.10.0. Comment lines (#) are allowed (verified
+# against gitleaks 8.30.1, the CI pin, 2026-12-08).
+#
+# Entries are fingerprint-scoped on purpose: a new finding anywhere — or the
+# same file moved/changed enough to shift the fingerprint — still fails the
+# scan. Do NOT add broad path or rule wildcards here.
+#
+# To regenerate a fingerprint after re-recording an evidence file:
+#   gitleaks git . --no-banner --redact --report-format json --report-path r.json
+#   # copy the "Fingerprint" field of the verified false positive into this file.
+
+# Verified false positive (2026-12-08, issue #42 lane): the target site's OWN
+# public Azure Application Insights telemetry key, captured verbatim in a
+# saved snapshot of hocuknjigu.hr's public index page (evidence committed in
+# eaf93be, "Add Hoću knjigu price-list adapter"). InstrumentationKeys ship in
+# every visitor's browser by design (public client-side telemetry, not a
+# credential): they cannot read data, only submit telemetry. The generic-api-key
+# rule matches the InstrumentationKey=<guid> pattern regardless.
+eaf93bed19afccdfdd269161c692b5343743e0c0:evidence/adapter-hocu-knjigu/cjenici_index_20261208.html:generic-api-key:66
+
+# Verified false positive (2026-12-11, PR #373 / drain-trip-model lane): the
+# generic-api-key rule matches a documentation line in the lane report that
+# names the generated TypeScript schema file (web/lib/api-schema.ts) followed
+# by a colon and the FastAPI operation id for the compare-trip endpoint. The
+# rule reads the file token as an "api…" key and the operation id as its
+# value, but this is a file path plus endpoint operation_id in report prose,
+# not a credential: there is no secret and nothing to rotate. Fingerprint is
+# pinned to the commit that introduced the report line (61f543c); if that
+# report line is reworded or the history is rewritten, regenerate it (header).
+61f543c2ce8428513b790f9b4386571641683c1f:drain-trip-model-report.md:generic-api-key:9
+
+# Verified false positive (2026-12-11, issue #382): the SAME report line as
+# the entry above, re-pinned. PR #373 was squash-merged as commit 0f2b851,
+# which superseded the pre-merge 61f543c pin: gitleaks fingerprints are
+# commit-scoped, so the old entry no longer matched the new commit and the
+# finding resurfaced on main (gitleaks job RED). Still report prose — the
+# generated TypeScript schema filename (web/lib/api-schema.ts) followed by
+# the compare-trip endpoint's FastAPI operation identifier; a file path plus
+# operation_id, not a credential: there is no secret and nothing to rotate.
+0f2b85190d1f041d47a7a95e7293057dcfdecfda:drain-trip-model-report.md:generic-api-key:9
+
+# Verified false positive (2026-12-11, same PR #373): an INTERMEDIATE version
+# of this very ignore file (commit 33226c99) quoted the trigger pattern inside
+# its own explanatory comment, and gitleaks scans that historical blob as part
+# of the full-history walk. The comment was later reworded (commit 57ecef8),
+# but the historical blob is immutable. Same reasoning as the entry above:
+# file path + endpoint operation_id in prose, not a credential.
+33226c99ac4d258bb3b0035479c03d6cd08d2778:.github/workflows/gitleaksignore:generic-api-key:28
+
+# Verified false positive (2026-12-11, upstream Bakmaz adapter history): this
+# historical test fixture's API label is matched by the generic-api-key rule.
+# It is a public endpoint label, not a credential; the fixture is no longer in
+# the checked-out tree. Keep this commit- and line-scoped so any new match
+# remains a CI failure.
+1bf930c628bc67ab26898fddd2b76b0a726c09dd:tests/crawler/store/test_bakmaz.py:generic-api-key:127
+
+# Verified false positive (2026-12-12, PR #470 / Ljekarna Rijeka adapter): the
+# generic-api-key rule matches a Google reCAPTCHA v2 sitekey captured verbatim
+# in saved snapshots of ljekarna-rijeka.hr's public price-list pages. A sitekey
+# ships in every visitor's browser by design (public client-side widget key, not
+# a credential): it identifies the site to Google's reCAPTCHA service and can
+# only trigger a challenge — it cannot read data or authenticate. Same shape as
+# the InstrumentationKey precedent above. Keep these commit- and line-scoped so
+# any new match remains a CI failure.
+#
+# Re-pin (2026-12-12): PR #470 was squash-merged as commit 5248c8f, which
+# superseded the pre-merge 4072684 pin. gitleaks fingerprints are commit-scoped,
+# so the old entries no longer matched the squashed commit and the two findings
+# resurfaced on main (gitleaks job RED, blocking the merge loop). This mirrors
+# the #373 / drain-trip-model re-pin above (61f543c -> 0f2b851). Same false
+# positive, re-anchored to the commit that actually landed on main.
+5248c8fac8ffb4bd233e2f1ce18a84e227a1ab99:evidence/ljekarna-rijeka/index.html:generic-api-key:3050
+5248c8fac8ffb4bd233e2f1ce18a84e227a1ab99:evidence/ljekarna-rijeka/archive-cjenici.html:generic-api-key:2974
+
+# Verified false positive (2026-12-12, PR #499 / Ljekarna Salus adapter): the
+# generic-api-key rule matches a Google reCAPTCHA v2 sitekey captured verbatim
+# in saved snapshots of ljekarnaonline.hr's public price-list index pages
+# (evidence/salus-436/index-live.html and index-dated.html). A sitekey ships in
+# every visitor's browser by design (public client-side widget key, not a
+# credential): it identifies the site to Google's reCAPTCHA service and can
+# only trigger a challenge — it cannot read data or authenticate. Same shape as
+# the rijeka / InstrumentationKey precedents above.
+#
+# Re-pin (2026-12-12): PR #499 was squash-merged as commit 4844099, which
+# superseded the pre-merge e5e5a65 pin. gitleaks fingerprints are commit-scoped,
+# so the old entries no longer matched the squashed commit and the findings
+# resurfaced on main (gitleaks job RED, blocking the merge loop). This mirrors
+# the #373 / drain-trip-model re-pin above (61f543c -> 0f2b851) and the rijeka
+# re-pin (5cc1021). Same false positive, re-anchored to the commit that actually
+# landed on main. Keep these commit- and line-scoped so any new match remains a
+# CI failure.
+4844099f58238645727151b9a804c2a8492e739a:evidence/salus-436/index-live.html:generic-api-key:845
+4844099f58238645727151b9a804c2a8492e739a:evidence/salus-436/index-live.html:generic-api-key:1092
+4844099f58238645727151b9a804c2a8492e739a:evidence/salus-436/index-dated.html:generic-api-key:997
+4844099f58238645727151b9a804c2a8492e739a:evidence/salus-436/index-dated.html:generic-api-key:1244

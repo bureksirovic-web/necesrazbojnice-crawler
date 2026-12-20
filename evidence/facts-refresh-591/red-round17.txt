@@ -1,0 +1,2 @@
+FAILED tests/test_facts_refresh.py::TestFactsRefresh::test_correction_drops_pack_for_listing_that_stopped_being_price_dependent
+1 failed in 0.32s

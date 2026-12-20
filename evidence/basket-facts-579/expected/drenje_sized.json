@@ -1,0 +1,42 @@
+[
+  {
+    "store_id": 31,
+    "line": 0,
+    "query": "krastavci",
+    "missing": false,
+    "chosen_ean": "111",
+    "chosen_name": "KRASTAVAC SVJEZI",
+    "price": 2.8,
+    "pack_count": 2
+  },
+  {
+    "store_id": 31,
+    "line": 1,
+    "query": "mlijeko",
+    "missing": true,
+    "chosen_ean": null,
+    "chosen_name": null,
+    "price": null,
+    "pack_count": null
+  },
+  {
+    "store_id": 32,
+    "line": 0,
+    "query": "krastavci",
+    "missing": true,
+    "chosen_ean": null,
+    "chosen_name": null,
+    "price": null,
+    "pack_count": null
+  },
+  {
+    "store_id": 32,
+    "line": 1,
+    "query": "mlijeko",
+    "missing": false,
+    "chosen_ean": "333",
+    "chosen_name": "MLIJEKO CIEDE 1 L",
+    "price": 1.3,
+    "pack_count": 1
+  }
+]

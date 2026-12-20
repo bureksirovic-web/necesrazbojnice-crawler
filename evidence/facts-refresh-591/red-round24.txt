@@ -1,0 +1,3 @@
+=========================== short test summary info ============================
+FAILED tests/test_facts_refresh.py::TestFactsRefresh::test_listings_query_selects_unit_and_quantity
+1 failed in 0.07s

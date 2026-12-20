@@ -1,0 +1,14 @@
+        assert search.status_code == 200, search.text
+        assert len(products) == 1
+>       assert product.get("display_name") == "Golden apple classic"
+E       AssertionError: assert 'APPLE' == 'Golden apple classic'
+        assert detail.status_code == 200, detail.text
+>       assert product.get("display_name") == "Apple classic"
+E       AssertionError: assert 'APPLE' == 'Apple classic'
+        assert detail.status_code == 200, detail.text
+>       assert product.get("display_name") == "Golden apple classic"
+E       AssertionError: assert 'APPLE' == 'Golden apple classic'
+FAILED tests/_red_tmp_rc7297.py::test_filtered_search_and_detail_share_unfiltered_display_name
+FAILED tests/_red_tmp_rc7297.py::test_enrichment_name_wins_with_enrichment_source
+FAILED tests/_red_tmp_rc7297.py::test_padded_ean_alias_shares_identity - Asse...
+3 failed, 2 passed, 1 warning in 0.54s

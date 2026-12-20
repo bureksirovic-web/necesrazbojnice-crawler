@@ -1,0 +1,14 @@
+2026-12-18 09:58:31,836:httpx:INFO:HTTP Request: GET https://ljekarne-skupnjak.hr/robots.txt "HTTP/1.1 200 OK"
+2026-12-18 09:58:33,803:httpx:INFO:HTTP Request: GET https://ljekarne-skupnjak.hr/cjenici "HTTP/1.1 301 Moved Permanently"
+2026-12-18 09:58:33,821:httpx:INFO:HTTP Request: GET https://ljekarne-skupnjak.hr/cjenici/ "HTTP/1.1 200 OK"
+2026-12-18 09:58:33,901:crawler.store.skupnjak:INFO:Found 3 Ljekarne Skupnjak price list(s)
+2026-12-18 09:58:33,950:httpx:INFO:HTTP Request: GET https://ljekarne-skupnjak.hr/robots.txt "HTTP/1.1 200 OK"
+2026-12-18 09:58:35,920:httpx:INFO:HTTP Request: GET https://ljekarne-skupnjak.hr/cjenici "HTTP/1.1 301 Moved Permanently"
+2026-12-18 09:58:35,938:httpx:INFO:HTTP Request: GET https://ljekarne-skupnjak.hr/cjenici/ "HTTP/1.1 200 OK"
+2026-12-18 09:58:35,945:crawler.store.skupnjak:INFO:Found 3 Ljekarne Skupnjak price list(s)
+2026-12-18 09:58:37,938:httpx:INFO:HTTP Request: GET https://ljekarne-skupnjak.hr/cjenici/download/23839935210_LJEKARNE-SKUPNJAK_PJ-01-F-SUPILA-50-42000-VARAZDIN_1_ROBA_001_20261218_0710.CSV "HTTP/1.1 200 OK"
+2026-12-18 09:58:38,202:crawler.store.skupnjak:INFO:Ljekarne Skupnjak 23839935210_LJEKARNE-SKUPNJAK_PJ-01-F-SUPILA-50-42000-VARAZDIN_1_ROBA_001_20261218_0710.CSV: 5457 products
+2026-12-18 09:58:39,923:httpx:INFO:HTTP Request: GET https://ljekarne-skupnjak.hr/cjenici/download/23839935210_LJEKARNE-SKUPNJAK-PJ-02_VARAZDIN-ZAGREBACKA-13_2_ROBA_001_20261218_0703.CSV "HTTP/1.1 200 OK"
+2026-12-18 09:58:40,280:crawler.store.skupnjak:INFO:Ljekarne Skupnjak 23839935210_LJEKARNE-SKUPNJAK-PJ-02_VARAZDIN-ZAGREBACKA-13_2_ROBA_001_20261218_0703.CSV: 7959 products
+2026-12-18 09:58:41,924:httpx:INFO:HTTP Request: GET https://ljekarne-skupnjak.hr/cjenici/download/23839935210_LJEKARNE-SKUPNJAK_PJ-03-SEMOVEC-KOPRIVNICKA-78-A_3_ROBA_001_20261218_0728.CSV "HTTP/1.1 200 OK"
+2026-12-18 09:58:42,109:crawler.store.skupnjak:INFO:Ljekarne Skupnjak 23839935210_LJEKARNE-SKUPNJAK_PJ-03-SEMOVEC-KOPRIVNICKA-78-A_3_ROBA_001_20261218_0728.CSV: 4007 products

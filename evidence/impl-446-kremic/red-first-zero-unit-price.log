@@ -1,0 +1,18 @@
+RED-FIRST run, SOL diagnosis cr#525 (zero unit price), head c9be630c
+(pre-fix working tree, test added, parser unchanged).
+
+Command: uv run pytest tests/test_kremic.py::test_zero_unit_price_falls_back_to_retail_price -x -q
+
+>       assert [p.unit_price for p in products] == [Decimal("5.00")]
+E       AssertionError: assert [Decimal('0.00')] == [Decimal('5.00')]
+E
+E         At index 0 diff: Decimal('0.00') != Decimal('5.00')
+E         Use -v to get more diff
+
+tests/test_kremic.py:261: AssertionError
+------------------------------ Captured log call -------------------------------
+WARNING  crawler.store.base:base.py:267 kremic: expected column(s) missing, continuing without them: jedinica_mjere, sidrena_cijena, sidrena_cijena_datum, barkod, dostupnost
+=========================== short test summary info ============================
+FAILED tests/test_kremic.py::test_zero_unit_price_falls_back_to_retail_price
+!!!!!!!!!!!!!!!!!!!!!!!!!! stopping after 1 failures !!!!!!!!!!!!!!!!!!!!!!!!!!!
+1 failed in 0.32s

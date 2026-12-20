@@ -11,7 +11,16 @@ from .base import BaseCrawler
 
 logger = logging.getLogger(__name__)
 
+# Old format, used until 2026-12-10: {Type}_{Address}_{CITY}_{storeId}_{seq}_{YYYYMMDD}_{HH}_{MM}_{SS}.csv
 CSV_PATTERN = re.compile(r"^([A-Za-z]+_.+)_(\d+)_\d+_(\d{8})_\d{2}_\d{2}_\d{2}\.csv$")
+
+# New format, from 2026-12-11: {OIB}_{Type}_{Address}_{CITY}_{storeId}_cjenik_robe_{seq}_{YYYYMMDD}_{HHMM}.csv.
+# The company OIB was prepended, a "cjenik_robe" token appeared after the
+# store ID and the publish time lost its seconds. Both formats coexist in the
+# index, so both must keep matching.
+CSV_PATTERN_NEW = re.compile(
+    r"^(\d+)_([A-Za-z]+_.+)_(\d+)_cjenik_robe_\d+_(\d{8})_(\d{4})\.csv$"
+)
 
 
 class GavranovicCrawler(BaseCrawler):
@@ -37,8 +46,15 @@ class GavranovicCrawler(BaseCrawler):
         # Renamed on 2026-09-25 when the chain moved to the NN 101/2026 format.
         # The values did not change with the header, so the column name says
         # nothing reliable about which reference date a given row refers to.
+        # "Bazna cijena" is the NN 132/2026 spelling; NTL, Trgovina Krk,
+        # Plodine and Spar all moved to it by 2026-11-24/25, and Gavranović
+        # can be expected to follow.
         "anchor_price": (
-            ["Sidrena cijena na 2.5.2025", "Sidrena cijena na 10.09.2026"],
+            [
+                "Sidrena cijena na 2.5.2025",
+                "Sidrena cijena na 10.09.2026",
+                "Bazna cijena",
+            ],
             False,
         ),
     }
@@ -61,7 +77,11 @@ class GavranovicCrawler(BaseCrawler):
     REQUIRED_COLUMNS = [
         "Maloprodajna cijena",
         "Cijena za jedinicu mjere",
-        ["Sidrena cijena na 2.5.2025", "Sidrena cijena na 10.09.2026"],
+        [
+            "Sidrena cijena na 2.5.2025",
+            "Sidrena cijena na 10.09.2026",
+            "Bazna cijena",
+        ],
         "Naziv proizvoda",
         "Šifra proizvoda",
         "Marka proizvoda",
@@ -103,11 +123,18 @@ class GavranovicCrawler(BaseCrawler):
             if not isinstance(href, str):
                 continue
 
-            m = CSV_PATTERN.match(href)
-            if not m:
-                continue
+            m_new = CSV_PATTERN_NEW.match(href)
+            if m_new:
+                name_part, store_id = m_new.group(2), m_new.group(3)
+                # The new format spells the date YYYYMMDD, the filter uses DDMMYYYY.
+                y, mo, d = m_new.group(4)[:4], m_new.group(4)[4:6], m_new.group(4)[6:]
+                file_date = f"{d}{mo}{y}"
+            else:
+                m = CSV_PATTERN.match(href)
+                if not m:
+                    continue
+                name_part, store_id, file_date = m.groups()
 
-            name_part, store_id, file_date = m.groups()
             if file_date == date_str:
                 url = f"{self.INDEX_URL}{href}"
                 # Some addresses carry a percent-encoded comma (%2C)

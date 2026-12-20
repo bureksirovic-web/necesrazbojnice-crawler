@@ -77,13 +77,16 @@ class KonzumCrawler(BaseCrawler):
     }
 
     # Mapping for other fields
+    # Since 2026-12-09 (#386) the file carries both "BARKOD" and a new
+    # "EAN BARKOD"; candidate keys are tried in order, so EAN BARKOD wins
+    # when both are present, and BARKOD alone (older files) still resolves.
     FIELD_MAP = {
         "product": ("NAZIV PROIZVODA", True),
         "product_id": ("ŠIFRA PROIZVODA", True),
         "brand": ("MARKA PROIZVODA", False),
         "quantity": ("NETO KOLIČINA", False),
         "unit": ("JEDINICA MJERE", False),
-        "barcode": ("BARKOD", False),
+        "barcode": (["EAN BARKOD", "BARKOD"], False),
         "category": ("KATEGORIJA PROIZVODA", False),
         "special_sale_type": ("NAZIV POSEBNOG OBLIKA PRODAJE", False),
     }
@@ -100,7 +103,9 @@ class KonzumCrawler(BaseCrawler):
         "ŠIFRA PROIZVODA",
         "MARKA PROIZVODA",
         "JEDINICA MJERE",
-        "BARKOD",
+        # Since 2026-12-09 (#386) the barcode may arrive as "EAN BARKOD"
+        # instead of "BARKOD"; either one satisfies the requirement.
+        ("BARKOD", "EAN BARKOD"),
     ]
 
     # The first four aren't required by NN 101/2026, so the chain may drop
@@ -133,7 +138,11 @@ class KonzumCrawler(BaseCrawler):
         # special price. On sale rows the published price is the sale price:
         # checked against the 2026-11-14 file of one store, it equals the old
         # special price for 663 of 681 rows. The regular price is no longer
-        # published.
+        # published. The importer stores the published price as BOTH
+        # regular_price and special_price, so sale rows arrive with
+        # regular == special: the normal shape of an akcija row (issue #37),
+        # which service.price_flags treats as the neutral NO_DISCOUNT state
+        # unless a reference positively contradicts the claim.
         on_sale = on_special or data.get("special_sale_type")
         if on_sale and data.get("special_price") is None:
             data["special_price"] = data["price"]
@@ -188,6 +197,12 @@ class KonzumCrawler(BaseCrawler):
         logger.debug(f"Decoded title: {title}")
 
         parts = [part.strip() for part in title.split(",")]
+        # Since 2026-12-11 (#398) some file names carry an 11-digit store ID
+        # right after the date prefix (analogous to the Spar prefix fix,
+        # #387); the old format has no such field. Drop the ID so the store
+        # type is read from the correct field.
+        if parts and parts[0].isdigit():
+            parts = parts[1:]
         if len(parts) < 6:  # Ensure we have the expected number of parts
             raise ValueError(f"Invalid CSV title format: {title}")
 
@@ -201,6 +216,9 @@ class KonzumCrawler(BaseCrawler):
         # Format:
         # SUPERMARKET,REPUBLIKE 1 31300 BELI MANASTIR,0904,1629,21.05.2025, 05-22.CSV
         # SUPERMARKET,CARLOTTA GRISI 5, SVETI ANTON 52466 NOVIGRAD,3274,1332,19.05.2025, 05-52.CSV
+        # Since 2026-12-11 (#398) some names carry a leading store-ID field
+        # (dropped above), and split the address into street + city/zip:
+        # 62226620908,SUPERMARKET,PUŠKARIĆEVA 15,LUČKO 10250 ZAGREB,MALI-1271,ROBA,122131,20261211_0523.CSV
         m = self.ADDRESS_PATTERN.match(
             parts[1] if len(parts) == 6 else f"{parts[1]} {parts[2]}"
         )
@@ -276,6 +294,34 @@ class KonzumCrawler(BaseCrawler):
 
         return csv_urls
 
+    @staticmethod
+    def sniff_delimiter(content: str) -> str:
+        """
+        Detect the CSV delimiter from the header row (#386).
+
+        The chain switched from "," to ";" on 2026-12-09, and may switch
+        back. None of the header field names contains either delimiter, so
+        whichever occurs more often in the first line wins; a header with
+        neither falls back to "," so check_columns reports the usual
+        missing-columns error rather than a parse dead-end.
+        """
+        lines = content.splitlines()
+        header = lines[0] if lines else ""
+        if header.count(";") > header.count(","):
+            return ";"
+        return ","
+
+    def parse_csv(self, content: str, delimiter: str | None = None) -> list[Product]:
+        """
+        Parse a price list, sniffing the delimiter when the caller doesn't
+        state one (#386: the chain switched "," to ";" on 2026-12-09).
+
+        Otherwise identical to base.BaseCrawler.parse_csv.
+        """
+        if delimiter is None:
+            delimiter = self.sniff_delimiter(content)
+        return super().parse_csv(content, delimiter=delimiter)
+
     def get_store_prices(self, csv_url: str) -> List[Product]:
         """
         Download and parse one store's price list.
@@ -289,7 +335,46 @@ class KonzumCrawler(BaseCrawler):
             ValueError: The file arrived but could not be parsed.
         """
         content = self.fetch_text(csv_url, attempts=self.CSV_ATTEMPTS)
-        return self.parse_csv(content)
+        products = self.parse_csv(content)
+        return self.stamp_provenance(products, csv_url)
+
+    def stamp_provenance(self, products: List[Product], csv_url: str) -> List[Product]:
+        """
+        Tag parsed products with where their price list was published (#581).
+
+        Everything comes from the data the crawler already parses: the file
+        name and publication date from the URL's file name (the date prefix,
+        see FILE_DATE_PREFIX), the source URL itself. The chain publishes no
+        per-row identifier, so source_row stays None rather than being
+        invented.
+
+        Args:
+            products: Products parsed from one price list
+            csv_url: URL the price list was downloaded from
+
+        Returns:
+            The same products, with source_file, source_url and
+            published_date set when the URL carries them.
+        """
+        path = urllib.parse.unquote(urllib.parse.urlparse(csv_url).path)
+        file_name = path.rsplit("/", 1)[-1]
+
+        published_date: datetime.date | None = None
+        m = self.FILE_DATE_PREFIX.match(file_name)
+        if m:
+            try:
+                published_date = datetime.datetime.strptime(
+                    m.group(0).rstrip("-"), "%Y%m%d"
+                ).date()
+            except ValueError:
+                published_date = None
+
+        for product in products:
+            product.source_file = file_name or None
+            product.source_url = csv_url
+            product.published_date = published_date
+
+        return products
 
     def iter_stores(self, date: datetime.date) -> Generator[Store, None, None]:
         """

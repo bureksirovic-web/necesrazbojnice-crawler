@@ -37,6 +37,15 @@ class Product(BaseModel):
     )
     date_added: Optional[date] = None  # When the product was added (if available)
 
+    # Per-price provenance (issue #581): where this price was published.
+    # Optional with None defaults, so adapters that publish no provenance are
+    # unaffected; normalization writes an empty cell for a None value, never
+    # a guess.
+    source_file: Optional[str] = None  # Original published file name
+    source_row: Optional[int | str] = None  # Row identifier within that file
+    published_date: Optional[date] = None  # Retailer's list publication date
+    source_url: Optional[str] = None  # URL the file was downloaded from
+
     def __str__(self):
         return f"{self.brand.title()} {self.product.title()} (EAN: {self.barcode})"
 
@@ -53,6 +62,13 @@ class Store(BaseModel):
     city: str  # City location
     street_address: str  # Street address
     zipcode: str = ""  # Postal code (empty default if not available)
+    # Coordinates exactly as the chain's store source publishes them (issue
+    # #93). None means the source publishes no coordinate for this store; a
+    # coordinate is never invented (no centroids, no interpolation). Only the
+    # enrichment store map carries them today; chains whose price files carry
+    # no coordinates leave these None.
+    lat: Optional[float] = None  # Latitude (WGS84), None if not published
+    lon: Optional[float] = None  # Longitude (WGS84), None if not published
     items: List[Product] = Field(default_factory=list)  # Products in this store
 
     def __str__(self):

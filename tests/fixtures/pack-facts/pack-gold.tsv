@@ -1,0 +1,201 @@
+ean	chain	code	name	quantity	unit	pack_qty	pack_unit	pack_count	confidence	rule
+80511717	eurospin	001137902	JOGURT JAGODA 150g	0,15	KG	0.150	kg	1	high	name+quantity
+8017596008237	eurospin	001252602	MASLINE ZELENE 565g/340g	0,34	KG	0.565	kg	1	low	name
+8002170407018	eurospin	001253401	MASLINE ZELENE BEZ KOŠTICE 545/250g	0,25	KG	0.250	kg	1	high	name+quantity
+8004300360910	eurospin	001318501	VINO CASTELLI ROM. DOC BIANCO 1,5l	1,5	LT	1.5	l	1	high	name+quantity
+8017596000538	eurospin	001363101	KAVA CUOR D'AROMA 250g	0,25	KG	0.250	kg	1	high	name+quantity
+8017596000521	eurospin	001364901	KAVA ESPRESSO DON JEREZ 250g	0,25	KG	0.250	kg	1	high	name+quantity
+8017596000514	eurospin	001365601	KAVA BEZ KOFEINA DON JEREZ 250g	0,25	KG	0.250	kg	1	high	name+quantity
+8000439101110	eurospin	001415901	BRAŠNO KUKURUZNO ZA PALENTU 1kg	1	KG	1	kg	1	high	name+quantity
+8017596010377	eurospin	001483701	KOCKA ZA JUHU SA MESOM 220g	0,22	KG	0.220	kg	1	high	name+quantity
+8017596000378	eurospin	001661801	JOGURT OBIČNI 150g	0,15	KG	0.150	kg	1	high	name+quantity
+8006099410920	eurospin	001761601	MED CVJETNI 500g	0,5	KG	0.500	kg	1	high	name+quantity
+8002795001004	eurospin	001952101	SIR SKUTA 250g	0,25	KG	0.250	kg	1	high	name+quantity
+8004990181000	eurospin	001955401	KAKAO INSTANT NAPITAK 800g	0,8	KG	0.800	kg	1	high	name+quantity
+8017596000385	eurospin	002222801	JOGURT OBIČNI 0,1%m.m. 150g	0,15	KG	0.150	kg	1	high	name+quantity
+8017596000262	eurospin	002388701	GLJIVE U SUNC.ULJU 285g	0,285	KG	0.285	kg	1	high	name+quantity
+8017596000439	eurospin	002961101	JOGURT OBIČNI 500g	0,5	KG	0.500	kg	1	high	name+quantity
+8005850112424	eurospin	003112001	TUNA U MASLINOVOM ULJU 80g	0,08	KG	0.080	kg	1	high	name+quantity
+8005850112844	eurospin	003113801	TUNA U VLASTITOM SOKU 160g/112g	0,112	KG	0.160	kg	1	low	name
+3280596100200	eurospin	003132801	PANCETA DIMLJENA KOCKICE 200g	0,2	KG	0.200	kg	1	high	name+quantity
+8005850112035	eurospin	003142701	TUNA U BILJNOM ULJU 160g	0,16	KG	0.160	kg	1	high	name+quantity
+80102878	eurospin	003212801	OCAT BALZAMIČNI IZ MODENE 500ml	0,5	LT	0.500	l	1	high	name+quantity
+8017596001511	eurospin	003238301	GRAŠAK FINI 1kg	1	KG	1	kg	1	high	name+quantity
+8017596001092	eurospin	003272201	FILETI OSLIĆA 1kg	1	KG	1	kg	1	high	name+quantity
+8017596001559	eurospin	003289601	ŠPINAT KOCKE 600g	0,6	KG	0.600	kg	1	high	name+quantity
+8017596002228	eurospin	003316701	SLAD.KORNET ŠLAG 6 KOM 450g	0,45	KG	6	kom	1	low	name
+3838447000195	kaufland	00010016	Vileda spužvasta krpa 10kom	0.300	KOM	10	kom	1	low	name
+3850139171587	kaufland	00010465	PIK Kobasica Roštiljska 460g	0.460	KOM	0.460	kg	1	low	name
+8600939212257	kaufland	00010488	Prima štapići slani 40g	0.040	KOM	0.040	kg	1	low	name
+9000100695800	kaufland	00010499	Syoss Dry šampon Anti Grease 200 ml	0.120	KOM	0.200	l	1	low	name
+8600939212271	kaufland	00010527	Prima štapići slani 220 g	0.220	KOM	0.220	kg	1	low	name
+kaufland:2801954000000	kaufland	00010660	Pivac Dimljena vratina bk 1/2	1	KG	1	kg	1	high	quantity
+4063367146909	kaufland	00010784	KLC.Krastavci.1550g/850g	1.550	KOM	1.550	kg	1	low	name
+4008033493871	kaufland	00010818	SB_S_modeli za led 29x12 cm	0.088	KOM	1	kom	1	high	sales-unit
+4008033493055	kaufland	00010821	FM_grabilica za sladoled 19 cm	0.030	KOM	1	kom	1	high	sales-unit
+5010651001146	kaufland	00010835	Billlingtons demerara smeđi šećer 1kg	1	KOM	1	kg	1	low	name
+5010651001313	kaufland	00010836	Billingtons dark muscovado sm.šeć. 500 g	0.500	KOM	0.500	kg	1	low	name
+8715035150300	kaufland	00010846	Kikkoman soja umak bez glutena 250 ml	0.250	KOM	0.250	l	1	low	name
+8001010076568	kaufland	00010856	Ponti Glassa g.preljev od bal.octa 250ml	0.250	KOM	0.250	l	1	low	name
+11210000155	kaufland	00010857	Mc Ilhenny Tabasco pepper sauce 150ml	0.150	KOM	0.150	l	1	low	name
+11210607040	kaufland	00010858	Mc Ilhenny Tabasco Chipotle 60ml	0.060	KOM	0.060	l	1	low	name
+7622300441715	kaufland	00010969	Milka keks Mini Stars 150 g	0.150	KOM	0.150	kg	1	low	name
+8001060008601	kaufland	00010983	Sacla Umak cherry rajčice s maslin. 350g	0.350	KOM	0.350	kg	1	low	name
+3871059000528	kaufland	00010986	Sky lemon 2 l PET	2	KOM	2	l	1	low	name
+3871059000146	kaufland	00010987	Sky cola 0,5 l PET	0.500	KOM	0.5	l	1	low	name
+3858884601052	kaufland	00010988	Jana ledeni čaj breskva 0,5 l PET	0.500	KOM	0.5	l	1	low	name
+3858884601731	kaufland	00010991	Jana Ledeni čaj brusni.šums.voće0,5l PET	0.500	KOM	0.5	l	1	low	name
+3858890975031	kaufland	00010994	Juicy Fruits multivitamin ACE 0,5 l PET	0.500	KOM	0.5	l	1	low	name
+3858890975093	kaufland	00010995	Juicy Fruits crvena naranča 0,5 l PET	0.500	KOM	0.5	l	1	low	name
+3858890975154	kaufland	00010997	Juicy Fruits naranča nektarina 0,5 l PET	0.500	KOM	0.5	l	1	low	name
+3858890975215	kaufland	00010998	Juicy Fruits limunada 0,5 l PET	0.500	KOM	0.5	l	1	low	name
+3856021300547	konzum	01310113	ČIPI ČIPS 200g FRANCK	0.20 kg	ko	0.200	kg	1	high	name+quantity
+8009750222771	konzum	01310151	DATULJA EUROCOMPANY DEGLET NOUR 200g	0.20 kg	ko	0.200	kg	1	high	name+quantity
+3859888163638	konzum	01310204	MAK ZRNO 200g ŠAFRAM	0.20 kg	ko	0.200	kg	1	high	name+quantity
+3859888163157	konzum	01310251	MAK MLJEVENI 200g ŠAFRAM	0.20 kg	ko	0.200	kg	1	high	name+quantity
+3859888163645	konzum	01310284	ROGAČ MLJEVENI 200g ŠAFRAM	0.20 kg	ko	0.200	kg	1	high	name+quantity
+4001242108215	konzum	01310397	UMAK SALSA HOT CHIO DIO 200ML	0.20 l	ko	0.200	l	1	high	name+quantity
+3858882290661	konzum	01310460	ORAH MLJEVENI 200g KRESTO	0.20 kg	ko	0.200	kg	1	high	name+quantity
+3858882290784	konzum	01310467	MAK MLJEVENI 200g KRESTO	0.20 kg	ko	0.200	kg	1	high	name+quantity
+3858882290807	konzum	01310469	KOKOS BRAŠNO 200g KRESTO	0.20 kg	ko	0.200	kg	1	high	name+quantity
+3858882290814	konzum	01310470	GROŽĐICE PREMIUM 200g KRESTO	0.20 kg	ko	0.200	kg	1	high	name+quantity
+3858882290845	konzum	01310472	GROŽĐICE ZLATNE 200g KRESTO	0.20 kg	ko	0.200	kg	1	high	name+quantity
+3856021300646	konzum	01310533	ČIPI ČIPS PAPRIKA 190g FRANCK	0.19 kg	ko	0.190	kg	1	high	name+quantity
+5997347544395	konzum	01310671	SUNCOKRET PRŽ SL OLJUŠT 100g MOGYI	0.10 kg	ko	0.100	kg	1	high	name+quantity
+5997347555674	konzum	01310865	SUNCOKRET PRŽENI 60g MOGYI	0.06 kg	ko	0.060	kg	1	high	name+quantity
+5997347555568	konzum	01310866	SUNCOKRET PRŽ SL 60g MOGYI	0.06 kg	ko	0.060	kg	1	high	name+quantity
+3859890104681	konzum	01310956	ORAH NADJEV 200g ŠAFRAM	0.20 kg	ko	0.200	kg	1	high	name+quantity
+3859890104674	konzum	01310957	MAK NADJEV 200g ŠAFRAM	0.20 kg	ko	0.200	kg	1	high	name+quantity
+3872084014528	konzum	01311158	SMOKVA EUROCOMPANY SUHA 200g	0.20 kg	ko	0.200	kg	1	high	name+quantity
+3872084000392	konzum	01311160	BADEM JEZGRA EUROCOMPANY 100g	0.10 kg	ko	0.100	kg	1	high	name+quantity
+5053990101597	konzum	01311183	ČIPS PRINGLES SOUR&CREAM 165g	0.17 kg	ko	0.165	kg	1	low	name
+5053990161669	konzum	01311184	ČIPS PRINGLES PAPRIKA 165g	0.17 kg	ko	0.165	kg	1	low	name
+5053990101542	konzum	01311185	ČIPS PRINGLES HOT&SPICY 165g	0.17 kg	ko	0.165	kg	1	low	name
+5053990101573	konzum	01311186	ČIPS PRINGLES ORGINAL 165g	0.17 kg	ko	0.165	kg	1	low	name
+5412514934866	konzum	01311190	TORTILJA CHIPS BBQ 200g LA FIESTA	0.20 kg	ko	0.200	kg	1	high	name+quantity
+3858881582156	konzum	01311191	ROGAČ MLJEVENI 200g NADALINA	0.20 kg	ko	0.200	kg	1	high	name+quantity
+4304493256903	lidl	10	Voda s okusom limuna, gazirana	1,5	ml (1 L)	1.5	l	1	high	quantity
+4056489074205	lidl	100	Slatko iznenađenje	0,57	g (1kg)	0.57	kg	1	high	quantity
+4056489329879	lidl	1000009	Preljev za slastice SK9	0,3	g (1kg)	0.3	kg	1	high	quantity
+4335619249684	lidl	1000225	Mrežasti krumpirići	1	g (1kg)	1	kg	1	high	quantity
+4335619250161	lidl	1000366	Hrana za mačke mousse	0,34	g (1kg)	0.34	kg	1	high	quantity
+4335619250819	lidl	1000487	Žvakaće gume SK2	0,098	g (1kg)	0.098	kg	1	high	quantity
+4335619254237	lidl	1000615	Tuna u suncokretovom ulju XXL	0,75	g (1kg)	0.75	kg	1	high	quantity
+4056489840695	lidl	1000687	Svježe tortelloni SK1	1	g (1kg)	1	kg	1	high	quantity
+4335619257528	lidl	1000718	Tablete za str. pr. posuđa 80x12g	0,96	g (1kg)	0.012	kg	80	high	name+quantity
+8606017379430	lidl	1000779	DORITOS BARBEQUE	0,09	g (1kg)	0.09	kg	1	high	quantity
+4335619215610	lidl	1000851	Vodeni dječji sladoled SK6	0,335	ml (1 L)	0.335	l	1	high	quantity
+4335619258129	lidl	1000891	Kukuruzni škrob	0,2	g (1kg)	0.2	kg	1	high	quantity
+4335619258136	lidl	1000892	Soda bikarbona	0,5	g (1kg)	0.5	kg	1	high	quantity
+4335619216853	lidl	1000894	Balzam za kosu	0,5	ml (1 L)	0.5	l	1	high	quantity
+4335619258143	lidl	1000896	Šlag pjena	0,06	g (1kg)	0.06	kg	1	high	quantity
+4335619467422	lidl	1000898	Mješavina ribanih sireva	0,4	g (1kg)	0.4	kg	1	high	quantity
+4335619259324	lidl	1001193	Šalica s čokoladom	0,11	g (1kg)	0.11	kg	1	high	quantity
+4335619259348	lidl	1001198	Čokolada u božićnoj čarapi	0,097	g (1kg)	0.097	kg	1	high	quantity
+4335619259416	lidl	1001209	Figura s gumenim bombonima	0,05	g (1kg)	0.05	kg	1	high	quantity
+4335619259430	lidl	1001212	Slatkiši s plišanom igračkom	0,05	g (1kg)	0.05	kg	1	high	quantity
+4335619259539	lidl	1001266	Igračka s čokoladom	0,082	g (1kg)	0.082	kg	1	high	quantity
+4335619266209	lidl	1001393	Čokoladice	0,15	g (1kg)	0.15	kg	1	high	quantity
+4335619295070	lidl	1001682	Falafel	0,2	g (1kg)	0.2	kg	1	high	quantity
+4335619267190	lidl	1001766	Drvena igračka s čokoladom	0,075	g (1kg)	0.075	kg	1	high	quantity
+7622202265662	lidl	1001819	Milka bijela čokolada	0,09	g (1kg)	0.09	kg	1	high	quantity
+3838600253420	plodine	010101	VODA DONAT 1 L POV.BOCA	1 L	KOM	1	l	1	high	name+quantity
+3859888152014	plodine	010102	VODA JAMNICA 1 L BOCA	1 L	KOM	1	l	1	high	name+quantity
+3850104057021	plodine	010103	VODA STUDENAC 1L KRUNSKI CEP POV.BOCA	1 L	KOM	1	l	1	high	name+quantity
+3830000620970	plodine	010105	VODA RADENSKA 1 L POVRATNA BOCA	1 L	KOM	1	l	1	high	name+quantity
+3830000620871	plodine	010111	VODA RADENSKA 0,5 L PET	0,500 L	KOM	0.5	l	1	high	name+quantity
+3859888152113	plodine	010116	VODA JAMNICA GAZIRANA 0,5 L PET	0,500 L	KOM	0.5	l	1	high	name+quantity
+3838999051423	plodine	010118	VODA ZALA LEMON 0.5L PET	0,500 L	KOM	0.5	l	1	high	name+quantity
+3838600253345	plodine	010123	VODA DONAT 0,5 L PET	0,500 L	KOM	0.5	l	1	high	name+quantity
+9006900011512	plodine	010130	LEDENI CAJ PFANNER LIMUN 2 L	2 L	KOM	2	l	1	high	name+quantity
+3838600024945	plodine	010131	VODA DONAT 1 L PET	1 L	KOM	1	l	1	high	name+quantity
+3856022300034	plodine	010145	VODA STUDENA LIMUN 0,5 L PET	0,500 L	KOM	0.5	l	1	high	name+quantity
+3856022302045	plodine	010146	LEDENI CAJ BRESKVA 0,5 L PET STUDENA	0,500 L	KOM	0.5	l	1	high	name+quantity
+3856022302168	plodine	010147	LEDENI CAJ LIMUN 0,5 L PET STUDENA	0,500 L	KOM	0.5	l	1	high	name+quantity
+3856022302137	plodine	010150	LEDENI CAJ STUDENA LIMUN 1,5 L	1,5 L	KOM	1.5	l	1	high	name+quantity
+3858890970692	plodine	010151	SOK JUICY ANANAS 100% 1 L BRIK	1 L	KOM	1	l	1	high	name+quantity
+3850104261107	plodine	010154	SOK LERO MULTIVITAMIN 2L BRIK	2 L	KOM	2	l	1	high	name+quantity
+3850104251146	plodine	010167	LERO CAJ BRESKVA 1.5L PET	1,5 L	KOM	1.5	l	1	high	name+quantity
+3850104251221	plodine	010170	SOK MULTI ABCE 1,5 L PODRAVKA	1,5 L	KOM	1.5	l	1	high	name+quantity
+3850142425455	plodine	010171	SOK LERO CRVENA NARANCA 1.5L PET	1,5 L	KOM	1.5	l	1	high	name+quantity
+3871059000078	plodine	010172	VODA SARAJEVSKI KISELJAK 1,5 L PET	1,5 L	KOM	1.5	l	1	high	name+quantity
+3871059000023	plodine	010173	VODA SARAJEVSKI KISELJAK 0,5 L PET	0,500 L	KOM	0.5	l	1	high	name+quantity
+3858884600055	plodine	010174	VODA JANA 1,5 L PET	1,5 L	KOM	1.5	l	1	high	name+quantity
+3858884600062	plodine	010175	VODA JANA 0,5 L PET	0,500 L	KOM	0.5	l	1	high	name+quantity
+3856022300003	plodine	010176	VODA STUDENA LIMUN 1,5 L PET	1,5 L	KOM	1.5	l	1	high	name+quantity
+3850153404005	plodine	010202	SOK VOCKO ACE 0.5L PET	0,500 L	KOM	0.5	l	1	high	name+quantity
+90003714	spar	100058	SRE.ZA ČIŠČ.PERIL.SOMAT 250 ml	0,2500	L	0.250	l	1	high	name+quantity
+3574660089318	spar	10033	TAMPONI O.B.NORMAL 16/1	16,0000	kom	16.0000	kom	1	high	quantity
+3574660089332	spar	10040	TAMPONI O.B.SUPER 16/1	16,0000	kom	16.0000	kom	1	high	quantity
+54881005517	spar	100504	ČAJ EARL GREY AHMAD 40 g	0,0400	kg	0.040	kg	1	high	name+quantity
+54881005654	spar	100505	ČAJ AHMAD ZELENI JASMIN 40 g	0,0400	kg	0.040	kg	1	high	name+quantity
+54881007511	spar	100509	ČAJ ZELENI S MENTOM AHMAD 40 g	0,0400	kg	0.040	kg	1	high	name+quantity
+54881007535	spar	100510	ČAJ ZELENI S LIMUNOM AH. 40 g	0,0400	kg	0.040	kg	1	high	name+quantity
+3574660234428	spar	10058	TAMP.O.B.PRO COMFO.NORMAL 16/1	16,0000	kom	16.0000	kom	1	high	quantity
+80432400432	spar	100595	WH.CHIVAS REGAL 12YO 1 L	1,0000	l	1	l	1	high	name+quantity
+3574660234541	spar	10072	TAMP.O.B.PRO COMFO.SUPER 16/1	16,0000	kom	16.0000	kom	1	high	quantity
+3850102117215	spar	10087	ČOK.DORINA S LEDENI.PUNJ.100 g	0,1000	kg	0.100	kg	1	high	name+quantity
+8000506014107	spar	1010	NJOKI CUCINA ITALIA.1 kg	1,0000	kg	1	kg	1	high	name+quantity
+3850102111961	spar	10100	ČOK.DORINA MLIJEČNA 80 g	0,0800	kg	0.080	kg	1	high	name+quantity
+3130630085201	spar	101093	MAPA ULOŽNA VAR.A4 EXACOMPTA	1,0000	kom	1.0000	kom	1	high	quantity
+3130630085300	spar	101094	MAPA ULOŽNA VAR 30 DŽEP.EXA	1,0000	kom	1.0000	kom	1	high	quantity
+3280250210122	spar	101329	BRODIĆI DISPLAY	1,0000	kom	1.0000	kom	1	high	quantity
+3537580702668	spar	101587	PAŠT.OD TRI JETRE HENAFF 116 g	0,1160	kg	0.116	kg	1	high	name+quantity
+3830001292145	spar	101815	TEK.SAPUN AFRODITA GREEN V.1 L	1,0000	L	1	l	1	high	name+quantity
+3850102113613	spar	10197	ČOK.DORINA KUHANJE KRAŠ 200 g	0,2000	kg	0.200	kg	1	high	name+quantity
+3850102110605	spar	10205	ČOK.DORINA KUHANJE KRAŠ 100 g	0,1000	kg	0.100	kg	1	high	name+quantity
+3831017810095	spar	102061	VREĆICA S VRPCOM MAT	1,0000	kom	1.0000	kom	1	high	quantity
+3831017812013	spar	102067	VREĆICE LUX SA PERLICAMA	1,0000	kom	1.0000	kom	1	high	quantity
+3831017819425	spar	102077	VREĆICA EKO LUX SREDNJA	1,0000	kom	1.0000	kom	1	high	quantity
+3831017819432	spar	102078	VREĆICA EKO LUX VELIKA	1,0000	kom	1.0000	kom	1	high	quantity
+3838700040944	spar	102190	BOMB.FRU FRU VOĆNA KARA. 400 g	0,4000	kg	0.400	kg	1	high	name+quantity
+studenac:000001	studenac	000001	KRUH MARJAN 0,60kg BOŽ		kom	0.60	kg	1	high	name
+3830000620048	studenac	000003	RADENSKA 1,5l CLASSIC		kom	1.5	l	1	high	name
+3850112145109	studenac	000013	BADEL DOMAĆI 1 l		kom	1	l	1	high	name
+3850158404703	studenac	000023	LIKER MARASCHINO 1 l		kom	1	l	1	high	name
+3850129056061	studenac	000028	VODKA MOSKVA 1L DAV		kom	1	l	1	high	name
+3850112110039	studenac	000029	LIKER PELINKOVAC BADEL 1 l		kom	1	l	1	high	name
+3850112121097	studenac	000030	RAKIJA ŠLJIVOVICA BADEL 1 l		kom	1	l	1	high	name
+3850112121110	studenac	000031	RAKIJA ŠLJIVOVICA BADEL 0,5 l		kom	0.5	l	1	high	name
+3850158403607	studenac	000034	LIKER KRUŠKOVAC MARASKA 1 l		kom	1	l	1	high	name
+studenac:000041	studenac	000041	IGR.ŽIVOTINJE BEBE		kom	1	kom	1	high	sales-unit
+3850356685126	studenac	000052	GAĆE KUPAĆE SLIP SY81107BS/M M/		kom	1	kom	1	high	sales-unit
+3856025401004	studenac	000054	CHRISANTEMA 12 cm		kom	1	kom	1	high	sales-unit
+9002490100070	studenac	000055	ENERG. NAP. RED BULL0,25 l		kom	0.25	l	1	high	name
+6941057402994	studenac	000056	PL.KORNJAČA 57555NP		kom	1	kom	1	high	sales-unit
+5449000000286	studenac	000057	COCA COLA 2 l		kom	2	l	1	high	name
+5449000335036	studenac	000058	SPRITE 2 l		kom	2	l	1	high	name
+5449000000996	studenac	000060	COCA COLA 0.33L LIM		kom	0.33	l	1	high	name
+3858881582033	studenac	000063	ZAČIN PAPRIKA LJUTA NADALINA 100 g		kom	0.100	kg	1	high	name
+3838824142296	studenac	000064	GEL ZA TUŠ. FA SPORT 400 ml		kom	0.400	l	1	high	name
+3858881582019	studenac	000066	ZAČIN PAPRIKA SLATKANADALINA 100 g		kom	0.100	kg	1	high	name
+6901245411146	studenac	000067	PL. DASKA SURF SUMME46 cm		kom	1	kom	1	high	sales-unit
+3858881580091	studenac	000068	LIMUNTUS NADALINA 10 g		kom	0.010	kg	1	high	name
+3858881583054	studenac	000071	ZAČIN KLINČIĆ NADALINA 30 g		kom	0.030	kg	1	high	name
+3850104017537	studenac	000073	ČOKOLINO 1 kg		kom	1	kg	1	high	name
+3850112142054	studenac	000074	VODKA VIGOR 0.70L LIMUN VINAL		kom	0.70	l	1	high	name
+tommy:10000001	tommy	10000001	BANANA	1,000	kg	1.000	kg	1	high	quantity
+3859891302710	tommy	10000002	MARLBORO GOLD	1,000	kom	1.000	kom	1	high	quantity
+tommy:10000003	tommy	10000003	JUNEĆI BUT BK	1,000	kg	1.000	kg	1	high	quantity
+3850103000820	tommy	10000004	PIVO KARLOVAČKO 0,5 L BOCA	0,500	kom	0.5	l	1	low	name
+38501692	tommy	10000005	PIVO OŽUJSKO 0,5 L BOCA	0,500	kom	0.5	l	1	low	name
+tommy:10000006	tommy	10000006	TELEĆA PRSA I REBRA MLIJ.	1,000	kg	1.000	kg	1	high	quantity
+3859891302895	tommy	10000007	MARLBORO RED	1,000	kom	1.000	kom	1	high	quantity
+3850108020908	tommy	10000008	MLIJEKO TRAJNO 2,8% 1 L Z BREGOV ČEP TE	1,000	kom	1	l	1	low	name
+tommy:10000009	tommy	10000009	LUBENICA	1,000	kg	1.000	kg	1	high	quantity
+3859888152045	tommy	10000010	VODA GAZ.1,5 L JAMNICA PET	1,500	kom	1.5	l	1	low	name
+tommy:10000011	tommy	10000011	TELEĆA LOPATICA SK MLIJ.	1,000	kg	1.000	kg	1	high	quantity
+5449000000286	tommy	10000012	NAPITAK GAZ.2 L COCA-COLA	2,000	kom	2	l	1	low	name
+tommy:10000014	tommy	10000014	TELEĆI VRAT SK MLIJ.	1,000	kg	1.000	kg	1	high	quantity
+tommy:10000015	tommy	10000015	SVINJSKI VRAT SK	1,000	kg	1.000	kg	1	high	quantity
+3858884600055	tommy	10000016	VODA NEGAZ.1,5 L JANA	1,500	kom	1.5	l	1	low	name
+38505683	tommy	10000017	ROTHMANS 100's BLUE	1,000	kom	1.000	kom	1	high	quantity
+tommy:10000018	tommy	10000018	RAJČICA GRAPPOLO	1,000	kg	1.000	kg	1	high	quantity
+3859892336257	tommy	10000019	MARLBORO FINE TOUCH	1,000	kom	1.000	kom	1	high	quantity
+tommy:10000023	tommy	10000023	JUNEĆA LOPATICA BK	1,000	kg	1.000	kg	1	high	quantity
+tommy:10000024	tommy	10000024	JUNEĆI VRAT SK	1,000	kg	1.000	kg	1	high	quantity
+38505935	tommy	10000025	DUNHILL MASTER BLEND BLUE	1,000	kom	1.000	kom	1	high	quantity
+3858882210010	tommy	10000026	ULJE SUNCOKRET 1 L ZVIJEZDA	1,000	kom	1	l	1	low	name
+tommy:10000028	tommy	10000028	PANCETA TOMMY DELICATO	1,000	kg	1.000	kg	1	high	quantity
+tommy:10000029	tommy	10000029	NARANČA	1,000	kg	1.000	kg	1	high	quantity
+3859892336707	tommy	10000030	CHESTERFIELD TUNED AQUA	1,000	kom	1.000	kom	1	high	quantity

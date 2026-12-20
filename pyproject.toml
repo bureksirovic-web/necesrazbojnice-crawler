@@ -7,23 +7,114 @@ requires-python = ">=3.13"
 dependencies = [
     "asyncpg>=0.30.0",
     "beautifulsoup4>=4.13.4",
-    "fastapi[standard]>=0.115.12",
+    # Upper bound <0.137: fastapi 0.137.0 replaced flat app.routes with lazy
+    # _IncludedRouter wrappers (measured 2026-12-07, dep-bump lane;
+    # test_v2_has_no_write_routes introspects app.routes and would see an
+    # empty set). Lower bound >=0.133 is forced by the starlette advisory
+    # fixes (#95): starlette >=1.3.1 requires fastapi >=0.133.0 metadata
+    # (only then is the starlette bound unbounded). See [tool.uv] below and
+    # dep-bump-report.md for the measured 403->401 blocker at >=0.122.
+    "fastapi[standard]>=0.133,<0.137",
     "httpx>=0.28.1",
+    # #314: hunspell zero-result spelling suggestions. A C extension linking
+    # the system libhunspell, so the image/CI need libhunspell-dev at build
+    # and libhunspell at runtime (added to Dockerfile + ci.yml). The binding
+    # is imported lazily (service/spelling_suggestions.py) and degrades to
+    # "no suggestions" if the dictionary/binding is absent, so a missing
+    # libhunspell never breaks a search request.
+    "hunspell>=0.5.5",
     "lxml>=5.4.0",
     "openpyxl>=3.1.5",
+    # issue #388 (epic #306): thumbnail generation for the photo store
+    # (max 320 px, WebP q75). Needed by the crawler-side fetch helper;
+    # Pillow ships cp313 musllinux wheels, so the Alpine crawler image
+    # builds without a compiler step for it.
+    "pillow>=12.0.0",
     "pydantic>=2.11.4",
     "python-dotenv>=1.1.0",
     "uvicorn>=0.34.2",
 ]
 
+[project.scripts]
+enrich = "scripts.enrich.cli:main"
+
+[project.optional-dependencies]
+# #314: CLASSLA is the OFFLINE lemmatiser used only by the nightly batch
+# (scripts/backfill_name_lemmas.py); it is NEVER imported in the request
+# path, so the API image stays lean (no torch). Install with:
+#   uv sync --extra lemmas
+# Models live outside the repo (rig: /mnt/e/cjena/opendata/wordtools/
+# classla_resources/); point CLASSLA_RESOURCES_DIR at them.
+lemmas = [
+    "classla>=2.2.3,<3",
+]
+
 [dependency-groups]
 dev = [
+    # pip-audit: dependency-advisory auditing (issue #42; mirrors cjena-hr CI).
+    # The CI job (pip-audit in .github/workflows/ci.yml) runs `uv export` +
+    # `uvx pip-audit==2.10.1` — the version pinned THERE, not here — because
+    # uv.lock is not owned by the lane that adds this declaration and cannot
+    # be regenerated in the same PR (follow-up issue #101 tracks the lock
+    # refresh; until then `uv sync`/`uv lock` re-resolve it, verified
+    # additive-only). 2.10.1 is the version cjena-hr validated (2026-12-06)
+    # and the current PyPI release as of 2026-12-08.
+    "pip-audit>=2.10.1",
     "pre-commit>=4.2.0",
     "pyright>=1.1.400",
     "pytest>=8.0.0",
+    "pyyaml>=6",
     "ruff>=0.11.10",
     "ty>=0.0.83",
 ]
 
 [tool.pytest.ini_options]
-testpaths = ["tests"]
+# "ops" added by #148: ops/test_crawl_completeness.py was never collected
+# (testpaths pointed only at tests/, and the old hyphenated name
+# crawl-completeness.test.py matched no python_files pattern). Only files
+# matching test_*.py / *_test.py are collected, so the other ops/ scripts
+# (crawl-completeness.py, backfill_provenance.py) stay out of the suite.
+testpaths = ["tests", "ops"]
+
+[tool.ruff]
+# Explicit so local runs match CI: without this, ruff walks up to
+# /home/tomi/Research/jobs/2026-12-06-cjena-hr/pyproject.toml (line-length 100)
+# and local `ruff format` disagrees with the CI checkout (default 88).
+# Found 2026-12-07 while PR #15 CI failed on formatting only.
+line-length = 88
+target-version = "py313"
+
+[tool.ty.rules]
+# The #314 backfill script imports the optional heavy lemmatisers (torch,
+# classla) behind the `lemmas` extra. CI lints with `uv sync --dev` (no
+# extra), so those imports are genuinely unresolved there and the blanket
+# `# type: ignore` does real work; a dev box with `--extra lemmas` resolves
+# them, making the same ignore look "unused". The rule only misfires for
+# this optional-import pattern, so suppress it repo-wide rather than drop
+# ignores CI needs. Found 2026-12-11 while getting `ty check` green locally.
+unused-type-ignore-comment = "ignore"
+
+[tool.uv]
+# Supply-chain hardening (cjena-hr#587): rolling 7-day cooling-off window —
+# never resolve packages published in the last 7 days. Restored from the
+# pre-#115 lock (896ce7f: exclude-newer = "2026-09-22T15:26:23.358302462Z",
+# exclude-newer-span = "P7D"). The P7D span is the durable hardening: uv
+# re-resolves the cutoff as now-7d at every lock, so it survives re-locks.
+# The absolute timestamp is the original reference value; note that locking on
+# that FROZEN timestamp alone (span removed) downgrades virtualenv below its
+# advisory floor (21.14.10) and reintroduces 65 advisories (measured 2026-12-08,
+# uv 0.13.4), while the rolling span preserves every advisory floor and keeps
+# pip-audit at 0. See uvlock-587-report.md for the measurements.
+exclude-newer = { timestamp = "2026-09-22T15:26:23.358302462Z", span = "P7D" }
+
+# starlette >=1.3.1 is the floor that clears all 7 starlette advisories
+# (#95). fastapi >=0.133 already allows starlette unbounded in its metadata,
+# so this override is a belt-and-braces floor pin: it guarantees the advisory
+# fix survives even if a future fastapi re-bounds starlette. Measured
+# constraint (2026-12-07, dep-bump lane): do NOT pair this override with
+# fastapi <0.133 — starlette >=1.0.0 removed Router.__init__(on_startup=...),
+# which fastapi <=0.132 passes unconditionally, and the app dies at startup
+# with "TypeError: Router.__init__() got an unexpected keyword argument
+# 'on_startup'" (53 collection errors, measured with fastapi 0.115.12 +
+# starlette 1.10.0). See dep-bump-report.md.
+override-dependencies = ["starlette>=1.3.1"]

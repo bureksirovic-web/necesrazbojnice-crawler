@@ -1,0 +1,20 @@
+>       assert bl._is_conditional_sale("Vjerna KArtica") is True
+               ^^^^^^^^^^^^^^^^^^^^^^^
+E       AttributeError: module 'service.basket_lines' has no attribute '_is_conditional_sale'
+
+tests/test_basket_lines_schema.py:324: AttributeError
+=============================== warnings summary ===============================
+.venv/lib/python3.13/site-packages/fastapi/testclient.py:1
+  /home/tomi/worktrees/necesrazbojnice-crawler/typed-basket-596/.venv/lib/python3.13/site-packages/fastapi/testclient.py:1: StarletteDeprecationWarning: Using `httpx` with `starlette.testclient` is deprecated; install `httpx2` instead.
+    from starlette.testclient import TestClient as TestClient  # noqa
+
+-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html
+=========================== short test summary info ============================
+FAILED tests/test_basket_lines_schema.py::test_basket_offer_identity_and_complete_total
+FAILED tests/test_basket_lines_schema.py::test_fuzzy_suggestion_carries_identity_and_price
+FAILED tests/test_basket_lines_schema.py::test_shared_quotes_preserve_each_winning_store_identity
+FAILED tests/test_basket_lines_schema.py::test_conditional_and_wholesale_offers_cannot_win_retail
+FAILED tests/test_basket_lines_schema.py::test_nearby_suggestion_and_cell_mirror_agree
+FAILED tests/test_basket_lines_schema.py::test_openapi_200_references_basket_lines_response
+FAILED tests/test_basket_lines_schema.py::test_conditional_token_ruling - Att...
+7 failed, 1 warning in 1.59s

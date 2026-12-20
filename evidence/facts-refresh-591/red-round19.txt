@@ -1,0 +1,3 @@
+=========================== short test summary info ============================
+FAILED tests/test_facts_refresh.py::TestFactsRefresh::test_fold_path_keeps_earlier_chain_facts_when_another_chain_folds
+1 failed in 0.32s

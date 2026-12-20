@@ -8,10 +8,12 @@ from typing import (
     AsyncGenerator,
     AsyncIterator,
     List,
+    Literal,
 )
 
 import asyncpg
 
+from . import schema_ready
 from .base import Database
 from .models import (
     Chain,
@@ -27,6 +29,69 @@ from .models import (
     StoreWithId,
     User,
 )
+
+# cjena-hr#785 (S2): placeholder brands leak into trigram/LIKE matches.
+# 2,078 live chain_products rows carry the source-data placeholder brand
+# "NO BRAND"/"No Brand" (fresh-produce rows). Folding name + brand together
+# lets the placeholder text pull in spurious candidates: e.g. for the
+# accent-free query "brahno", "mrkva no brand" scores 0.2222 and "radič no
+# brand" 0.2222 against the 0.15 pool threshold, while their NAME-only folds
+# score 0 — the match rides entirely on the placeholder brand text. The CASE
+# below drops placeholder brands to '' in the match expression so those rows
+# can only enter via their own name. "nema brend" is the Croatian placeholder
+# spelling. Real brands are untouched (brand is a legitimate search signal);
+# only the two literal placeholder values are excluded.
+#
+# Single source of truth for BOTH search paths: service/routers/v2.py
+# (_search_matched_product_ids) and this module's search_products /
+# fuzzy_search_products import it, so every %/LIKE/<-> predicate against
+# chain_products uses the SAME expression. MUST stay in sync with the GIN
+# index idx_chain_products_name_trgm in service/db/psql.sql (same
+# expression modulo the table alias — PostgreSQL strips aliases when
+# matching index expressions) and with any deployed reindex of that index,
+# or the predicates fall back to a seq scan under the 2 s statement budget.
+MATCH_EXPR_SQL = (
+    "lower(immutable_unaccent(cp.name || ' ' || "
+    "CASE WHEN lower(immutable_unaccent(COALESCE(cp.brand, ''))) "
+    "IN ('no brand', 'nema brend') THEN '' "
+    "ELSE COALESCE(cp.brand, '') END))"
+)
+
+
+def _clip_code(value):
+    """Clip a chain-product code to VARCHAR(100), hash suffix on truncation.
+
+    Luna round 1 on PR #569: plain clipping can make two distinct codes
+    identical (price attributed to the wrong product). Keep the first 92 chars
+    plus an 8-hex blake2b digest of the full code, like the synthetic-barcode
+    tail in common/barcodes.py (#567).
+    """
+    if value is None:
+        return None
+    if len(value) <= 100:
+        return value
+    import hashlib
+
+    # 32-byte digest (64 hex) + 36-char prefix = exactly 100 chars; the
+    # collision probability of a 256-bit digest within one chain's code space
+    # is negligible (Luna round 2 on PR #569: a 32-bit digest still collides
+    # at the birthday bound).
+    digest = hashlib.blake2b(value.encode(), digest_size=32).hexdigest()
+    return value[:36] + digest
+
+
+def _clip(value, width):
+    """Truncate a chain-product field to its temp-table/chain_products width.
+
+    cr#568: pevex publishes one 820-char product name; temp_chain_products.name
+    (and chain_products.name) is VARCHAR(255), so copy_records_to_table raised
+    StringDataRightTruncationError and the whole chain-day staging failed.
+    products.name is TEXT, so clipping at the temp-table width is the minimal
+    fix. None passes through (brand/category/unit/quantity are optional).
+    """
+    if value is None:
+        return None
+    return value[:width]
 
 
 class PostgresDatabase(Database):
@@ -73,7 +138,46 @@ class PostgresDatabase(Database):
         if self.pool:
             await self.pool.close()
 
+    async def _apply_current_store_prices_migration(
+        self, conn: asyncpg.Connection
+    ) -> None:
+        """Apply the issue #180 S2 projection migration when it is absent.
+
+        Called from BOTH ``create_tables()`` paths. PR #237 (Luna verdict):
+        the privilege-refused path used to return before this check, so on an
+        existing database whose connecting role is not the schema owner the
+        ``cjena.current_store_prices`` projection was never created and the
+        current-offers readers failed. The check must run there too; if the
+        migration itself is refused for privilege reasons it fails loud, like
+        every other bootstrap gap.
+        """
+        if await conn.fetchval("SELECT to_regclass('cjena.current_store_prices')"):
+            return
+        migration_path = os.path.join(
+            os.path.dirname(__file__),
+            "migrations",
+            "2026-12-10_current_store_prices.sql",
+        )
+        with open(migration_path, "r") as f:
+            await conn.execute(f.read())
+
     async def create_tables(self) -> None:
+        """Ensure the schema psql.sql describes is present.
+
+        Upstream executes psql.sql unconditionally, which requires DDL rights
+        the importer's role deliberately does not have (issue #58). This fork
+        keeps upstream's behaviour whenever the connecting role *can* run the
+        DDL, and only when PostgreSQL refuses it for privilege reasons does it
+        verify that the schema is already current. See
+        ``service/db/schema_ready.py`` for the measurement behind the change
+        and for why the alternatives are worse.
+
+        The #180 S2 projection migration check
+        (``_apply_current_store_prices_migration``) runs on both paths: the
+        privilege-refused path verifies the projection before returning, so an
+        existing database is never left without ``cjena.current_store_prices``
+        just because the connecting role cannot run the base DDL (PR #237).
+        """
         schema_path = os.path.join(os.path.dirname(__file__), "psql.sql")
 
         try:
@@ -81,8 +185,34 @@ class PostgresDatabase(Database):
                 schema_sql = f.read()
 
             async with self._get_conn() as conn:
-                await conn.execute(schema_sql)
+                try:
+                    await conn.execute(schema_sql)
+                except asyncpg.exceptions.InsufficientPrivilegeError as exc:
+                    # Privilege refused, not a syntax or constraint problem.
+                    # Verify instead of skipping: a schema that is not already
+                    # current re-raises, so a missing bootstrap still fails loud.
+                    await schema_ready.assert_schema_current(conn, cause=exc)
+                    # PR #237: still run the projection migration check before
+                    # returning — the early return used to skip it.
+                    await self._apply_current_store_prices_migration(conn)
+                    self.logger.info(
+                        "Schema DDL refused for privilege reasons (the connecting "
+                        "role is not the schema owner); schema verified already "
+                        "current, bootstrap satisfied without DDL"
+                    )
+                    return
+                await self._apply_current_store_prices_migration(conn)
                 self.logger.info("Database tables created successfully")
+                # RC5-T7 (issue #291): the freshness summary startup hook must
+                # fire on the COMMON startup path too, not only on the
+                # privilege-refused path above. This branch is the happy path
+                # (the connecting role held DDL rights and the DDL ran), so
+                # without this call a missing/empty cjena.chain_latest_price
+                # would produce no startup ERROR on a healthy boot. The two
+                # hook call sites are mutually exclusive (the privilege-refused
+                # branch returns before reaching here), so there is no
+                # double-log. The hook never raises.
+                await schema_ready.warn_chain_latest_price_startup(conn)
         except Exception as e:
             self.logger.error(f"Error creating tables: {e}")
             raise
@@ -105,6 +235,26 @@ class PostgresDatabase(Database):
                 chain_id,
             )
             return {row["code"]: row["id"] for row in rows}
+
+    async def get_chain_products(self, chain_id: int) -> dict[str, dict[str, Any]]:
+        """Existing chain_products rows for a chain, as ``{code: row-dict}``.
+
+        Added for issue #43: the products importer needs the *stored metadata*
+        to tell whether an incoming row is new or **changed** — the old
+        ``ON CONFLICT DO NOTHING`` silently discarded corrections, so the
+        importer must detect changed rows itself and hand them to
+        ``add_many_chain_products``, which now does a guarded DO UPDATE.
+        Additive: ``get_chain_product_map`` is unchanged for existing callers.
+        """
+        async with self._get_conn() as conn:
+            rows = await conn.fetch(
+                """
+                SELECT code, product_id, name, brand, category, unit, quantity
+                FROM chain_products WHERE chain_id = $1
+                """,
+                chain_id,
+            )
+            return {row["code"]: dict(row) for row in rows}
 
     async def add_chain(self, chain: Chain) -> int:
         async with self._atomic() as conn:
@@ -150,13 +300,15 @@ class PostgresDatabase(Database):
     async def add_store(self, store: Store) -> int:
         return await self._fetchval(
             """
-            INSERT INTO stores (chain_id, code, type, address, city, zipcode)
-            VALUES ($1, $2, $3, $4, $5, $6)
+            INSERT INTO stores (chain_id, code, type, address, city, zipcode, lat, lon)
+            VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
             ON CONFLICT (chain_id, code) DO UPDATE SET
                 type = COALESCE($3, stores.type),
                 address = COALESCE($4, stores.address),
                 city = COALESCE($5, stores.city),
-                zipcode = COALESCE($6, stores.zipcode)
+                zipcode = COALESCE($6, stores.zipcode),
+                lat = COALESCE($7, stores.lat),
+                lon = COALESCE($8, stores.lon)
             RETURNING id
             """,
             store.chain_id,
@@ -165,6 +317,8 @@ class PostgresDatabase(Database):
             store.address or None,
             store.city or None,
             store.zipcode or None,
+            store.lat,
+            store.lon,
         )
 
     async def update_store(
@@ -294,14 +448,32 @@ class PostgresDatabase(Database):
         """
         Add an empty product with only EAN barcode info.
 
+        Issue #112: two importers importing different chains concurrently
+        can hit the same EAN (measured collisions: 9062300131380 in both
+        plodine and spar, 4008600433750 in both bipa and spar); the bare
+        INSERT then raised UniqueViolationError (``products_ean_key``) and
+        an import interrupted mid products-phase poisoned the chain re-run.
+        Mirrors the ON CONFLICT form accepted in ``add_many_chain_products``
+        (issue #82): on conflict the row is left as-is and RETURNING still
+        yields the EXISTING id, so the same EAN twice is idempotent and
+        concurrent inserts of the same EAN both succeed. (The #82-style
+        ``WHERE ... IS DISTINCT FROM`` guard cannot be used here: a false
+        WHERE makes ON CONFLICT DO UPDATE return zero rows, and this
+        caller needs the id back via RETURNING.)
+
         Args:
             ean: The EAN code to add.
 
         Returns:
-            The database ID of the created product.
+            The database ID of the product — the existing row's id when
+            the EAN was already present (no exception).
         """
         return await self._fetchval(
-            "INSERT INTO products (ean) VALUES ($1) RETURNING id",
+            """
+            INSERT INTO products (ean) VALUES ($1)
+            ON CONFLICT (ean) DO UPDATE SET ean = EXCLUDED.ean
+            RETURNING id
+            """,
             ean,
         )
 
@@ -479,7 +651,18 @@ class PostgresDatabase(Database):
             return []
 
         where_conditions = []
+        boundary_conditions = []
         params: list[Any] = []
+
+        # cjena-hr #226: ranking on plain substring match_count let noisy
+        # substring matches (e.g. "TOSTER"/"TOSTIĆ" for query "tost") outrank
+        # genuine whole-word matches and push the real item past the LIMIT.
+        # Rank first by the number of rows where every query word appears as
+        # a WHOLE word (word-boundary regex over the same lower+unaccented
+        # expression), then by match_count, then by product_id so ties are
+        # deterministic. The WHERE clause below is unchanged, so the GIN
+        # trigram index still drives the scan.
+        regex_specials = frozenset("\\.^$*+?()[]{}|")
 
         # Match against the same lower+unaccent expression that
         # idx_chain_products_name_trgm indexes (see psql.sql), so the GIN
@@ -488,8 +671,19 @@ class PostgresDatabase(Database):
         for word in words:
             params.append(word)
             where_conditions.append(
-                "lower(immutable_unaccent(cp.name || ' ' || COALESCE(cp.brand, '')))"
-                f" LIKE '%' || immutable_unaccent(${len(params)}) || '%'"
+                f"{MATCH_EXPR_SQL} LIKE '%' || immutable_unaccent(${len(params)}) || '%'"
+            )
+            # Whole-word variant of the same match. Regex metacharacters in
+            # user input are escaped so inputs like "tost(" cannot produce an
+            # invalid regex; immutable_unaccent still folds the word.
+            escaped_word = "".join(
+                "\\" + char if char in regex_specials else char for char in word
+            )
+            params.append(escaped_word)
+            boundary_conditions.append(
+                f"{MATCH_EXPR_SQL}"
+                f" ~ ('(^|[^a-z0-9])' || immutable_unaccent(${len(params)})"
+                " || '([^a-z0-9]|$)')"
             )
 
         if chain_ids is not None:
@@ -497,6 +691,7 @@ class PostgresDatabase(Database):
             where_conditions.append(f"cp.chain_id = ANY(${len(params)})")
 
         where_clause = " AND ".join(where_conditions)
+        word_boundary_clause = " AND ".join(boundary_conditions)
         params.append(date)
         date_param_idx = len(params)
         params.append(limit)
@@ -519,7 +714,9 @@ class PostgresDatabase(Database):
             )
             SELECT p.id, p.ean, p.brand, p.name, p.quantity, p.unit
             FROM (
-                SELECT cp.product_id, COUNT(*) AS match_count
+                SELECT cp.product_id,
+                       COUNT(*) AS match_count,
+                       COUNT(*) FILTER (WHERE {word_boundary_clause}) AS word_count
                 FROM chain_products cp
                 JOIN chains_dates cd ON cd.chain_id = cp.chain_id
                 WHERE cp.product_id IS NOT NULL AND {where_clause}
@@ -529,11 +726,12 @@ class PostgresDatabase(Database):
                       AND cpr.price_date = cd.last_price_date
                   )
                 GROUP BY cp.product_id
-                ORDER BY match_count DESC
+                ORDER BY word_count DESC, match_count DESC, cp.product_id ASC
                 LIMIT ${len(params)}
             ) matches
             JOIN products p ON p.id = matches.product_id
-            ORDER BY matches.match_count DESC
+            ORDER BY matches.word_count DESC, matches.match_count DESC,
+                    matches.product_id ASC
         """
         async with self._get_conn() as conn:
             rows = await conn.fetch(query_sql, *params)
@@ -580,11 +778,11 @@ class PostgresDatabase(Database):
             FROM (
                 SELECT
                     cp.product_id,
-                    MAX(1 - (lower(immutable_unaccent(cp.name || ' ' || COALESCE(cp.brand, ''))) <-> immutable_unaccent($1)))
+                    MAX(1 - ({MATCH_EXPR_SQL} <-> immutable_unaccent($1)))
                     AS similarity_score
                 FROM chain_products cp
                 JOIN chains_dates cd ON cd.chain_id = cp.chain_id
-                WHERE lower(immutable_unaccent(cp.name || ' ' || COALESCE(cp.brand, ''))) % immutable_unaccent($1)
+                WHERE {MATCH_EXPR_SQL} % immutable_unaccent($1)
                   AND cp.product_id IS NOT NULL
                   {chain_filter}
                   AND EXISTS (
@@ -634,6 +832,23 @@ class PostgresDatabase(Database):
             )
 
     async def add_many_prices(self, prices: list[Price]) -> int:
+        # Issue #31 / review-60 S2: first-wins dedupe on the conflict key
+        # (chain_product_id, store_id, price_date) BEFORE the insert. Under
+        # the guarded DO UPDATE below, two rows of the SAME statement that
+        # hit the same conflict key error with "cannot affect row a second
+        # time" — the old bare DO NOTHING silently tolerated it. Keeping
+        # the FIRST row per key preserves the old DO NOTHING winner
+        # semantics exactly (the first row of a duplicate pair wins, the
+        # later ones were discarded), so measured importer proofs (e.g.
+        # tests/crawler/store/test_europa92.py, which pins which row wins
+        # a shared-barcode duplicate) stay green. The dict pass is the
+        # same pattern the importer uses for chain products (issue #100
+        # P2); placed here so every caller is protected, including
+        # process_prices (which does not dedupe today).
+        deduped: dict[tuple[int, int, date], Price] = {}
+        for p in prices:
+            deduped.setdefault((p.chain_product_id, p.store_id, p.price_date), p)
+        prices = list(deduped.values())
         async with self._atomic() as conn:
             await conn.execute(
                 """
@@ -648,7 +863,11 @@ class PostgresDatabase(Database):
                     anchor_price DECIMAL(10, 2),
                     available BOOLEAN,
                     special_sale_type VARCHAR(255),
-                    anchor_price_date DATE
+                    anchor_price_date DATE,
+                    source_file TEXT,
+                    source_row TEXT,
+                    published_date DATE,
+                    source_url TEXT
                 )
                 """
             )
@@ -667,6 +886,10 @@ class PostgresDatabase(Database):
                         p.available,
                         p.special_sale_type,
                         p.anchor_price_date,
+                        p.source_file,
+                        p.source_row,
+                        p.published_date,
+                        p.source_url,
                     )
                     for p in prices
                 ),
@@ -684,10 +907,42 @@ class PostgresDatabase(Database):
                     anchor_price,
                     available,
                     special_sale_type,
-                    anchor_price_date
+                    anchor_price_date,
+                    source_file,
+                    source_row,
+                    published_date,
+                    source_url
                 )
                 SELECT * from temp_prices
-                ON CONFLICT DO NOTHING
+                -- Issue #31: bare DO NOTHING silently discarded corrected rows
+                -- on re-import (rollback-by-reimport was a no-op). DO UPDATE
+                -- applies the correction; the WHERE guard makes an unchanged
+                -- row a no-op (no row version, no index churn, and not counted
+                -- in the returned rowcount, so the caller's "expected N rows"
+                -- warning stays meaningful; rowcount is inserted + updated).
+                -- Same guarded form as add_many_chain_products (issue #43).
+                -- The conflict key is UNIQUE (chain_product_id, store_id,
+                -- price_date) in psql.sql; the provenance columns
+                -- (source_file, source_row, published_date, source_url) are
+                -- NOT in the update set: the first import's provenance stays
+                -- attached to the row.
+                ON CONFLICT (chain_product_id, store_id, price_date) DO UPDATE SET
+                    regular_price = EXCLUDED.regular_price,
+                    special_price = EXCLUDED.special_price,
+                    unit_price = EXCLUDED.unit_price,
+                    best_price_30 = EXCLUDED.best_price_30,
+                    anchor_price = EXCLUDED.anchor_price,
+                    available = EXCLUDED.available,
+                    special_sale_type = EXCLUDED.special_sale_type,
+                    anchor_price_date = EXCLUDED.anchor_price_date
+                WHERE prices.regular_price IS DISTINCT FROM EXCLUDED.regular_price
+                   OR prices.special_price IS DISTINCT FROM EXCLUDED.special_price
+                   OR prices.unit_price IS DISTINCT FROM EXCLUDED.unit_price
+                   OR prices.best_price_30 IS DISTINCT FROM EXCLUDED.best_price_30
+                   OR prices.anchor_price IS DISTINCT FROM EXCLUDED.anchor_price
+                   OR prices.available IS DISTINCT FROM EXCLUDED.available
+                   OR prices.special_sale_type IS DISTINCT FROM EXCLUDED.special_sale_type
+                   OR prices.anchor_price_date IS DISTINCT FROM EXCLUDED.anchor_price_date
                 """
             )
             await conn.execute("DROP TABLE temp_prices")
@@ -720,12 +975,12 @@ class PostgresDatabase(Database):
                     (
                         cp.chain_id,
                         cp.product_id,
-                        cp.code,
-                        cp.name,
-                        cp.brand,
-                        cp.category,
-                        cp.unit,
-                        cp.quantity,
+                        _clip_code(cp.code),
+                        _clip(cp.name, 255),
+                        _clip(cp.brand, 255),
+                        _clip(cp.category, 255),
+                        _clip(cp.unit, 50),
+                        _clip(cp.quantity, 50),
                     )
                     for cp in chain_products
                 ),
@@ -744,7 +999,24 @@ class PostgresDatabase(Database):
                     quantity
                 )
                 SELECT * from temp_chain_products
-                ON CONFLICT DO NOTHING
+                -- Issue #43: bare DO NOTHING silently discarded corrected rows
+                -- on re-import. DO UPDATE applies the correction; the WHERE
+                -- guard makes an unchanged row a no-op (no row version, no
+                -- index churn, and not counted in the returned rowcount, so
+                -- the caller's "expected N rows" warning stays meaningful).
+                ON CONFLICT (chain_id, code) DO UPDATE SET
+                    product_id = EXCLUDED.product_id,
+                    name = EXCLUDED.name,
+                    brand = EXCLUDED.brand,
+                    category = EXCLUDED.category,
+                    unit = EXCLUDED.unit,
+                    quantity = EXCLUDED.quantity
+                WHERE chain_products.product_id IS DISTINCT FROM EXCLUDED.product_id
+                   OR chain_products.name IS DISTINCT FROM EXCLUDED.name
+                   OR chain_products.brand IS DISTINCT FROM EXCLUDED.brand
+                   OR chain_products.category IS DISTINCT FROM EXCLUDED.category
+                   OR chain_products.unit IS DISTINCT FROM EXCLUDED.unit
+                   OR chain_products.quantity IS DISTINCT FROM EXCLUDED.quantity
                 """
             )
             await conn.execute("DROP TABLE temp_chain_products")
@@ -860,7 +1132,9 @@ class PostgresDatabase(Database):
             kept.setdefault(row["latest"], []).append(row["chain_id"])
         return kept
 
-    async def _price_dates_before(self, before: date) -> AsyncIterator[date]:
+    async def _price_dates_before(
+        self, before: date, *, table: Literal["prices", "chain_prices"] = "prices"
+    ) -> AsyncIterator[date]:
         """
         Yield the price dates before the given date that have rows, oldest first.
 
@@ -870,14 +1144,14 @@ class PostgresDatabase(Database):
         caller has processed the current one.
         """
         price_date = await self._fetchval(
-            "SELECT min(price_date) FROM prices WHERE price_date < $1",
+            f"SELECT min(price_date) FROM public.{table} WHERE price_date < $1",
             before,
         )
         while price_date is not None:
             yield price_date
             price_date = await self._fetchval(
-                """
-                SELECT min(price_date) FROM prices
+                f"""
+                SELECT min(price_date) FROM public.{table}
                 WHERE price_date > $1 AND price_date < $2
                 """,
                 price_date,
@@ -943,6 +1217,24 @@ class PostgresDatabase(Database):
         if deleted:
             await self._vacuum_prices(sum(deleted.values()))
         return deleted
+
+    async def prune_chain_prices_before(self, before: date, *, dry_run: bool) -> int:
+        """Count or delete old daily aggregates, committing one date at a time."""
+        total = 0
+        async for price_date in self._price_dates_before(before, table="chain_prices"):
+            async with self._get_conn() as conn:
+                if dry_run:
+                    total += await conn.fetchval(
+                        "SELECT count(*) FROM public.chain_prices WHERE price_date = $1",
+                        price_date,
+                    )
+                else:
+                    status = await conn.execute(
+                        "DELETE FROM public.chain_prices WHERE price_date = $1",
+                        price_date,
+                    )
+                    total += int(status.split()[-1])
+        return total
 
     async def _vacuum_prices(self, deleted: int) -> None:
         """

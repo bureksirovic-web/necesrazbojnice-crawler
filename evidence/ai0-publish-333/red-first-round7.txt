@@ -1,0 +1,102 @@
+FF                                                                       [100%]
+=================================== FAILURES ===================================
+_______ test_conflict_rows_carry_verified_batch_id_with_empty_provenance _______
+
+tmp_path = PosixPath('/home/tomi/.local/state/dsh-tmp/cjena-crawler-pytest-edijfl0k/test_conflict_rows_carry_verif0')
+
+    def test_conflict_rows_carry_verified_batch_id_with_empty_provenance(
+        tmp_path: Path,
+    ) -> None:
+        """RED at a5e73ff6: entries with an EMPTY provenance batch_id and a
+        valid verified evidence batch — the same_ean_conflict row and the
+        rc3_report pack_conflict row were both written under "" (the entry
+        provenance), not the verified batch. After the fix every emitted
+        conflict row carries the VERIFIED evidence batch_id."""
+        verified = "verified-empty-prov-7"
+        first = _empty_prov(
+            make_entry(
+                work_key="k" * 64,
+                raw_name="PRVI KONFLIKT Naziv",
+                brand="PrviMarka",
+            )
+        )
+        second = _empty_prov(
+            make_entry(
+                work_key="k" * 64,  # SAME identity ...
+                chain="lidl",  # ... different stratum, conflicting data
+                category="kava",
+                raw_name="DRUGI KONFLIKT Naziv",
+                brand="DrugaMarka",
+            )
+        )
+        rc3 = _empty_prov(
+            make_entry(
+                work_key="r" * 64,
+                route="rc3_report",
+                raw_name="MLIJEKO 6X1L",
+                proposal=make_proposal(
+                    normalised_name="mlijeko 6x1 l",
+                    pack={"qty": 6.0, "unit": "l", "multipack": 6},
+                ),
+            )
+        )
+        packet = make_packet([first, second, rc3], rate=1.0, seed=71)
+        decisions = make_decisions([first, second, rc3], packet.sha256) + [
+            make_evidence(packet, batch_id=verified)
+        ]
+    
+        result = run_publish([first, second, rc3], decisions, tmp_path)
+    
+        assert result.pack_conflicts == 2
+        conflicts = list(
+            csv.reader(
+                (tmp_path / "pack_conflicts.csv").read_text(encoding="utf-8").splitlines()
+            )
+        )
+        assert conflicts[0] == ["batch_id", "work_key", "ean", "reason"]
+        by_key = {(row[1], row[3]): row[0] for row in conflicts[1:]}
+        # Every conflict row carries the VERIFIED batch ID, not the empty
+        # entry provenance.
+>       assert by_key[("k" * 64, "same_ean_conflict")] == verified
+E       AssertionError: assert '' == 'verified-empty-prov-7'
+E         
+E         - verified-empty-prov-7
+
+tests/ai0/test_publish.py:1574: AssertionError
+_________ test_inconsistent_conflict_provenance_rejected_before_write __________
+
+tmp_path = PosixPath('/home/tomi/.local/state/dsh-tmp/cjena-crawler-pytest-edijfl0k/test_inconsistent_conflict_pro0')
+
+    def test_inconsistent_conflict_provenance_rejected_before_write(
+        tmp_path: Path,
+    ) -> None:
+        """RED at a5e73ff6: entry provenance DISAGREES with the verified
+        evidence batch_id on a conflict-row path the round-4 check never saw
+        (the DB-row paths only): an rc3_report entry and a same-EAN loser
+        each carried a disagreeing provenance batch_id and wrote their
+        conflict rows under the WRONG batch while the DB rows used the
+        evidence batch. Round 7: the same verification covers every
+        conflict-row emission path — disagreement voids the batch BEFORE any
+        write (zero rows)."""
+        verified = "verified-batch-x"
+        other = "other-batch-y"
+    
+        # (a) rc3_report entry provenance disagrees with the evidence.
+        rc3 = make_entry(work_key="r" * 64, route="rc3_report", raw_name="MLIJEKO 6X1L")
+        rc3["proposal"]["provenance"]["batch_id"] = other
+        packet = make_packet([rc3], rate=1.0, seed=73)
+        decisions = make_decisions([rc3], packet.sha256) + [
+            make_evidence(packet, batch_id=verified)
+        ]
+    
+        result = run_publish([rc3], decisions, tmp_path / "a")
+    
+>       assert result.wrote is False
+E       assert True is False
+E        +  where True = PublishResult(published=0, synonyms=0, store_names=0, fallback_rows=0, pack_conflicts=1, wrote=True, reasons=()).wrote
+
+tests/ai0/test_publish.py:1602: AssertionError
+=========================== short test summary info ============================
+FAILED tests/ai0/test_publish.py::test_conflict_rows_carry_verified_batch_id_with_empty_provenance
+FAILED tests/ai0/test_publish.py::test_inconsistent_conflict_provenance_rejected_before_write
+2 failed, 32 deselected in 0.10s

@@ -1,0 +1,64 @@
+CJENA_SSR_CLIENT_IP_SECRET is not set: signed SSR client-IP proofs are disabled, so loopback SSR calls share the public per-IP budget (V2_RATE_LIMIT_PER_MIN) instead of the dedicated SSR bucket (V2_SSR_RATE_LIMIT_PER_MIN). Set the secret to enable it.
+===== BEFORE (ordinary path, no store-chain predicate) =====
+Sort  (cost=9.42..9.43 rows=2 width=628) (actual time=0.035..0.036 rows=0 loops=1)
+  Sort Key: p.chain_product_id, p.store_id
+  Sort Method: quicksort  Memory: 25kB
+  Buffers: shared hit=4
+  ->  Nested Loop  (cost=0.01..9.41 rows=2 width=628) (actual time=0.010..0.010 rows=0 loops=1)
+        Buffers: shared hit=1
+        ->  Seq Scan on current_store_prices p  (cost=0.00..1.18 rows=1 width=629) (actual time=0.009..0.010 rows=0 loops=1)
+              Filter: ((chain_product_id = ANY ('{101}'::integer[])) AND (store_id = ANY ('{11,12,15}'::integer[])))
+              Rows Removed by Filter: 2
+              Buffers: shared hit=1
+        ->  Append  (cost=0.01..8.21 rows=2 width=620) (never executed)
+              ->  Subquery Scan on "*SELECT* 1"  (cost=0.01..0.03 rows=1 width=620) (never executed)
+                    ->  Result  (cost=0.01..0.01 rows=1 width=621) (never executed)
+                          One-Time Filter: ((p.price_date <= '2026-12-10'::date) AND (p.available IS DISTINCT FROM false))
+              ->  Subquery Scan on h  (cost=0.14..8.18 rows=1 width=620) (never executed)
+                    Filter: (h.available IS DISTINCT FROM false)
+                    ->  Limit  (cost=0.14..8.16 rows=1 width=721) (never executed)
+                          ->  Result  (cost=0.14..8.16 rows=1 width=721) (never executed)
+                                One-Time Filter: (p.price_date > '2026-12-10'::date)
+                                ->  Index Scan Backward using prices_chain_product_id_store_id_price_date_key on prices candidate  (cost=0.14..8.16 rows=1 width=605) (never executed)
+                                      Index Cond: ((chain_product_id = p.chain_product_id) AND (store_id = p.store_id) AND (price_date <= '2026-12-10'::date))
+Planning:
+  Buffers: shared hit=245
+Planning Time: 1.565 ms
+Execution Time: 0.463 ms
+
+===== AFTER (ordinary path, validate_store_chain=True) =====
+Sort  (cost=18.72..18.72 rows=2 width=628) (actual time=0.049..0.050 rows=0 loops=1)
+  Sort Key: p.chain_product_id, p.store_id
+  Sort Method: quicksort  Memory: 25kB
+  Buffers: shared hit=4
+  ->  Nested Loop  (cost=0.28..18.71 rows=2 width=628) (actual time=0.012..0.013 rows=0 loops=1)
+        Buffers: shared hit=1
+        ->  Nested Loop Semi Join  (cost=0.28..10.47 rows=1 width=629) (actual time=0.011..0.012 rows=0 loops=1)
+              Buffers: shared hit=1
+              ->  Seq Scan on current_store_prices p  (cost=0.00..1.18 rows=1 width=629) (actual time=0.011..0.011 rows=0 loops=1)
+                    Filter: ((chain_product_id = ANY ('{101}'::integer[])) AND (store_id = ANY ('{11,12,15}'::integer[])))
+                    Rows Removed by Filter: 2
+                    Buffers: shared hit=1
+              ->  Nested Loop  (cost=0.28..9.29 rows=1 width=8) (never executed)
+                    Join Filter: (p.chain_product_id = listing.id)
+                    ->  Index Scan using stores_pkey on stores s  (cost=0.14..8.16 rows=1 width=8) (never executed)
+                          Index Cond: (id = p.store_id)
+                    ->  Index Scan using chain_products_chain_id_code_key on chain_products listing  (cost=0.14..1.11 rows=1 width=8) (never executed)
+                          Index Cond: (chain_id = s.chain_id)
+        ->  Append  (cost=0.01..8.21 rows=2 width=620) (never executed)
+              ->  Subquery Scan on "*SELECT* 1"  (cost=0.01..0.03 rows=1 width=620) (never executed)
+                    ->  Result  (cost=0.01..0.01 rows=1 width=621) (never executed)
+                          One-Time Filter: ((p.price_date <= '2026-12-10'::date) AND (p.available IS DISTINCT FROM false))
+              ->  Subquery Scan on h  (cost=0.14..8.18 rows=1 width=620) (never executed)
+                    Filter: (h.available IS DISTINCT FROM false)
+                    ->  Limit  (cost=0.14..8.16 rows=1 width=721) (never executed)
+                          ->  Result  (cost=0.14..8.16 rows=1 width=721) (never executed)
+                                One-Time Filter: (p.price_date > '2026-12-10'::date)
+                                ->  Index Scan Backward using prices_chain_product_id_store_id_price_date_key on prices candidate  (cost=0.14..8.16 rows=1 width=605) (never executed)
+                                      Index Cond: ((chain_product_id = p.chain_product_id) AND (store_id = p.store_id) AND (price_date <= '2026-12-10'::date))
+Planning:
+  Buffers: shared hit=478
+Planning Time: 3.241 ms
+Execution Time: 0.590 ms
+
+EXIT=0

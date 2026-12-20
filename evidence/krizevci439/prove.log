@@ -1,0 +1,45 @@
+..............................................................................................F....
+=================================== FAILURES ===================================
+________________ test_iter_stores_yields_stores_with_provenance ________________
+
+monkeypatch = <_pytest.monkeypatch.MonkeyPatch object at 0x7f03e5ac1e10>
+
+    def test_iter_stores_yields_stores_with_provenance(monkeypatch):
+        """The index is fetched once; each store file is downloaded and parsed;
+        every product carries the file's publication date and URL (per-price
+        provenance, #581). The store name is the documented fallback (the file
+        names carry no pharmacy name); coordinates stay None (#93)."""
+        crawler = KrizevciCrawler()
+        crawler.REQUEST_DELAY = 0.0
+        html = make_index_html(URL_001, URL_002, URL_003)
+        sample = SAMPLE.read_text(encoding="utf-8")
+    
+        def fake_fetch(url, **kwargs):
+            if url.endswith("/robots.txt"):
+                return ROBOTS_ALLOW
+            if url == INDEX_URL:
+                return html
+            return sample
+    
+        monkeypatch.setattr(crawler, "fetch_text", fake_fetch)
+        stores = list(crawler.iter_stores(datetime.date(2026, 12, 10)))
+    
+        assert len(stores) == 3
+        assert [s.store_id for s in stores] == ["001", "002", "003"]
+        for s in stores:
+            assert s.chain == "krizevci"
+            assert s.store_type == "pharmacy"
+            assert s.name == f"Ljekarna Križevci {s.store_id}"
+            # No coordinates are invented (#93): the price files carry none.
+>           assert s.lat is None
+E           AssertionError: assert 46.022097 is None
+E            +  where 46.022097 = Store(chain='krizevci', store_id='001', name='Ljekarna Križevci 001', store_type='pharmacy', city='Križevci', street_a...a-krizevci.hr/wp-content/uploads/kt_bazna_cijena/50560357007_LJEKARNA-PETRA-ZRINSKOG_001_ROBA_001_20261209_2141.CSV')]).lat
+
+tests/test_krizevci.py:701: AssertionError
+------------------------------ Captured log call -------------------------------
+WARNING  crawler.store.krizevci:krizevci.py:455 krizevci: row 'ABIL' has no valid price (None), skipping
+WARNING  crawler.store.krizevci:krizevci.py:455 krizevci: row 'ABIL' has no valid price (None), skipping
+WARNING  crawler.store.krizevci:krizevci.py:455 krizevci: row 'ABIL' has no valid price (None), skipping
+=========================== short test summary info ============================
+FAILED tests/test_krizevci.py::test_iter_stores_yields_stores_with_provenance
+1 failed, 98 passed in 9.62s

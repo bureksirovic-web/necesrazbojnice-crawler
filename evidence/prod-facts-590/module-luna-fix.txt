@@ -1,0 +1,7 @@
+.......Executing <Task pending name='Task-39' coro=<TestProductFactsScratchDB.test_prod_facts_admin_rollout() running at /home/tomi/worktrees/necesrazbojnice-crawler/prod-facts-590/tests/test_product_facts.py:337> wait_for=<Future pending cb=[BaseSelectorEventLoop._sock_write_done()(), Task.task_wakeup()] created at /home/tomi/.local/share/uv/python/cpython-3.13.15-linux-x86_64-gnu/lib/python3.13/asyncio/base_events.py:460> cb=[_run_until_complete_cb() at /home/tomi/.local/share/uv/python/cpython-3.13.15-linux-x86_64-gnu/lib/python3.13/asyncio/base_events.py:181] created at /home/tomi/.local/share/uv/python/cpython-3.13.15-linux-x86_64-gnu/lib/python3.13/asyncio/runners.py:101> took 5.240 seconds
+Executing <Task finished name='Task-39' coro=<TestProductFactsScratchDB.test_prod_facts_admin_rollout() done, defined at /home/tomi/worktrees/necesrazbojnice-crawler/prod-facts-590/tests/test_product_facts.py:282> result=None created at /home/tomi/.local/share/uv/python/cpython-3.13.15-linux-x86_64-gnu/lib/python3.13/asyncio/runners.py:101> took 0.337 seconds
+.
+----------------------------------------------------------------------
+Ran 8 tests in 11.427s
+
+OK

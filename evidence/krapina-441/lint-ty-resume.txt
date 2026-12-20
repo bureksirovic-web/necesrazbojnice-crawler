@@ -1,0 +1,6 @@
+All checks passed!
+ruff check exit: 0
+6 files already formatted
+ruff format exit: 0
+All checks passed!
+ty exit: 0

@@ -1,0 +1,21 @@
+# Facts refresh unit (crawler#591, GROCERY F7·D): runs AFTER the crawl and
+# is independent of it — a refresh failure exits 1 and leaves the previous
+# facts batch active; the crawl unit keeps its own exit code.
+[Unit]
+Description=Cjena facts refresh after crawl
+After=cjena-crawl.service
+
+[Service]
+Type=oneshot
+# SYSTEM unit (not a user unit: User= is ignored by the user manager and the
+# host-encrypted credential needs the system manager). Installed with
+# `rig-admin -- systemctl link` from the deployed checkout; %Y resolves to its
+# ops/systemd. The qwen-dir below is the install location named in the release
+# steps (docs/contracts/product-facts.md).
+WorkingDirectory=%Y
+# #713: the writer password is delivered only as an encrypted systemd
+# credential ($CREDENTIALS_DIRECTORY/importer-db-password.cred); it is never
+# written to an env file, argv or log. A missing credential fails closed.
+LoadCredentialEncrypted=importer-db-password.cred:/etc/cjena/importer-db-password.cred
+ExecStart=/usr/bin/uv run --directory ../.. --frozen python -m scripts.facts.refresh --prod --qwen-dir /home/tomi/.local/share/cjena/facts
+User=tomi

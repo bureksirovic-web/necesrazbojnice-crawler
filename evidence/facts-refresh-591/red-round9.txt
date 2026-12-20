@@ -1,0 +1,2 @@
+FAILED tests/test_facts_refresh.py::TestFactsRefresh::test_same_publication_listing_correction_refreshes
+1 failed, 13 deselected in 0.26s
