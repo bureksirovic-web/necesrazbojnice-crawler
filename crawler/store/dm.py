@@ -55,6 +55,12 @@ class DmCrawler(BaseCrawler):
     # CSV header gives no date, so CSV rows get none.
     ANCHOR_PRICE_DATE = datetime.date(2025, 5, 2)
 
+    # When no list is dated exactly the target day, the newest published
+    # list dated on or before the target day and within this many days of
+    # it is imported, under that list's own date, never under the target
+    # day (issue #722).
+    FALLBACK_WINDOW_DAYS = 3
+
     REQUIRED_COLUMNS = [
         "naziv",
         "sifra",
@@ -105,41 +111,28 @@ class DmCrawler(BaseCrawler):
 
         raise ValueError(f"Could not extract date from title: {title}")
 
-    def find_price_list_url(self, json_content: str, target_date: datetime.date) -> str:
+    def parse_index_entries(self, json_content: str) -> list[tuple[datetime.date, str]]:
         """
-        Parse the JSON data to find the price list URL for the target date.
+        Parse the index JSON into (list date, absolute download URL) pairs.
 
         Args:
             json_content: JSON content from the index page
-            target_date: The date to search for
 
         Returns:
-            URL of the price list (Excel until 2026-11-16, CSV since)
-
-        Raises:
-            ValueError: If no price list is found for the target date
+            List of (date extracted from the headline, URL) for every
+            CMDownload entry with a parsable date
         """
         try:
-            # Parse JSON data
             data = json.loads(json_content)
         except json.JSONDecodeError as e:
             logger.error(f"Failed to parse JSON: {e}")
             raise ValueError("Failed to parse JSON data from the page")
 
-        # Find all CMDownload entries in mainData
-        excel_entries = []
+        entries = []
         for item in data.get("mainData", []):
-            if item.get("type") == "CMDownload":
-                excel_entries.append(item.get("data", {}))
-
-        if not excel_entries:
-            logger.warning("No Excel links found in JSON data")
-            raise ValueError("No Excel links found in JSON data")
-
-        target_date_str = f"{target_date.day}.{target_date.month}.{target_date.year}"
-        logger.info(f"Looking for price list with date {target_date_str}")
-
-        for entry in excel_entries:
+            if item.get("type") != "CMDownload":
+                continue
+            entry = item.get("data", {})
             headline = entry.get("headline", "")
             link_target = entry.get("linkTarget", "")
 
@@ -148,19 +141,94 @@ class DmCrawler(BaseCrawler):
 
             try:
                 link_date = self.parse_date_from_title(headline)
-                if link_date == target_date:
-                    # Ensure URL is absolute
-                    if not link_target.startswith(("http://", "https://")):
-                        url = f"{self.CONTENT_BASE_URL}{link_target}"
-                    else:
-                        url = link_target
-                    logger.info(f"Found price list with date {link_date}: {url}")
-                    return url
             except Exception as e:
                 logger.warning(f"Error parsing date from headline '{headline}': {e}")
                 continue
 
-        raise ValueError(f"No price list found for date {target_date_str}")
+            if link_target.startswith(("http://", "https://")):
+                url = link_target
+            else:
+                url = f"{self.CONTENT_BASE_URL}{link_target}"
+            entries.append((link_date, url))
+
+        return entries
+
+    def find_price_list(
+        self, json_content: str, target_date: datetime.date
+    ) -> tuple[str, datetime.date]:
+        """
+        Find the price list to import for the target date.
+
+        The list dated exactly the target date wins. If there is none, the
+        newest list dated on or before the target date within
+        FALLBACK_WINDOW_DAYS days is used, and its own date is returned, so
+        the data is stored under the list's date, never under the target
+        date (issue #722).
+
+        Args:
+            json_content: JSON content from the index page
+            target_date: The date to search for
+
+        Returns:
+            (URL of the price list, date the list is dated)
+
+        Raises:
+            ValueError: If no list is dated on or before the target date
+                within the fallback window
+        """
+        entries = self.parse_index_entries(json_content)
+
+        if not entries:
+            logger.warning("No Excel links found in JSON data")
+            raise ValueError("No Excel links found in JSON data")
+
+        for link_date, url in entries:
+            if link_date == target_date:
+                logger.info(f"Found price list with date {link_date}: {url}")
+                return url, link_date
+
+        recent = [
+            (link_date, url)
+            for link_date, url in entries
+            if link_date <= target_date
+            and (target_date - link_date).days <= self.FALLBACK_WINDOW_DAYS
+        ]
+        if recent:
+            link_date, url = max(recent, key=lambda entry: entry[0])
+            logger.info(
+                f"No list for {target_date:%Y-%m-%d}, falling back to the "
+                f"list dated {link_date:%Y-%m-%d}: {url}"
+            )
+            return url, link_date
+
+        raise ValueError(
+            f"No price list within {self.FALLBACK_WINDOW_DAYS} days of "
+            f"{target_date:%Y-%m-%d}"
+        )
+
+    def find_price_list_url(self, json_content: str, target_date: datetime.date) -> str:
+        """URL of the price list to import for the target date."""
+        url, _ = self.find_price_list(json_content, target_date)
+        return url
+
+    def resolve_list_date(self, target_date: datetime.date) -> datetime.date | None:
+        """
+        Date of the newest list to import for the target date.
+
+        Fetches the index. Returns None when no list is dated on or before
+        the target date within FALLBACK_WINDOW_DAYS days, so the caller
+        imports nothing.
+        """
+        content = self.fetch_text(self.INDEX_URL)
+        if not content:
+            logger.warning(f"No content found at {self.INDEX_URL}")
+            return None
+        try:
+            _, list_date = self.find_price_list(content, target_date)
+            return list_date
+        except ValueError as e:
+            logger.info(f"{self.CHAIN}: {e}")
+            return None
 
     def detect_columns(self, worksheet: Any) -> list[str]:
         """
@@ -374,8 +442,15 @@ class DmCrawler(BaseCrawler):
             logger.warning(f"No content found at {self.INDEX_URL}")
             return []
 
-        # Find the price list URL for the exact target date from JSON
-        url = self.find_price_list_url(content, date)
+        # Find the price list: dated exactly the target date if published,
+        # else the newest list within the fallback window, whose own date
+        # the caller must store the data under (issue #722).
+        url, list_date = self.find_price_list(content, date)
+        if list_date != date:
+            logger.info(
+                f"Storing the data of the list dated {list_date:%Y-%m-%d} "
+                f"under {list_date:%Y-%m-%d}, not under {date:%Y-%m-%d}"
+            )
 
         with TemporaryFile(mode="w+b") as temp_file:
             self.fetch_binary(url, temp_file)

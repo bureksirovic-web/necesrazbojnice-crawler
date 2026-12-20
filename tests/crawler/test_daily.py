@@ -1,3 +1,4 @@
+import logging
 import os
 import sys
 from datetime import date
@@ -321,3 +322,69 @@ def test_cleanup_rejects_negative_keep_days(
 
     assert exc.value.code == 2
     assert current.exists()
+
+
+# --- dm fallback (issue #722): the data lands under the list's own date ---
+
+DM_RUN_DAY = date(2026, 12, 20)  # Sunday, no dm list for this date
+DM_LIST_DAY = date(2026, 12, 18)  # Friday list, 2 days old
+
+
+class FakeDmCrawler:
+    CHAIN = "dm"
+    FALLBACK_WINDOW_DAYS = 3
+    resolved: date | None = DM_LIST_DAY
+
+    def resolve_list_date(self, target: date) -> date | None:
+        return FakeDmCrawler.resolved
+
+
+@pytest.fixture
+def dm_daily(tmp_path: Path, fake_crawler, monkeypatch: pytest.MonkeyPatch) -> Paths:
+    """daily with only dm expected and its list resolution stubbed."""
+    monkeypatch.setattr(daily, "EXPECTED", {"dm": (1, 10, 10)})
+    monkeypatch.setitem(daily.CRAWLERS, "dm", FakeDmCrawler)
+    FakeDmCrawler.resolved = DM_LIST_DAY
+    fake_crawler["dm"] = (1, 10)
+    return Paths(tmp_path / "root", DM_RUN_DAY, tmp_path / "public")
+
+
+def test_dm_weekend_fallback_lands_under_the_list_date(dm_daily: Paths):
+    """The Sunday run crawls dm for the Friday list and stores it under Friday."""
+    attempts = daily.run(dm_daily, ["dm"], force=[])
+
+    assert attempts["dm"].replaced
+    assert daily.count_rows(dm_daily.root / "data" / "2026-12-18" / "dm") == Counts(
+        1, 10, 10
+    )
+    assert not (dm_daily.root / "data" / "2026-12-20" / "dm").exists()
+    assert zip_counts(dm_daily.archive_dir / "2026-12-18.zip") == {"dm": 10}
+    assert not (dm_daily.archive_dir / "2026-12-20.zip").exists()
+
+
+def test_dm_already_imported_does_nothing(
+    dm_daily: Paths, caplog: pytest.LogCaptureFixture
+):
+    """The Friday list is already imported under Friday: exit 0, 'no newer list'."""
+    caplog.set_level(logging.INFO, logger="crawler.daily")
+    write_chain(dm_daily.root / "data" / "2026-12-18" / "dm", 1, 10, 10)
+
+    attempts = daily.run(dm_daily, ["dm"], force=[])
+
+    assert attempts == {}
+    assert "no newer list" in caplog.text
+
+
+def test_dm_no_recent_list_does_nothing(
+    dm_daily: Paths, caplog: pytest.LogCaptureFixture
+):
+    """No list within 3 days of the run date: nothing is imported."""
+    caplog.set_level(logging.INFO, logger="crawler.daily")
+    FakeDmCrawler.resolved = None
+
+    attempts = daily.run(dm_daily, ["dm"], force=[])
+
+    assert attempts == {}
+    assert "no list within 3 days" in caplog.text
+    assert not (dm_daily.root / "data" / "2026-12-20" / "dm").exists()
+    assert not dm_daily.archive.exists()
