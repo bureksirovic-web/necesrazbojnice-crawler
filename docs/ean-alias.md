@@ -66,3 +66,16 @@ Exact prices take priority per chain on product detail and per store in
 the basket. Only fallback offers add `alias_of` (the normalized scanned
 EAN) and `chain_ean` (the actual retailer barcode). The product identity
 and label facts stay keyed to the scan. The web label belongs to hr#1837.
+
+## Safety rules (review round 2)
+
+- Only strict GTINs (8, 12, 13 or 14 digits with a valid check digit) count as
+  evidence, on every occurrence in the archive.
+- Another chain's title of a candidate barcode blocks the pair only when it
+  shows a different product (brand, measured pack, packaging, fat percentage);
+  titles that cannot be parsed or name no brand prove nothing.
+- A retailer code maps to one canonical barcode and no barcode is on both
+  sides. The batch drops conflicting candidates, the table enforces it with a
+  trigger, and the reader ignores any row that violates it.
+- The scanned barcode keeps its identity: a retailer barcode answers as itself,
+  an exact listing is never relabelled or date-floored by its own alias.
