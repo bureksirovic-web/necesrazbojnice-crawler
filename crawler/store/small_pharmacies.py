@@ -971,13 +971,19 @@ class GalesicCrawler(SmallPharmacyCrawler):
                 logger.warning(f"Index link carries no stamp, skipping: {href}")
                 continue
             digits = m.group(1)
-            candidates.append(
-                (
-                    datetime.date(int(digits[:4]), int(digits[4:6]), int(digits[6:])),
-                    m.group(2),
-                    url,
+            try:
+                published = datetime.date(
+                    int(digits[:4]), int(digits[4:6]), int(digits[6:])
                 )
-            )
+            except ValueError:
+                # The regex accepts any 8 digits; a malformed stamp
+                # (e.g. month 13) must skip the candidate, not crash
+                # discovery (review round 1, luna).
+                logger.warning(
+                    f"Index link carries a malformed date stamp, skipping: {href}"
+                )
+                continue
+            candidates.append((published, m.group(2), url))
 
         if not candidates:
             logger.error(f"No ROBA price-list link on {self.INDEX_URL}")

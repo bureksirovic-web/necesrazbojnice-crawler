@@ -628,6 +628,33 @@ def test_galesic_index_without_roba_links_blocks(monkeypatch):
     assert crawler.blocked
 
 
+def test_galesic_index_with_malformed_date_stamp_is_skipped(monkeypatch):
+    """An index link whose ROBA stamp is not a real calendar date (the
+    regex accepts e.g. month 13) must not crash discovery with
+    ValueError: the candidate is skipped and the valid newest edition
+    is returned (review round 1, luna)."""
+    crawler = load_crawler(GalesicCrawler)
+    index = (
+        "<html><body>"
+        '<a href="73235937606_INTERNET-TRGOVINA_LJEKARNE-HR_1_'
+        'ROBA_132_20261340_0652.csv">edition</a>'
+        '<a href="73235937606_INTERNET-TRGOVINA_LJEKARNE-HR_1_'
+        'ROBA_131_20261220_0652.csv">newest</a>'
+        "</body></html>"
+    )
+    responses = {
+        "https://ljekarne.hr/robots.txt": resp(200, "User-agent: *\nAllow: /\n"),
+        "https://ljekarne.hr/arhiva-cjenika/": resp(200, index),
+    }
+    monkeypatch.setattr(crawler.client, "get", lambda url, **kw: responses[url])
+
+    url = crawler.download_url()
+    assert url == (
+        "https://ljekarne.hr/arhiva-cjenika/"
+        "73235937606_INTERNET-TRGOVINA_LJEKARNE-HR_1_ROBA_131_20261220_0652.csv"
+    )
+
+
 # --- iter_stores: single store per chain, errors mark the chain incomplete --
 
 
