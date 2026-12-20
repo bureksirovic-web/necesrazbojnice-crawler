@@ -12,7 +12,7 @@ from re import Pattern
 from tempfile import NamedTemporaryFile
 from time import monotonic, sleep, time
 from typing import IO, Any, Callable, Generator, Iterable, TypeVar
-from urllib.parse import urljoin, urlsplit
+from urllib.parse import urlsplit
 from zipfile import ZipFile
 
 import httpx
@@ -72,10 +72,6 @@ class BaseCrawler:
 
     MAX_RETRIES = 6
     """Total attempts per request, not retries after the first; 3 recovers ~96%."""
-
-    MAX_REDIRECT_HOPS = 10
-    """Redirect hops followed manually per request (#702); past this the
-    request fails like a transport-level redirect loop."""
 
     REQUEST_DELAY = 0.0
     """
@@ -169,7 +165,7 @@ class BaseCrawler:
     def __init__(self):
         self.client = httpx.Client(
             timeout=self.TIMEOUT,
-            follow_redirects=False,
+            follow_redirects=True,
             verify=self.VERIFY_TLS_CERT,
         )
 
@@ -374,93 +370,6 @@ class BaseCrawler:
 
         self._last_request[host] = now
 
-    def _robots_ok(self, url: str) -> bool:
-        """
-        Per-target robots decision for redirect hops (#702).
-
-        Adapters that parse robots.txt override this with their own
-        decision (Talan, Skupnjak); the default allows, which is what
-        chains without robots state do today for their top-level sends.
-        """
-        return True
-
-    def _request(self, method: str, url: str, **kwargs) -> httpx.Response:
-        """
-        Send one request, following redirects manually.
-
-        The transport no longer jumps between throttle slots (#702): every
-        hop is paced like a top-level send, robots-checked against its own
-        target, and counted in requests_made.
-        """
-        # Dispatch through client.get/client.post (not client.request):
-        # tests and adapters patch those surfaces directly.
-        send = self.client.get if method.upper() == "GET" else self.client.post
-        response = send(url, **kwargs)
-        hops = 0
-        while response.is_redirect:
-            location = response.headers.get("location")
-            if location is None:
-                break  # a redirect without a Location header is final
-            hops += 1
-            if hops > self.MAX_REDIRECT_HOPS:
-                raise httpx.TooManyRedirects(
-                    f"More than {self.MAX_REDIRECT_HOPS} redirects from {url}",
-                    request=response.request,
-                )
-            target = urljoin(url, str(location))
-            if not self._robots_ok(target):
-                self.blocked = True
-                raise CrawlerBlocked(
-                    f"{self.CHAIN}: robots.txt disallows redirect target {target}"
-                )
-            self._throttle(target)
-            self.requests_made += 1
-            response = send(target, **kwargs)
-            url = target
-        return response
-
-    def _stream(self, method: str, url: str, **kwargs) -> httpx.Response:
-        """
-        Open a request whose body stays streamed, following redirects manually.
-
-        Same per-hop pacing, robots check and request counting as _request
-        (#702), but the response is opened with stream=True so a large
-        download is written chunk by chunk instead of being buffered whole
-        (#689). The caller owns the returned response and must close it.
-        Intermediate redirect responses are closed before the next hop.
-        """
-        response = self.client.send(
-            self.client.build_request(method.upper(), url, **kwargs), stream=True
-        )
-        hops = 0
-        while response.is_redirect:
-            location = response.headers.get("location")
-            if location is None:
-                break  # a redirect without a Location header is final
-            hops += 1
-            if hops > self.MAX_REDIRECT_HOPS:
-                response.close()
-                raise httpx.TooManyRedirects(
-                    f"More than {self.MAX_REDIRECT_HOPS} redirects from {url}",
-                    request=response.request,
-                )
-            target = urljoin(url, str(location))
-            if not self._robots_ok(target):
-                response.close()
-                self.blocked = True
-                raise CrawlerBlocked(
-                    f"{self.CHAIN}: robots.txt disallows redirect target {target}"
-                )
-            response.close()
-            self._throttle(target)
-            self.requests_made += 1
-            response = self.client.send(
-                self.client.build_request(method.upper(), target, **kwargs),
-                stream=True,
-            )
-            url = target
-        return response
-
     def is_retryable(self, err: httpx.HTTPError) -> bool:
         """
         Whether another attempt at a failed request could plausibly succeed.
@@ -655,7 +564,7 @@ class BaseCrawler:
 
         def send() -> str:
             logger.debug(f"Fetching {url}")
-            response = self._request("GET", url)
+            response = self.client.get(url)
             response.raise_for_status()
             if encodings:
                 return try_decode(response.content)
@@ -679,7 +588,7 @@ class BaseCrawler:
 
         def send() -> httpx.Response:
             logger.debug(f"Posting to {url}")
-            response = self._request("POST", url, data=data, headers=headers)
+            response = self.client.post(url, data=data, headers=headers)
             response.raise_for_status()
             return response
 
@@ -698,7 +607,7 @@ class BaseCrawler:
 
         def send() -> Any:
             logger.debug(f"Posting JSON to {url}")
-            response = self._request("POST", url, json=payload)
+            response = self.client.post(url, json=payload)
             response.raise_for_status()
             return response.json()
 
@@ -731,19 +640,13 @@ class BaseCrawler:
             fp.truncate()
 
             t0 = time()
-            # Streamed, not buffered: iter_bytes below pulls the body as it
-            # arrives, so a multi-hundred-MB price list never sits whole in
-            # memory (#689). Redirect hops are paced like any other send.
-            response = self._stream("GET", url)
-            try:
+            with self.client.stream("GET", url) as response:
                 response.raise_for_status()
                 total_mb = int(response.headers.get("content-length", 0)) // MB
                 logger.debug(f"File size: {total_mb} MB")
 
                 for chunk in response.iter_bytes(chunk_size=1 * MB):
                     fp.write(chunk)
-            finally:
-                response.close()
 
             dt = int(time() - t0)
             logger.debug(f"Downloaded {total_mb} MB in {dt}s")

@@ -252,9 +252,20 @@ def test_p6_coords_pinned_and_unverified_branches_blank():
 
 
 def test_expected_floors_not_below_measured_evidence():
-    """The hand-updated tuples equal the measured counts exactly."""
+    """The hand-updated tuples equal the measured counts exactly,
+    recomputed from the raw evidence exports themselves (review round 3,
+    finding 6): counts.txt is only the claim; the raw stores.csv /
+    products.csv / prices.csv are the measurement, and the distinct
+    product_id count comes from the raw products.csv via count_rows."""
     for chain in ("talan", "skupnjak"):
-        counts_file = EVIDENCE / chain / "counts.txt"
+        chain_dir = EVIDENCE / chain
+        raw = daily.count_rows(chain_dir)
+        assert raw is not None, f"count_rows failed on the raw export {chain_dir}"
+        assert tuple(raw) == EXPECTED[chain], (
+            f"{chain}: EXPECTED {EXPECTED[chain]} != raw-export counts {tuple(raw)}"
+        )
+        # The documented counts.txt line must agree with the raw exports.
+        counts_file = chain_dir / "counts.txt"
         assert counts_file.exists(), f"missing {counts_file}"
         text = counts_file.read_text(encoding="utf-8")
         m = re.search(
@@ -263,9 +274,8 @@ def test_expected_floors_not_below_measured_evidence():
             text,
         )
         assert m, f"no measured counts line in {counts_file}"
-        measured = tuple(int(g) for g in m.groups())
-        assert EXPECTED[chain] == measured, (
-            f"{chain}: EXPECTED {EXPECTED[chain]} != measured {measured}"
+        assert tuple(int(g) for g in m.groups()) == tuple(raw), (
+            f"{chain}: counts.txt {m.groups()} != raw-export counts {tuple(raw)}"
         )
 
 
@@ -428,6 +438,32 @@ def test_scratch_counts_steps_back_only_on_valueerror(tmp_path, monkeypatch, cap
         )
 
 
+def test_scratch_counts_parse_valueerror_propagates(tmp_path, monkeypatch):
+    """Regression (review round 3, finding 5): only the adapters' "no
+    goods files for that date" ValueError steps the date back. A parse
+    failure ValueError (mocked here, as a malformed index parse would
+    raise) propagates out of the run instead of being swallowed as an
+    empty date and exhausting the 30-step budget."""
+    script = _load_script()
+
+    def boom(self, date):
+        raise ValueError("parse failure")
+
+    monkeypatch.setattr(TalanCrawler, "get_index", boom)
+    with pytest.raises(ValueError, match="parse failure"):
+        script.main(
+            [
+                "talan",
+                "--date",
+                "2026-12-11",
+                "--scratch",
+                str(tmp_path / "scratch"),
+                "--out",
+                str(tmp_path / "out"),
+            ]
+        )
+
+
 def test_scratch_counts_nonempty_scratch_fails_closed(tmp_path, monkeypatch):
     """Regression: a supplied scratch that already exists and is not
     empty fails closed (rc=1), so stale CSVs from an earlier run can
@@ -490,15 +526,16 @@ def test_scratch_counts_thirty_empty_dates_fail(tmp_path, monkeypatch, capsys):
 
 
 def test_scratch_counts_phase_transition_keeps_pacing(tmp_path, monkeypatch):
-    """#701 regression: enumeration (scratch_counts get_index) and the
-    crawl_chain crawl share ONE crawler, so the per-host 2 s clock is not
-    reset between phases. The real fetch_text path runs (pacing included)
-    over a MockTransport; robots is preloaded so the measured sends are
-    the index and the price file. Fake clock + sleep recorder: three
-    sends to the one host (index in phase 1, index + file in phase 2)
-    must cost two full REQUEST_DELAY waits; two crawler instances would
-    send the phase-transition index instantly (committed evidence:
-    175 ms)."""
+    """Phase-transition pacing (review round 3, finding 1 rework): main's
+    crawl_chain builds its own crawler instance, so the enumeration phase
+    (scratch_counts get_index) and the crawl phase each carry a fresh
+    per-host clock — sharing ONE crawler across the phases is the deferred
+    #701 work. The real fetch_text path runs (pacing included) over a
+    MockTransport; robots is preloaded so the measured sends are the index
+    and the price file. Fake clock + sleep recorder: the two index sends
+    (one per fresh crawler) are instant, and only the price-file send —
+    the first send on a host whose clock is already set — waits out the
+    per-host REQUEST_DELAY."""
     import httpx
 
     from crawler.store import base as store_base
@@ -554,6 +591,7 @@ def test_scratch_counts_phase_transition_keeps_pacing(tmp_path, monkeypatch):
         ]
     )
     assert rc == 0
-    assert recorded == [2.0, 2.0], (
-        f"phase transition reset the pacing clock: sleeps {recorded}"
+    assert recorded == [2.0], (
+        f"phase-transition pacing wrong: expected only the price-file "
+        f"send to wait, sleeps {recorded}"
     )

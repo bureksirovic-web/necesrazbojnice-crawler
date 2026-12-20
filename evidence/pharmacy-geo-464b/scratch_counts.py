@@ -21,6 +21,7 @@ import argparse
 import csv
 import datetime
 import logging
+import re
 import shutil
 import sys
 from typing import Any, cast
@@ -35,6 +36,12 @@ from crawler.store.models import Store  # noqa: E402
 EVIDENCE_DIR = Path(__file__).resolve().parent
 CSV_NAMES = ("stores.csv", "products.csv", "prices.csv")
 MAX_STEP_BACK = 30
+# The adapters' "no goods files for this date" ValueError, recognised by
+# its message shape (Talan: "No Talan goods price list found on the
+# index page for <date>"; Skupnjak: "No Ljekarne Skupnjak goods file
+# found on the index page"). Any other ValueError (a parse failure, say)
+# propagates instead of stepping the date back.
+NO_GOODS_FILES = re.compile(r"^No .+ goods (?:price list|file) found")
 
 
 def listed_store_ids(entries) -> list[str]:
@@ -105,7 +112,8 @@ def main(argv: list[str] | None = None) -> int:
     requested = args.date or datetime.date.today()
 
     # Step the date back only on the adapter's "no goods files for this
-    # date" ValueError; every other failure (DNS, robots, parse) propagates.
+    # date" ValueError (message shape NO_GOODS_FILES above); every other
+    # failure (DNS, robots, parse) propagates.
     date = requested
     entries = None
     for _ in range(MAX_STEP_BACK):
@@ -113,6 +121,8 @@ def main(argv: list[str] | None = None) -> int:
             entries = crawler.get_index(date)
             break
         except ValueError as e:
+            if not NO_GOODS_FILES.match(str(e)):
+                raise
             print(f"{date}: no goods files ({e}); stepping back")
             date -= datetime.timedelta(days=1)
     if entries is None:
@@ -124,12 +134,14 @@ def main(argv: list[str] | None = None) -> int:
     listed_ids = listed_store_ids(entries)
     print(f"listed stores for {date}: {', '.join(listed_ids)}")
 
-    # The production crawl path into a fresh staging layout, reusing the
-    # enumeration crawler above so the per-host pacing clock is not reset
-    # between the phases (#701).
+    # The production crawl path into a fresh staging layout. crawl_chain
+    # builds its own crawler instance (main's signature takes no crawler),
+    # so the enumeration crawler above and the crawl each carry their own
+    # pacing clock; sharing one instance across the phases is deferred to
+    # #701.
     paths = Paths(root=args.scratch, day=date, archive_dir=args.scratch / "archive")
     chain_dir = paths.staging / args.chain
-    result = crawl_chain(args.chain, date, chain_dir, crawler=crawler)
+    result = crawl_chain(args.chain, date, chain_dir)
 
     # Gate 1: all three raw CSVs exist (a crawl that wrote nothing fails here).
     missing = [name for name in CSV_NAMES if not (chain_dir / name).is_file()]
