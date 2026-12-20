@@ -1,6 +1,8 @@
 ## [Unreleased]
 
 ### Fixed
+- #464 (qwen-crawler-464b, LEPEŠ): `EXPECTED["lepes"]` in `crawler/cli/daily.py` pinned to the measured staging run on the 2026-12-17 requested crawl date (two newest dispensing-unit files, both published 2026-12-16; 2 stores, 11210 products, 13633 prices; `evidence/pharmacy-geo-464b/lepes/counts.txt`); rollback: `git revert`.
+- #464 (qwen-crawler-464b, Dvoržak 007): `enrichment/stores.csv` row 10717 appended with the adapter's real published file metadata Gandhijeva 3/Zagrebsusedgrad/10090 — the census's Gandhijeva 1-3/10000 disagrees; coords blank, no OSM candidate (`evidence/pharmacy-geo-464b/unresolved.txt`); rollback: `git revert`.
 - bipa daily crawl ("no data" since 2026-12-12, shoppers saw prices stale from 2026-12-11):
   Bipa restructured the per-store price-list CSVs — the English header no longer starts with
   `filiale;` (store column dropped), `anchor_price` became `base_price`, `promo_name`,
