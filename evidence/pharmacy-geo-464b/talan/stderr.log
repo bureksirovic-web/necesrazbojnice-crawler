@@ -1,0 +1,10 @@
+2026-12-18 09:56:56,449:httpx:INFO:HTTP Request: GET https://ljekarnatalan.hr/robots.txt "HTTP/1.1 200 OK"
+2026-12-18 09:56:58,462:httpx:INFO:HTTP Request: GET https://ljekarnatalan.hr/Cjenik "HTTP/1.1 200 OK"
+2026-12-18 09:56:58,570:crawler.store.talan:INFO:Found 2 Ljekarne Talan price list(s) for 2026-12-17
+2026-12-18 09:56:58,637:httpx:INFO:HTTP Request: GET https://ljekarnatalan.hr/robots.txt "HTTP/1.1 200 OK"
+2026-12-18 09:57:00,658:httpx:INFO:HTTP Request: GET https://ljekarnatalan.hr/Cjenik "HTTP/1.1 200 OK"
+2026-12-18 09:57:00,686:crawler.store.talan:INFO:Found 2 Ljekarne Talan price list(s) for 2026-12-17
+2026-12-18 09:57:02,605:httpx:INFO:HTTP Request: GET https://ljekarnatalan.hr/cjenici/22020665555_prodavaonica_Cvjetna_cesta_9_Hr-10000_Zagreb_P-6_ROBA_21_20261217_0746.csv "HTTP/1.1 200 OK"
+2026-12-18 09:57:02,684:crawler.store.talan:INFO:Ljekarne Talan P-6: 1428 products
+2026-12-18 09:57:04,608:httpx:INFO:HTTP Request: GET https://ljekarnatalan.hr/cjenici/22020665555_prodavaonica_Trg_slobode_1_Hr-42000_Vara%C5%BEdin_P-5_ROBA_21_20261217_0746.csv "HTTP/1.1 200 OK"
+2026-12-18 09:57:04,661:crawler.store.talan:INFO:Ljekarne Talan P-5: 1428 products

@@ -1,32 +1,39 @@
 """Staging measurement of one pharmacy chain for daily.py EXPECTED counts.
 
-Runs the production crawl_chain into a fresh daily.Paths staging tree, then
-gates the raw export before anything is copied to --out:
+Merge of both #464b lane variants (qwen-crawler-464: talan/skupnjak and
+qwen-crawler-464b: lepes/dvorzak): same production crawl_chain path into a
+fresh daily.Paths staging tree, then the raw export is gated before
+anything is copied to --out:
 
   * the raw stores/products/prices CSVs exist (count_rows is not None);
   * count_rows equals the crawl_chain CrawlResult counters;
-  * the raw stores.csv store-ID set equals the IDs get_index listed, derived
-    generically from entry[1] (a Store object or a plain string);
+  * the raw stores.csv store-ID set equals the IDs get_index listed,
+    derived generically from entry[1] (a Store object or a plain string);
   * every listed store has at least one positive price row.
 
-A non-empty --scratch fails closed before anything is fetched, so stale raw
-CSVs from an earlier run cannot be accepted as this run's export. INFO
+A non-empty --scratch fails closed before anything is fetched, so stale
+raw CSVs from an earlier run cannot be accepted as this run's export. INFO
 fetch/parse logs go to stderr, so a run's stderr capture (the evidence
 <chain>/stderr.log) carries the crawl's own logs.
 
 Completeness is proven by those raw-export gates only — never is_complete
 and never a log substring. The date steps back one day at a time (up to 30)
-while get_index raises ValueError ("no price lists for that date"); that is
-the only exception allowed to trigger a step-back. When the adapters report
-dropped bad-date links (Astra #695 — a file for the date exists but its
-stamp is unreadable), the run fails closed instead of stepping back onto
-another day's data, and no broad fallback swallows anything else. Mirrors
-the salus/vzz/zadar scratch_counts pattern (evidence/salus-436). The
-robots.txt gate is active (the adapters' fetch_polite path) and each host
-is throttled at the crawler's
-REQUEST_DELAY. No chain-specific adapter imports: the chain is resolved
-through crawler.crawl.CRAWLERS and the entry shape is handled generically,
-so lepes (string store ids) and dvorzak (Store objects) both work.
+while get_index raises ValueError for a date that published no lists — the
+adapters' "No <chain> goods price list/file found ..." (talan, skupnjak),
+"No price list found for <date> (...)" (dvorzak) and "<Chain>: no
+price-list links for <date> in <index>" (lepes) shapes. That is the only
+exception class allowed to trigger a step-back; a parse-failure ValueError
+(e.g. "parse failure", qwen-crawler-464 review round 3 finding 5)
+propagates instead of being swallowed as an empty date. When the adapters
+report dropped bad-date links (Astra #695 — a file for the date exists but
+its stamp is unreadable), the run fails closed instead of stepping back
+onto another day's data, and no broad fallback swallows anything else.
+Mirrors the salus/vzz/zadar scratch_counts pattern (evidence/salus-436).
+The robots.txt gate is active (the adapters' fetch_polite path) and each
+host is throttled at the crawler's REQUEST_DELAY. No chain-specific
+adapter imports: the chain is resolved through crawler.crawl.CRAWLERS and
+the entry shape is handled generically, so lepes (string store ids) and
+dvorzak (Store objects) both work.
 
 Run from the repo root:
     uv run python -B evidence/pharmacy-geo-464b/scratch_counts.py <chain> \
@@ -50,6 +57,17 @@ from crawler.crawl import CRAWLERS, crawl_chain  # noqa: E402
 
 
 _BAD_DATE_LINKS_RE = re.compile(r"bad-date links: (\d+)")
+
+# The adapters' "this date published no price lists" ValueError messages:
+# talan/skupnjak ("No <chain> goods price list/file found ..."), dvorzak
+# ("No price list found for <date> (...)"), lepes ("<Chain>: no
+# price-list links for <date> in <index>"). Any other ValueError (a parse
+# failure, say) propagates instead of stepping the date back.
+NO_GOODS_FILES = re.compile(
+    r"^(?:No .+ goods (?:price list|file) found"
+    r"|No price list found for "
+    r"|(?:\w+: )?no price-list links for )"
+)
 
 
 def _published_no_lists(exc: ValueError) -> bool:
@@ -138,7 +156,11 @@ def main(argv: list[str]) -> int:
                     f"for bad-date stamp; not stepping back"
                 )
                 return 1
-            # The only narrow step-back: the date published no lists.
+            if not NO_GOODS_FILES.match(str(exc)):
+                # A parse failure (or any non-"no lists" ValueError)
+                # propagates instead of being swallowed as an empty date.
+                raise
+            print(f"{day}: no goods files ({exc}); stepping back")
             day -= datetime.timedelta(days=1)
     if entries is None:
         print(f"No {args.chain} price lists in the 30 days before {requested}")
