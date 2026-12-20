@@ -6248,8 +6248,19 @@ ORDER BY c.code
 _FRESHNESS_COMPLETENESS_SQL = """
 SELECT EXISTS(
     SELECT 1
-    FROM public.prices p
-    JOIN public.chain_products cp ON cp.id = p.chain_product_id
+    FROM public.chain_products cp
+    CROSS JOIN LATERAL (
+        -- #683: ORDER BY matches UNIQUE (chain_product_id, store_id,
+        -- price_date) so each listing is ONE index descent. The plain join
+        -- let the planner skip-scan (price_date, chain_product_id) — 13
+        -- searches per listing, 0.96-1.3 s on prod for hocu_knjigu (80k
+        -- listings, no prices) against the 1 s timeout -> 503. Now ~0.25 s.
+        SELECT 1
+        FROM public.prices p
+        WHERE p.chain_product_id = cp.id
+        ORDER BY p.chain_product_id, p.store_id
+        LIMIT 1
+    ) x
     WHERE cp.chain_id = ANY($1::int[])
 ) AS has_prices_without_summary
 """

@@ -1,6 +1,14 @@
 ## [Unreleased]
 - #637 barcode aliases (a chain lists a product under its own retailer barcode): `scripts/ai0/ean_alias.py` builds reviewed one-to-one `cjena.ean_alias` rows offline from a crawl archive (staging databases only, brand + name + measured pack must match, local scoring >= 0.98, human review, versioned snapshot); only strict GTINs (8/12/13/14 digits) count, other chains' titles of a candidate barcode block it only on evidence of a different product, and conflicting or chained candidates are dropped. `/v2/basket` and `/v2/products/{ean}/` fall back to a reviewed alias when a scanned barcode has no price at a chain and mark the offer `alias_of` / `chain_ean`; the scanned barcode keeps its own identity (including alias-only barcodes), an exact listing is never relabelled or date-floored by its own alias, and the nearby/national fallback quotes aliases too. One request uses one pinned snapshot connection (reentrant, task-safe, savepoint per statement). Rollback: `V2_EAN_ALIASES=false`. Prove: `uv run pytest tests/test_ean_alias_637.py -q`.
 
+## [0.1.10] - 2026-12-17
+
+### Fixed
+- `/v2/freshness/` no longer answers 503 on prod: the bounded completeness probe now
+  descends the UNIQUE (chain_product_id, store_id, price_date) index once per listing
+  instead of skip-scanning (price_date, chain_product_id); 0.96–1.3 s → 0.25 s for a chain
+  with 80k listings and no prices (#683). Rollback: v0.1.9.
+
 ## [0.1.9] - 2026-12-17
 
 Staging candidate for the scanner release train (#1791/#1911). It is not deployed to production; prod stays on v0.1.6. The tags v0.1.7 and v0.1.8 (11.12) had no changelog section of their own, so the entries below cover everything since 0.1.6.
