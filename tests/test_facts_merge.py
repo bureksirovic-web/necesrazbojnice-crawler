@@ -8,10 +8,13 @@ Red-first: ``test_merge_is_deterministic_under_shuffle`` fails at import
 from __future__ import annotations
 
 import asyncio
+import json
 import os
 import random
 import secrets
+import sys
 import tempfile
+import types
 import unittest
 from pathlib import Path
 
@@ -847,6 +850,433 @@ class TestMergeStaging(unittest.IsolatedAsyncioTestCase):
                 await conn.close()
         finally:
             deprovision(prov)
+
+    async def test_seed_preserves_packs_and_refresh_state(self):
+        """#705/#706 against real staging postgres: an empty pack
+        replacement carries the previous active packs into the new batch
+        (they stay visible), and the new batch report carries the prior
+        head's refresh checkpoint/fold keys forward (no cold start)."""
+        from tests._db_provision import _pg, deprovision, provision_scratch
+
+        prov = provision_scratch(
+            database=f"cjena_stage_merge639_{secrets.token_hex(6)}",
+            with_schema=True,
+        )
+        try:
+            _pg(
+                f"CREATE SCHEMA IF NOT EXISTS cjena; "
+                f"GRANT CREATE ON DATABASE {prov.database} TO {prov.role}; "
+                f"GRANT USAGE, CREATE ON SCHEMA cjena TO {prov.role}; "
+                f"GRANT ALL ON ALL TABLES IN SCHEMA cjena TO {prov.role}; "
+                f"GRANT ALL ON ALL SEQUENCES IN SCHEMA cjena TO {prov.role}; "
+                f"GRANT USAGE ON SCHEMA public TO {prov.role}; "
+                f"GRANT ALL ON ALL TABLES IN SCHEMA public TO {prov.role}; "
+                f"GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA public TO {prov.role};",
+                database=prov.database,
+            )
+            import asyncpg
+
+            # The prod path demands a database named exactly /cjena, so build
+            # one on the same scratch server owned by the private role.
+            import subprocess
+
+            from tests._db_provision import _dsn_for_db, ci_admin_dsn
+
+            admin_dsn = ci_admin_dsn()
+            # _pg hardcodes a 30 s timeout; dropping a stale /cjena database
+            # (left by an earlier run with a since-dropped owner role) can
+            # take longer, so run it directly with a wider budget.
+            drop = subprocess.run(
+                [
+                    "psql",
+                    admin_dsn,
+                    "-tAc",
+                    "DROP DATABASE IF EXISTS cjena WITH (FORCE)",
+                ],
+                capture_output=True,
+                text=True,
+                timeout=120,
+            )
+            if drop.returncode != 0:
+                pytest.fail(f"DROP DATABASE cjena failed: {drop.stderr.strip()}")
+            _pg("CREATE DATABASE cjena", database="postgres")
+            _pg(
+                f"GRANT CONNECT, CREATE, TEMP ON DATABASE cjena TO {prov.role}; "
+                f"GRANT USAGE, CREATE ON SCHEMA public TO {prov.role};",
+                database="cjena",
+            )
+            prod_dsn = prov.dsn.replace(f"/{prov.database}", "/cjena")
+            psql_sql = (
+                Path(__file__).resolve().parents[1] / "service" / "db" / "psql.sql"
+            ).read_text(encoding="utf-8")
+            # psql.sql needs superuser (CREATE EXTENSION earthdistance), so
+            # apply it as the admin, like provision_scratch does.
+            s = subprocess.run(
+                ["psql", _dsn_for_db(ci_admin_dsn(), "cjena")],
+                input=psql_sql,
+                capture_output=True,
+                text=True,
+                timeout=120,
+            )
+            tolerated = "function unaccent(unknown, text) does not exist"
+            unexpected = [
+                ln
+                for ln in s.stderr.splitlines()
+                if ln.startswith("ERROR:") and tolerated not in ln
+            ]
+            if unexpected:
+                pytest.fail(f"psql.sql failed on /cjena: {unexpected}")
+            _pg(
+                f"GRANT USAGE ON SCHEMA public TO {prov.role}; "
+                f"GRANT ALL ON ALL TABLES IN SCHEMA public TO {prov.role}; "
+                f"GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA public TO {prov.role};",
+                database="cjena",
+            )
+            migration = merge.MIGRATION.read_text(encoding="utf-8")
+            conn = await asyncpg.connect(prod_dsn)
+            try:
+                await conn.execute(migration)
+                await conn.execute(
+                    "INSERT INTO public.products (id, ean) "
+                    "VALUES (1, 'e1'), (2, 'e2'), (3, 'e3')"
+                )
+                await conn.execute(
+                    "INSERT INTO public.chains (id, code) VALUES (1, 'z1')"
+                )
+                await conn.execute(
+                    "INSERT INTO public.chain_products (id, chain_id, product_id, code, name) "
+                    "VALUES (11, 1, 1, 'cp11', 'Stvar 11')"
+                )
+                rows = merge_facts(ROWS, by_id=_BY_ID)
+                packs = [
+                    {
+                        "chain_product_id": 11,
+                        "family": "kom",
+                        "inner_qty": 6.0,
+                        "pack_count": 1,
+                        "size": 6.0,
+                        "wholesale_case": False,
+                        "evidence": "quantity",
+                        "price_dependent": True,
+                        "price_basis_date": None,
+                        "input_hash": "pack-1",
+                    }
+                ]
+                report1 = {
+                    "products": len(rows),
+                    "refresh_checkpoint": "2026-12-13T05:00:00+00:00",
+                    "fold_keys": ["z1|20261213"],
+                    "excluded_fold_keys": [],
+                    "scope_chains": ["z1"],
+                    "listing_fingerprints": ["fp-1"],
+                }
+                await load_staging(
+                    prod_dsn, rows, "tax", "rules", report1, packs, prod=True
+                )
+                # #705: empty pack replacement must not hide the active packs.
+                batch2 = await load_staging(
+                    prod_dsn,
+                    rows,
+                    "tax",
+                    "rules",
+                    {"products": len(rows)},
+                    [],
+                    prod=True,
+                )
+                active_packs = await conn.fetch(
+                    "SELECT chain_product_id FROM cjena.offer_pack_active"
+                )
+                assert [r["chain_product_id"] for r in active_packs] == [11], (
+                    "empty pack replacement hid the active packs"
+                )
+                # #706: the new batch report carries the refresh state forward.
+                report2 = json.loads(
+                    await conn.fetchval(
+                        "SELECT report FROM cjena.facts_batch WHERE id = $1", batch2
+                    )
+                )
+                assert report2["fold_keys"] == ["z1|20261213"]
+                assert report2["refresh_checkpoint"] == "2026-12-13T05:00:00+00:00"
+            finally:
+                await conn.close()
+        finally:
+            deprovision(prov)
+
+
+# ---- review round #704/#705/#706 (PR #640, head 8c9f6bbd) ----
+
+
+def _prod_input_set(directory: Path) -> list[str]:
+    """A complete, valid, fully explicit --prod input set."""
+    header = "product_id\tleaf\tconfidence\treview_status\tsource\n"
+    (directory / "leaf.tsv").write_text(
+        header + "1\t\t0\tunknown\t\n2\t\t0\tunknown\t\n"
+    )
+    (directory / "kind_qwen.tsv").write_text(
+        header + "1\tmeso.piletina\t0.79\tquarantined\tqwen\n"
+    )
+    (directory / "kind_qwen_v3.tsv").write_text(
+        header + "1\tmeso.piletina\t0.71\tquarantined\tqwen\n"
+    )
+    (directory / "kind_qwen_v4.tsv").write_text(
+        header + "2\tmeso.piletina\t0.99\tpublished\tqwen\n"
+    )
+    (directory / "kind_qwen_verified.tsv").write_text(
+        "product_id\tleaf\tconfidence\treview_status\tsource\tmatch\tverified_confidence\n"
+        "1\tmeso.piletina\t0.7\tpublished\tqwen\ttrue\t0.9\n"
+    )
+    (directory / "verify-pass2.jsonl").write_text('{"product_id":1,"match":true}\n')
+    (directory / "overrides.tsv").write_text(
+        "product_id\tleaf\tsource\tnote\n2\tvoce.banane\thuman\tok\n"
+    )
+    (directory / "pack.tsv").write_text(
+        "chain_product_id\tpack_qty\tpack_count\tbase_quantity\trule\n"
+        "11\t6.0\t1\t6.0\tquantity\n"
+    )
+    return [
+        "--dsn",
+        "postgresql:///cjena",
+        "--prod",
+        "--leaf",
+        str(directory / "leaf.tsv"),
+        "--qwen",
+        str(directory / "kind_qwen.tsv"),
+        "--qwen-retry",
+        str(directory / "kind_qwen_v3.tsv"),
+        "--qwen-v4",
+        str(directory / "kind_qwen_v4.tsv"),
+        "--qwen-verified",
+        str(directory / "kind_qwen_verified.tsv"),
+        "--qwen-pass2",
+        str(directory / "verify-pass2.jsonl"),
+        "--overrides",
+        str(directory / "overrides.tsv"),
+        "--pack",
+        str(directory / "pack.tsv"),
+    ]
+
+
+class _FakeConn:
+    """Records every statement load_staging issues — no real DB needed."""
+
+    def __init__(self, *, prior_report=None, prior_packs=()):
+        self.prior_report = prior_report
+        self.prior_packs = [dict(p) for p in prior_packs]
+        self.executed = []
+        self.many = []
+        self.facts_rows = []
+        self.pack_rows = []
+        self.head = None
+
+    async def execute(self, sql, *args):
+        self.executed.append((sql, args))
+        if "UPDATE cjena.facts_head" in sql:
+            self.head = args[0]
+
+    async def fetchrow(self, sql, *args):
+        if "cjena.facts_head" in sql and "cjena.facts_batch" in sql:
+            if self.prior_report is None:
+                return None
+            return {"report": json.dumps(self.prior_report)}
+        return None
+
+    async def fetchval(self, sql, *args):
+        if "RETURNING id" in sql:
+            self.executed.append((sql, args))
+            return 7
+        if "count(*) FROM cjena.product_facts" in sql:
+            return len(self.facts_rows)
+        if "count(*) FROM cjena.offer_pack" in sql:
+            return len(self.pack_rows)
+        return None
+
+    async def fetch(self, sql, *args):
+        if "offer_pack_active" in sql:
+            return [dict(p) for p in self.prior_packs]
+        return []
+
+    async def executemany(self, sql, seq):
+        seq = list(seq)
+        self.many.append((sql, seq))
+        if "INSERT INTO cjena.product_facts" in sql:
+            self.facts_rows = seq
+        elif "INSERT INTO cjena.offer_pack" in sql:
+            self.pack_rows = seq
+
+    async def close(self):
+        pass
+
+
+def _fake_asyncpg(monkeypatch, conn):
+    mod = types.ModuleType("asyncpg")
+
+    async def connect(dsn, database=None):
+        return conn
+
+    mod.connect = connect
+    monkeypatch.setitem(sys.modules, "asyncpg", mod)
+
+
+def test_prod_fails_closed_on_missing_required_input(tmp_path, monkeypatch):
+    """#704: --prod stops BEFORE connecting when a required input is absent."""
+    inputs = _prod_input_set(tmp_path)
+    inputs[inputs.index("--overrides") + 1] = str(tmp_path / "typo.tsv")
+    connected = []
+
+    async def capture(dsn, rows, taxonomy_sha, rules_sha, report, pack_rows, *, prod):
+        connected.append(dsn)
+        return 1
+
+    monkeypatch.setattr(merge, "load_staging", capture)
+    with pytest.raises(SystemExit) as exc:
+        merge.main(inputs)
+    assert exc.value.code == 2
+    assert connected == []
+
+
+@pytest.mark.parametrize(
+    "breakage", ["leaf_header_only", "overrides_no_human", "pass2_empty"]
+)
+def test_prod_fails_closed_on_empty_required_input(tmp_path, monkeypatch, breakage):
+    """#704: a required input with no valid rows stops the prod run."""
+    inputs = _prod_input_set(tmp_path)
+    if breakage == "leaf_header_only":
+        (tmp_path / "leaf.tsv").write_text(
+            "product_id\tleaf\tconfidence\treview_status\tsource\n"
+        )
+    elif breakage == "overrides_no_human":
+        (tmp_path / "overrides.tsv").write_text(
+            "product_id\tleaf\tsource\tnote\n2\tvoce.banane\trule\tok\n"
+        )
+    else:
+        (tmp_path / "verify-pass2.jsonl").write_text("")
+    connected = []
+
+    async def capture(dsn, rows, taxonomy_sha, rules_sha, report, pack_rows, *, prod):
+        connected.append(dsn)
+        return 1
+
+    monkeypatch.setattr(merge, "load_staging", capture)
+    with pytest.raises(SystemExit) as exc:
+        merge.main(inputs)
+    assert exc.value.code == 2
+    assert connected == []
+
+
+def test_prod_valid_input_set_connects(tmp_path, monkeypatch):
+    """Positive control: the full explicit set passes the gate and loads."""
+    inputs = _prod_input_set(tmp_path)
+    captured = {}
+
+    async def capture(dsn, rows, taxonomy_sha, rules_sha, report, pack_rows, *, prod):
+        captured.update(prod=prod, rows=rows, report=report, pack_rows=pack_rows)
+        return 1
+
+    monkeypatch.setattr(merge, "load_staging", capture)
+    assert merge.main(inputs) == 0
+    assert captured["prod"] is True
+    assert captured["rows"]
+    assert captured["pack_rows"]
+
+
+def test_empty_pack_replacement_carries_forward_active_packs(tmp_path, monkeypatch):
+    """#705: an empty pack replacement (--no-pack / header-only pack.tsv)
+    carries the previous head's pack rows into the new batch before the
+    head switch, so the active packs never disappear."""
+    prior = {
+        "chain_product_id": 11,
+        "family": "kom",
+        "inner_qty": 6.0,
+        "pack_count": 1,
+        "size": 6.0,
+        "wholesale_case": False,
+        "evidence": "quantity",
+        "price_dependent": True,
+        "price_basis_date": None,
+        "input_hash": "h1",
+    }
+    conn = _FakeConn(prior_packs=[prior])
+    _fake_asyncpg(monkeypatch, conn)
+    rows = merge_facts(ROWS, by_id=_BY_ID)
+    batch = asyncio.run(
+        load_staging(
+            "postgresql:///cjena",
+            rows,
+            "tax",
+            "rules",
+            {"products": len(rows)},
+            [],
+            prod=True,
+        )
+    )
+    assert batch == 7
+    pack_inserts = [
+        seq for sql, seq in conn.many if "INSERT INTO cjena.offer_pack" in sql
+    ]
+    assert len(pack_inserts) == 1, "empty pack replacement inserted no packs"
+    assert len(pack_inserts[0]) == 1
+    assert pack_inserts[0][0][0] == batch
+    assert conn.head == batch
+
+
+def test_manual_seed_preserves_refresh_checkpoint_and_fold_keys(tmp_path, monkeypatch):
+    """#706: the manual seed's batch report carries the prior head's
+    refresh state (checkpoint, fold keys, scope, fingerprints) forward, so
+    the next refresh does not treat the seeded batch as a cold start."""
+    prior_report = {
+        "refresh_checkpoint": "2026-12-13T05:00:00+00:00",
+        "last_price_date": "2026-12-12",
+        "fold_keys": ["konzum|20261213"],
+        "excluded_fold_keys": [],
+        "scope_chains": ["konzum"],
+        "scope_pairs": [[1, "konzum"]],
+        "scope_product_ids": [1],
+        "scope_product_chains": ["konzum"],
+        "scope_by_chain": {"konzum": [1]},
+        "listing_fingerprints": ["fp-1"],
+        "products": 2,
+    }
+    conn = _FakeConn(prior_report=prior_report)
+    _fake_asyncpg(monkeypatch, conn)
+    rows = merge_facts(ROWS, by_id=_BY_ID)
+    asyncio.run(
+        load_staging(
+            "postgresql:///cjena",
+            rows,
+            "tax",
+            "rules",
+            {"products": len(rows)},
+            [],
+            prod=True,
+        )
+    )
+    batch_inserts = [
+        args for sql, args in conn.executed if "INSERT INTO cjena.facts_batch" in sql
+    ]
+    assert batch_inserts, "facts_batch was never inserted"
+    report = json.loads(batch_inserts[0][2])
+    assert report["refresh_checkpoint"] == "2026-12-13T05:00:00+00:00"
+    assert report["fold_keys"] == ["konzum|20261213"]
+    assert report["scope_by_chain"] == {"konzum": [1]}
+    assert report["products"] == len(rows)  # fresh counts still win
+
+
+def test_manual_seed_report_records_overlay_precedence_state(tmp_path, monkeypatch):
+    """#706: the batch report preserves which products carry overlay and
+    human-override decisions (the precedence state the deferred #625(b)
+    refresh must reapply), not just counts."""
+    inputs = _prod_input_set(tmp_path)
+    captured = {}
+
+    async def capture(dsn, rows, taxonomy_sha, rules_sha, report, pack_rows, *, prod):
+        captured["report"] = report
+        return 1
+
+    monkeypatch.setattr(merge, "load_staging", capture)
+    assert merge.main(inputs) == 0
+    report = captured["report"]
+    assert 1 in report["overlay_products"]
+    assert 2 in report["override_products"]
 
 
 if __name__ == "__main__":

@@ -52,6 +52,23 @@ OFF_MAP = REPO / "data" / "off_map.yaml"
 # source values the product_facts.source CHECK accepts.
 _SOURCES = {"rule", "OFF", "retailer", "qwen", "review"}
 
+# #706 (PR #640 review round): the refresh state keys of a facts_batch
+# report that refresh.py consumes (fold checkpoint, scope, fingerprints).
+# A manual seed batch carries them forward from the prior head so the next
+# refresh is not a cold start over the seeded decisions.
+_REFRESH_STATE_KEYS = (
+    "refresh_checkpoint",
+    "last_price_date",
+    "fold_keys",
+    "excluded_fold_keys",
+    "scope_chains",
+    "scope_pairs",
+    "scope_product_ids",
+    "scope_product_chains",
+    "scope_by_chain",
+    "listing_fingerprints",
+)
+
 
 def _leaf_by_id() -> dict[str, dict]:
     import yaml
@@ -324,6 +341,24 @@ async def load_staging(
     try:
         if not prod:
             await conn.execute(MIGRATION.read_text(encoding="utf-8"))
+        # #706: carry the prior head's refresh state forward into the new
+        # batch report — refresh.py reads the HEAD batch's report, so a
+        # manual seed without this is a cold start (every fold reprocessed,
+        # seeded qwen/human decisions replaced by the rule classifier).
+        carried: dict = {}
+        prior = await conn.fetchrow(
+            "SELECT b.report FROM cjena.facts_head h "
+            "JOIN cjena.facts_batch b ON b.id = h.batch_id WHERE h.singleton"
+        )
+        if prior is not None:
+            rep = prior["report"]
+            if isinstance(rep, str):
+                rep = json.loads(rep)
+            if isinstance(rep, dict):
+                for key in _REFRESH_STATE_KEYS:
+                    if key in rep:
+                        carried[key] = rep[key]
+        report = {**carried, **(report or {})}
         batch_id = await conn.fetchval(
             "INSERT INTO cjena.facts_batch (taxonomy_sha, rules_sha, report) "
             "VALUES ($1, $2, $3::jsonb) RETURNING id",
@@ -353,6 +388,10 @@ async def load_staging(
                 for r in rows
             ],
         )
+        # #705: an empty pack replacement (--no-pack / header-only pack.tsv)
+        # must not hide the active packs — carry the prior head's pack rows
+        # into the new batch so offer_pack_active keeps them.
+        pack_expected = len(pack_rows or [])
         if pack_rows:
             await conn.executemany(
                 "INSERT INTO cjena.offer_pack "
@@ -375,6 +414,53 @@ async def load_staging(
                     )
                     for p in pack_rows
                 ],
+            )
+        else:
+            prior_packs = await conn.fetch(
+                "SELECT chain_product_id, family, inner_qty, pack_count, size, "
+                "wholesale_case, evidence, price_dependent, price_basis_date, input_hash "
+                "FROM cjena.offer_pack_active"
+            )
+            pack_expected = len(prior_packs)
+            if prior_packs:
+                await conn.executemany(
+                    "INSERT INTO cjena.offer_pack "
+                    "(batch_id, chain_product_id, family, inner_qty, pack_count, size, "
+                    " wholesale_case, evidence, price_dependent, price_basis_date, input_hash) "
+                    "VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)",
+                    [
+                        (
+                            batch_id,
+                            p["chain_product_id"],
+                            p["family"],
+                            p["inner_qty"],
+                            p["pack_count"],
+                            p["size"],
+                            p["wholesale_case"],
+                            p["evidence"],
+                            p["price_dependent"],
+                            p["price_basis_date"],
+                            p["input_hash"],
+                        )
+                        for p in prior_packs
+                    ],
+                )
+        # #705: verify the batch row counts BEFORE the head switch.
+        n_facts = await conn.fetchval(
+            "SELECT count(*) FROM cjena.product_facts WHERE batch_id = $1", batch_id
+        )
+        if n_facts != len(rows):
+            raise RuntimeError(
+                f"batch {batch_id}: {n_facts} product_facts rows inserted, "
+                f"expected {len(rows)}"
+            )
+        n_packs = await conn.fetchval(
+            "SELECT count(*) FROM cjena.offer_pack WHERE batch_id = $1", batch_id
+        )
+        if n_packs != pack_expected:
+            raise RuntimeError(
+                f"batch {batch_id}: {n_packs} offer_pack rows inserted, "
+                f"expected {pack_expected}"
             )
         await conn.execute(
             "UPDATE cjena.facts_head SET batch_id = $1 WHERE singleton", batch_id
@@ -644,6 +730,38 @@ def main(argv: list[str] | None = None) -> int:
             "--qwen-verified, --qwen-pass2, --overrides and --pack or --no-pack "
             "(no implicit overlay discovery in production)"
         )
+    if args.prod:
+        # #704: fail closed BEFORE connecting — every required --prod input
+        # must exist, be readable and carry at least one valid row.
+        required = {
+            "--leaf": args.leaf,
+            "--qwen": args.qwen,
+            "--qwen-retry": args.qwen_retry,
+            "--qwen-v4": args.qwen_v4,
+            "--qwen-verified": args.qwen_verified,
+            "--qwen-pass2": args.qwen_pass2,
+            "--overrides": args.overrides,
+        }
+        if not args.no_pack:
+            required["--pack"] = args.pack
+        for flag, path in required.items():
+            if not path.is_file():
+                parser.error(
+                    f"--prod requires an existing readable input {flag}: {path}"
+                )
+            try:
+                text = path.read_text(encoding="utf-8")
+            except OSError as exc:
+                parser.error(f"--prod input {flag} is unreadable: {path} ({exc})")
+            lines = [ln for ln in text.splitlines() if ln.strip()]
+            # a TSV's first line is the header; the JSONL pass-2 file has none.
+            data = lines[1:] if flag != "--qwen-pass2" else lines
+            if not data:
+                parser.error(f"--prod input {flag} has no valid rows: {path}")
+            if flag == "--overrides" and not _read_overrides(path):
+                parser.error(
+                    f"--prod input --overrides has no valid human rows: {path}"
+                )
 
     leaf = args.leaf or JOB / "facts-20261213" / "leaf.tsv"
     base = args.qwen or leaf.with_name("kind_qwen.tsv")
@@ -655,12 +773,15 @@ def main(argv: list[str] | None = None) -> int:
         verified,
         args.qwen_pass2 or verified.with_name("verify-pass2.jsonl"),
     )
-    classified, overrides_applied = _apply_overrides(
-        _read_tsv(leaf),
-        _read_overrides(args.overrides or REPO / "data" / "facts_overrides.tsv"),
+    overrides_map = _read_overrides(
+        args.overrides or REPO / "data" / "facts_overrides.tsv"
     )
+    classified, overrides_applied = _apply_overrides(_read_tsv(leaf), overrides_map)
     classified, qwen_applied, silent_total = _apply_qwen_overlay(classified, overlay)
     rows = merge_facts(classified)
+    if args.prod and not rows:
+        # #704: a prod batch with zero rows would publish an empty active set.
+        parser.error("--prod produced zero product_facts rows from the required inputs")
     pack_rows = (
         []
         if args.no_pack
@@ -676,6 +797,11 @@ def main(argv: list[str] | None = None) -> int:
         "packs": len(pack_rows),
         "qwen_overlay": len(overlay),
         "overrides_applied": overrides_applied,
+        # #706: preserve the overlay/precedence state (which products carry
+        # a qwen overlay / human override decision) in the batch report —
+        # the deferred #625(b) refresh integration consumes it.
+        "overlay_products": sorted(overlay),
+        "override_products": sorted(overrides_map),
         "qwen_applied": qwen_applied,
         "qwen_coverage": (qwen_applied / silent_total) if silent_total else None,
         "conflicts": _conflict_products(classified),
