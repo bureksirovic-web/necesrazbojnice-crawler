@@ -1,0 +1,9 @@
+INFO httpx: HTTP Request: GET https://ljekarne-lepes.hr/robots.txt "HTTP/1.1 200 OK"
+INFO httpx: HTTP Request: GET https://ljekarne-lepes.hr/web/cjenik/34141/ "HTTP/1.1 200 OK"
+INFO httpx: HTTP Request: GET https://ljekarne-lepes.hr/robots.txt "HTTP/1.1 200 OK"
+INFO httpx: HTTP Request: GET https://ljekarne-lepes.hr/web/cjenik/34141/ "HTTP/1.1 200 OK"
+INFO httpx: HTTP Request: GET https://ljekarne-lepes.hr/UserDocsImages/Webcjenici/70300524887_LJEKARNE-LEPES_VELIKO-TRGOVISCE-LJEK-JED-TUH-TOPLICE_101_ROBA_001_20261216_0940.CSV "HTTP/1.1 200 OK"
+INFO crawler.store.lepes: lepes 70300524887-LJEKARNE-LEPES_VELIKO-TRGOVISCE-LJEK-JED-TUH-TOPLICE_101: 6857 products
+INFO crawler.store.cities: Unmapped city 'Tuhelj' (key='tuhelj') -> 'Tuhelj'
+INFO httpx: HTTP Request: GET https://ljekarne-lepes.hr/UserDocsImages/Webcjenici/70300524887_LJEKARNE-LEPES_VELIKO-TRGOVISCE-TRG-S-I-F-TU%C4%90MANA-4_100_ROBA_001_20261216_0733.CSV "HTTP/1.1 200 OK"
+INFO crawler.store.lepes: lepes 70300524887-LJEKARNE-LEPES_VELIKO-TRGOVISCE-TRG-S-I-F-TUĐMANA-4_100: 6776 products
