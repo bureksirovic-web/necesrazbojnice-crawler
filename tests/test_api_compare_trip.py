@@ -205,6 +205,20 @@ def test_candidate_town_without_coords_is_excluded_and_listed(api):
 # ---------------------------------------------------------------------------
 
 
+@pytest.mark.parametrize("amount", [0, -1])
+def test_flag_off_preserves_exact_trip_prices(api, monkeypatch, amount):
+    from service.config import settings
+
+    monkeypatch.setattr(settings, "v2_ean_aliases", False)
+    pool = _rich_pool()
+    pool.prices = [_price(1001, 1, amount)]
+    response = api(pool).get(URL, params={"town": "drenje", "eans": "X"})
+    if amount < 0:
+        assert response.status_code == 400 and "negative" in response.json()["detail"]
+    else:
+        assert response.json()["local"]["single"]["total"] == 0
+
+
 def test_city_lacks_items_reports_missing_and_no_saving(api):
     # Local town: one store carries X, Y and Z (total known).
     # Candidate city: store A carries X, store B carries Y, NOBODY carries Z
