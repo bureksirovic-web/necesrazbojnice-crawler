@@ -158,7 +158,8 @@ def list_date_for(chain: str, day: date) -> date | None:
     Chains without a fallback window crawl `day`. A chain with one (dm)
     crawls the date of the newest list published on or before `day` within
     its window, so its data is stored under the list's own date (issue
-    #722); None when no list is recent enough.
+    #722); None when no list is recent enough or when resolution fails,
+    so a failure never publishes a stale fallback under the run date.
     """
     crawler_cls = CRAWLERS[chain]
     if not getattr(crawler_cls, "FALLBACK_WINDOW_DAYS", 0):
@@ -166,8 +167,8 @@ def list_date_for(chain: str, day: date) -> date | None:
     try:
         return crawler_cls().resolve_list_date(day)
     except Exception as e:
-        logger.warning(f"{chain}: list resolution failed, crawling {day:%Y-%m-%d}: {e}")
-        return day
+        logger.warning(f"{chain}: list resolution failed, skipping import: {e}")
+        return None
 
 
 def count_lines(path: Path) -> int:

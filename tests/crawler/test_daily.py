@@ -334,8 +334,11 @@ class FakeDmCrawler:
     CHAIN = "dm"
     FALLBACK_WINDOW_DAYS = 3
     resolved: date | None = DM_LIST_DAY
+    error: Exception | None = None
 
     def resolve_list_date(self, target: date) -> date | None:
+        if FakeDmCrawler.error is not None:
+            raise FakeDmCrawler.error
         return FakeDmCrawler.resolved
 
 
@@ -345,6 +348,7 @@ def dm_daily(tmp_path: Path, fake_crawler, monkeypatch: pytest.MonkeyPatch) -> P
     monkeypatch.setattr(daily, "EXPECTED", {"dm": (1, 10, 10)})
     monkeypatch.setitem(daily.CRAWLERS, "dm", FakeDmCrawler)
     FakeDmCrawler.resolved = DM_LIST_DAY
+    FakeDmCrawler.error = None
     fake_crawler["dm"] = (1, 10)
     return Paths(tmp_path / "root", DM_RUN_DAY, tmp_path / "public")
 
@@ -387,6 +391,26 @@ def test_dm_no_recent_list_does_nothing(
     assert attempts == {}
     assert "no list within 3 days" in caplog.text
     assert not (dm_daily.root / "data" / "2026-12-20" / "dm").exists()
+    assert not dm_daily.archive.exists()
+
+
+def test_dm_resolution_failure_skips_the_import(
+    dm_daily: Paths, caplog: pytest.LogCaptureFixture
+):
+    """
+    A resolver that throws skips dm for the run instead of falling back to
+    the run date: the Sunday run must not publish the Friday fallback list
+    under Sunday (review of #724, daily.py list_date_for).
+    """
+    caplog.set_level(logging.INFO, logger="crawler.daily")
+    FakeDmCrawler.error = RuntimeError("list feed down")
+
+    attempts = daily.run(dm_daily, ["dm"], force=[])
+
+    assert attempts == {}
+    assert "list resolution failed" in caplog.text
+    assert not (dm_daily.root / "data" / "2026-12-20" / "dm").exists()
+    assert not (dm_daily.root / "data" / "2026-12-18" / "dm").exists()
     assert not dm_daily.archive.exists()
 
 
