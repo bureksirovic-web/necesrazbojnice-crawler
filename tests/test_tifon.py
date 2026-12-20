@@ -9,6 +9,7 @@ adapter's own guarded fetch (robots checked first, 2 s politeness delay).
 """
 
 import datetime
+import re
 from decimal import Decimal
 from urllib.parse import urlsplit
 
@@ -147,6 +148,66 @@ def test_quantity_contradicts_name_pack_size():
     assert by_id["188"].quantity == "3,0000"  # DUREX CLASSIC 3/1, feed 3 KOM
     # SKIPPER 500 KOM: feed 1,0000 KOM contradicts the name count -> name.
     assert by_id["17834"].quantity == "500,0000"
+
+
+def test_no_kept_quantity_contradicts_name_pack_size():
+    # #690 Luna round-2 finding: the full recorded capture must not keep a
+    # "Neto količina" that contradicts the pack size written in the name.
+    # Concrete Luna example: NUTELLA BISCUITS 41,4 g kept as 0,0414 KG —
+    # that is the SAME mass expressed in the feed's unit (41,4 g =
+    # 0,0414 kg), a consistent pass-through, not a wrong pack size.
+    crawler = TifonCrawler()
+    text = open(SAMPLE, encoding="utf-8").read()
+    items = crawler.parse_csv(text, delimiter=";")
+    by_id = {i.product_id: i for i in items}
+    nutella_biscuits = by_id["26730"]
+    assert nutella_biscuits.quantity == "0,0414"
+    assert nutella_biscuits.unit == "KG"
+
+    # Multipack-aware ground truth over every kept row: all "<n>x<m> <unit>"
+    # size tokens in the name must sum (in base units) to the stored size in
+    # the same dimension, within 2 %. Omitted quantities publish no size.
+    tok = re.compile(r"(?:(\d+)\s*[x×]\s*)?(\d+[.,]?\d*)\s*(g|kg|ml|l|gr|kom)\b", re.I)
+    contradictions = []
+    for item in items:
+        quantity = item.quantity.replace(",", ".")
+        if not quantity:
+            continue
+        feed_unit = item.unit.lower()
+        feed_base = float(Decimal(quantity)) * (1000 if feed_unit in ("kg", "l") else 1)
+        total = None
+        family = None
+        mixed = False
+        for m in tok.finditer(item.product):
+            mult = int(m.group(1)) if m.group(1) else 1
+            value = float(m.group(2).replace(",", ".")) * mult
+            unit = m.group(3).lower()
+            fam = (
+                "g"
+                if unit in ("g", "gr", "kg")
+                else ("ml" if unit in ("ml", "l") else "kom")
+            )
+            if family is None:
+                family = fam
+            elif family != fam:
+                mixed = True
+                break
+            base = value * (1000 if unit in ("kg", "l") else 1)
+            total = base if total is None else total + base
+        if mixed or family is None or total is None:
+            continue
+        feed_dim = (
+            "g"
+            if feed_unit in ("kg", "g")
+            else ("ml" if feed_unit in ("l", "ml") else "kom")
+        )
+        if family != feed_dim:
+            continue
+        if abs(total - feed_base) > max(0.02 * max(total, feed_base), 1e-9):
+            contradictions.append(
+                (item.product_id, item.product, item.quantity, item.unit)
+            )
+    assert not contradictions, contradictions
 
 
 def test_ne_row_with_sale_name_stays_unspecial():
