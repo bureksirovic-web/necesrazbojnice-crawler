@@ -78,8 +78,15 @@ class InjectTimeoutDB:
     of the same request for the wrong reason.
     """
 
-    def __init__(self, real, dsn, *, fail_history=False,
-                 fail_current_prices=False, other_error=None):
+    def __init__(
+        self,
+        real,
+        dsn,
+        *,
+        fail_history=False,
+        fail_current_prices=False,
+        other_error=None,
+    ):
         self._real = real
         self._dsn = dsn
         self.fail_history = fail_history
@@ -233,8 +240,7 @@ def _get_detail(client, ean):
 
 def _chains_without_akcija(body):
     return [
-        {k: v for k, v in chain.items() if k != "akcija"}
-        for chain in body["chains"]
+        {k: v for k, v in chain.items() if k != "akcija"} for chain in body["chains"]
     ]
 
 
@@ -278,9 +284,10 @@ def test_history_timeout_degrades_to_200_with_no_history_annotations(
         nohist = _get_detail(nohist_client, EAN_NO_HISTORY).json()
 
     with caplog.at_level(logging.WARNING, logger="service.routers.v2"):
-        with _detail_client(
-            seeded_pg, monkeypatch, fail_history=True
-        ) as (client, calls):
+        with _detail_client(seeded_pg, monkeypatch, fail_history=True) as (
+            client,
+            calls,
+        ):
             r = _get_detail(client, EAN_HISTORY)
 
     assert r.status_code == 200, r.text
@@ -305,8 +312,7 @@ def test_history_timeout_degrades_to_200_with_no_history_annotations(
     warns = [
         rec
         for rec in caplog.records
-        if rec.levelno == logging.WARNING
-        and "history_read_timeout" in rec.getMessage()
+        if rec.levelno == logging.WARNING and "history_read_timeout" in rec.getMessage()
     ]
     assert len(warns) == 1, [rec.getMessage() for rec in warns]
     msg = warns[0].getMessage()
@@ -325,9 +331,10 @@ def test_current_price_timeout_still_500(seeded_pg, monkeypatch):
     """The degrade is ONLY the history/annotation read: a cancellation on
     the current-price read (_latest_prices) must still surface as 500 —
     never a guessed price."""
-    with _detail_client(
-        seeded_pg, monkeypatch, fail_current_prices=True
-    ) as (client, calls):
+    with _detail_client(seeded_pg, monkeypatch, fail_current_prices=True) as (
+        client,
+        calls,
+    ):
         r = _get_detail(client, EAN_HISTORY)
     assert r.status_code == 500, (r.status_code, r.text)
     assert calls == ["current_prices"]
@@ -338,9 +345,10 @@ def test_genuine_error_on_history_read_still_500(seeded_pg, monkeypatch):
     cancellation: a genuine backend failure on the history read must still
     surface as 500, not be swallowed into a degraded 200."""
     err = PostgresError("simulated backend failure")
-    with _detail_client(
-        seeded_pg, monkeypatch, fail_history=True, other_error=err
-    ) as (client, calls):
+    with _detail_client(seeded_pg, monkeypatch, fail_history=True, other_error=err) as (
+        client,
+        calls,
+    ):
         r = _get_detail(client, EAN_HISTORY)
     assert r.status_code == 500, (r.status_code, r.text)
     assert calls == ["history"]
