@@ -1,5 +1,37 @@
 #464b unresolved branches (coords left blank, #93: never invented):
 
+talan P-5, Trg slobode 1, 42000 Varaždin — coords left blank (#700):
+the saved Nominatim hit osm node 13233284774 ("Adiva Lekarna, 1, Trg
+slobode, ... Varaždin ... 42000", talan/nominatim-P-5.json) is
+addresstype=amenity, place_rank=30 — street quality under the
+geocoder_client._quality contract (exact requires addresstype=house),
+not exact-house evidence. Branch identity is also unproven: the
+census's "Ljekarna Adiva" (owner Ljekarne Talan) is at Cvjetna cesta
+9 (row 10712), not Trg slobode 1, and the census Trg slobode 1 rows
+carry no coords/osm_id. Rejected under the same exact-house rule that
+rejected PJ-01/PJ-02/PJ-03.
+
+skupnjak PJ-01, Frana Supila 50, 42000 Varaždin — Nominatim returns only
+road-level hits ("Ulica Frana Supila", osm 365609205/365609211, no house
+number, zip 42104 diverges from the census 42000). Street-only, rejected.
+
+skupnjak PJ-02, Zagrebačka 13, 42000 Varaždin — two independent reasons
+to leave the coordinates blank (they were briefly filled from the census
+node and are now reverted):
+1. The census osm_id n14382708461 does not resolve to this house: the
+   node carries house 94, zip 42104 — not Zagrebačka 13 / 42000.
+2. The saved Nominatim hit (skupnjak/nominatim-PJ-02.json, way
+   277854142) does carry "13, Zagrebačka ulica" in its display_name,
+   but it is addresstype=building, place_rank=30 — a building hit, not
+   exact house-level evidence, so it is rejected under the #464
+   exact-house rule (same rule that rejected the road-level PJ-01/PJ-03
+   hits; a building centroid is not a house point).
+
+skupnjak PJ-03, Koprivnička 78/A, 42203 Šemovec (Općina Trnovec Bartolovečki) —
+Nominatim returns only road-level hits on "Koprivnička ulica, Šemovec"
+(osm 1580136115/1000448070/1000448072), no house number. Luna #570
+decision: Koprivnička 78/A-style hits without the house number stay blank.
+
 dvorzak 007, Gandhijeva 3, 10090 Zagrebsusedgrad (Gajnice) — Nominatim
 returns zero candidates in the Croatia bbox for the published address
 (evidence/pharmacy-geo-464b/dvorzak/nominatim-007.json: []). No OSM

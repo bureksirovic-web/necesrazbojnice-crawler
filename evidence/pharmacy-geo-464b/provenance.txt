@@ -1,3 +1,31 @@
+#464b appended rows (enrichment/stores.csv ids 10712-10716), appended 2026-12-17:
+
+10712,talan,P-6,Cvjetna cesta 9,Zagreb,10000,45.792175,15.962386 — census
+  (pharmacies-20261211: Ljekarna Adiva, osm_id n1669007147); street/number/
+  locality confirmed against Nominatim amenity hit osm 1669007147 "Ljekarna
+  Adiva, 9, Cvjetna cesta, ... Zagreb" (nominatim-P-6.json).
+10713,talan,P-5,Trg slobode 1,Varaždin,42000,,, — blank, see
+  unresolved.txt (#700): the saved Nominatim hit osm node 13233284774
+  "Adiva Lekarna, 1, Trg slobode, ... Varaždin ... 42000" is
+  addresstype=amenity, place_rank=30 — street quality under
+  geocoder_client._quality, not exact-house evidence — and the census's
+  "Ljekarna Adiva" is at Cvjetna cesta 9 (row 10712), not Trg slobode 1,
+  so the branch identity is unproven. The census Trg slobode 1 rows
+  carry no coords/osm_id.
+10714,skupnjak,PJ-01,Frana Supila 50,Varaždin,42000,,, — blank, see unresolved.txt.
+10715,skupnjak,PJ-02,Zagrebačka 13,Varaždin,42000,,, — blank, see
+  unresolved.txt: census node n14382708461 is house 94/42104 (not this
+  house), and the saved Nominatim way 277854142 is building-level
+  (addresstype=building, place_rank=30), not exact house-level evidence.
+10716,skupnjak,PJ-03,Koprivnička 78/A,Trnovec Bartolovečki,42203,,, — blank,
+  see unresolved.txt (Luna #570: no-house-number hits stay blank).
+
+Staging measurements (evidence/pharmacy-geo-464b/<chain>/counts.txt, exit 0):
+  talan:    2026-12-17 run, 2026-12-17 published files:
+            n_stores=2 n_products=1428 n_prices=2856
+  skupnjak: 2026-12-18 run, 2026-12-18 published files:
+            n_stores=3 n_products=13968 n_prices=17423
+
 #464b (lane/qwen-crawler-464b) provenance — lepes + dvorzak only:
 
 10717,dvorzak,007,pharmacy,Gandhijeva 3,Zagrebsusedgrad,10090,,, — blank
