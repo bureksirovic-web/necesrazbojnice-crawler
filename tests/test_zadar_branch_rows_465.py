@@ -1,4 +1,4 @@
-"""#465 Ljekarna Zadar branch rows (lane qwen-crawler-465, red batch).
+"""#465 Ljekarna Zadar branch rows (lane qwen-crawler-465).
 
 Binding acceptance rules from the ENRICHED guide, all offline:
 
@@ -12,8 +12,8 @@ Binding acceptance rules from the ENRICHED guide, all offline:
    (lat 42.4-46.6, lon 13.4-19.5, geo-177 contract); 011 and 021 stay
    blank (#93: never invented); the row set is nonempty (not vacuous).
 4. crawler.cli.daily.EXPECTED["zadar"] equals the measured counts line
-   in evidence/zadar-465/counts.txt (intentionally absent in this red
-   batch — the missing file is the expected red failure).
+   in evidence/zadar-465/counts.txt (committed from the 2026-12-20
+   staging run).
 
 No network, no geocoding: the only inputs are the captured fixtures.
 """
@@ -21,6 +21,7 @@ No network, no geocoding: the only inputs are the captured fixtures.
 import csv
 import datetime
 import importlib.util
+import io
 import re
 from pathlib import Path
 
@@ -167,8 +168,8 @@ def test_product_join_gates_two_way_identity():
 
 def test_expected_zadar_matches_counts_file():
     """EXPECTED["zadar"] equals the measured counts line in
-    evidence/zadar-465/counts.txt. The file is intentionally absent in
-    this red batch, so the read failing is the expected red state."""
+    evidence/zadar-465/counts.txt. The file is committed from the
+    2026-12-20 staging run; a mismatch fails here."""
     text = COUNTS_TXT.read_text(encoding="utf-8")
     m = re.search(
         r"n_stores=(\d+) n_products\(distinct sifra\)=(\d+) "
@@ -215,3 +216,219 @@ def test_counts_recomputed_from_per_branch_export():
     assert kept_sum == n_prices, (
         f"sum of per-branch kept rows {kept_sum} != n_prices {n_prices}"
     )
+
+
+# --- offline staging-script integration (review round 2) ------------------
+
+ZADAR_433 = ROOT / "evidence" / "zadar-433"
+FEED_URL = ZadarCrawler.BASE_URL + "/cjenik/feed/proizvodi-{code}-latest.csv"
+ROBOTS_TXT = (ZADAR_433 / "robots-live.txt").read_text(encoding="utf-8")
+FEEDS = {
+    code: (ZADAR_433 / f"proizvodi-{code}-latest.csv").read_text(encoding="utf-8-sig")
+    for code in EXPECTED_CODES
+}
+STAGING_DATE = "2026-12-12"
+COUNTS_LINE_RE = (
+    r"n_stores=(\d+) n_products\(distinct sifra\)=(\d+) "
+    r"n_prices\(rows kept\)=(\d+)"
+)
+
+
+def _offline_pages(index_html: str | None = None) -> dict[str, str]:
+    """The captured zadar-433 robots, index and all nine feed CSVs keyed by
+    the URLs the staging script and the adapter request."""
+    pages = {
+        f"{ZadarCrawler.BASE_URL}/robots.txt": ROBOTS_TXT,
+        ZadarCrawler.INDEX_URL: (
+            index_html
+            if index_html is not None
+            else INDEX_HTML.read_text(encoding="utf-8")
+        ),
+    }
+    for code, text in FEEDS.items():
+        pages[FEED_URL.format(code=code)] = text
+    return pages
+
+
+def _fake_fetch(pages: dict[str, str]):
+    """A class-level fetch_text replacement dispatching on the URL (the
+    test_pharmacy_branch_rows_464 pattern): the crawler instances
+    crawl_chain builds inside the production path are mocked too."""
+
+    def fetch(self, url, **kwargs):
+        if url not in pages:
+            raise OSError(f"unexpected URL requested: {url}")
+        return pages[url]
+
+    return fetch
+
+
+def _run_staging(tmp_path, monkeypatch, index_html: str | None = None):
+    monkeypatch.setattr(
+        ZadarCrawler, "fetch_text", _fake_fetch(_offline_pages(index_html))
+    )
+    monkeypatch.setattr(ZadarCrawler, "REQUEST_DELAY", 0.0)
+    scratch_dir = tmp_path / "scratch"
+    out = tmp_path / "out"
+    rc = scratch.main(
+        ["--date", STAGING_DATE, "--scratch", str(scratch_dir), "--out", str(out)]
+    )
+    return rc, scratch_dir, out
+
+
+def test_staging_replay_recomputes_counts_from_raw_exports(tmp_path, monkeypatch):
+    """Offline integration regression (review round 2, finding 1): the
+    staging script's main() runs end-to-end against the captured zadar-433
+    index and the nine captured feed CSVs (class-level fetch_text mock;
+    the production crawl_chain + ChainWriter export runs for real into
+    --scratch). The counts are then RECOMPUTED from the raw exports and
+    the captured feeds themselves — not from the script-generated
+    per-branch.tsv/counts.txt summaries the old test read: per-branch raw
+    feed rows == published Stavaka == kept == positive, the kept sum ==
+    n_prices, and the distinct product count recomputed both from the raw
+    products.csv and from the feeds' sifra_robe column == n_products.
+    Reverting the main() gate calls to the new gates (branch_row_gates /
+    product_join_gates wiring) keeps the helper tests green; this test
+    fails when the raw exports stop carrying the recomputed numbers."""
+    rc, scratch_dir, out = _run_staging(tmp_path, monkeypatch)
+    assert rc == 0, "the offline replay of the captured run must pass every gate"
+    chain_dir = scratch_dir / "staging" / STAGING_DATE / "zadar"
+
+    # Raw feed rows per branch, recomputed from the captured feeds.
+    raw_rows = {code: scratch.raw_feed_row_count(text) for code, text in FEEDS.items()}
+    # Published Stavaka per branch, recomputed from the captured index.
+    published = scratch.index_stavaka(
+        INDEX_HTML.read_text(encoding="utf-8"), ZadarCrawler()
+    )
+    assert set(published) == EXPECTED_CODES
+    for code in EXPECTED_CODES:
+        assert published[code] == raw_rows[code], (
+            f"{code}: published Stavaka {published[code]} != raw feed rows {raw_rows[code]}"
+        )
+
+    # kept/positive recomputed from the RAW prices.csv export.
+    kept, positive, seen = scratch.per_branch_price_counts(
+        chain_dir / "prices.csv", tuple(sorted(EXPECTED_CODES))
+    )
+    assert seen == set(EXPECTED_CODES)
+    for code in EXPECTED_CODES:
+        assert kept[code] == raw_rows[code], f"{code}: kept != raw feed rows"
+        assert positive[code] == kept[code], f"{code}: positive != kept"
+
+    # Distinct product IDs recomputed from the RAW products.csv export and
+    # from the captured feeds' sifra_robe column (the adapter maps
+    # product_id <- sifra_robe, required).
+    with open(chain_dir / "products.csv", newline="", encoding="utf-8") as f:
+        product_rows = list(csv.DictReader(f))
+    product_ids = {r["product_id"] for r in product_rows}
+    assert len(product_ids) == len(product_rows), (
+        "products.csv must carry one row per product_id"
+    )
+    feed_sifra: set[str] = set()
+    for text in FEEDS.values():
+        feed_sifra.update(
+            r["sifra_robe"] for r in csv.DictReader(io.StringIO(text), delimiter=";")
+        )
+    assert feed_sifra == product_ids, (
+        "products.csv product_ids != the feeds' distinct sifra_robe"
+    )
+
+    # The script-generated counts.txt must equal the recomputation.
+    m = re.search(COUNTS_LINE_RE, (out / "counts.txt").read_text(encoding="utf-8"))
+    assert m, "no counts line in counts.txt"
+    n_stores, n_products, n_prices = (int(g) for g in m.groups())
+    assert n_stores == len(EXPECTED_CODES)
+    assert n_products == len(product_ids) == len(feed_sifra), (
+        f"n_products {n_products} != recomputed distinct product count "
+        f"{len(product_ids)}"
+    )
+    assert (
+        n_prices
+        == sum(raw_rows.values())
+        == sum(kept.values())
+        == sum(positive.values())
+    ), f"n_prices {n_prices} != recomputed row sums"
+
+
+def test_staging_replay_dropped_feed_row_blocks(tmp_path, monkeypatch):
+    """Negative case (finding 1): serving the 019 feed with its last data
+    row dropped must fail the run closed — gate 7 compares the RAW feed
+    rows against the published Stavaka (3.845), so 3,844 served rows fail
+    even though the crawl keeps every row it was served, and no counts
+    are reported."""
+    pages = _offline_pages()
+    feed_url = FEED_URL.format(code="019")
+    records = list(csv.reader(io.StringIO(pages[feed_url]), delimiter=";"))
+    assert len(records) == 3846, f"captured 019 feed shape changed: {len(records)}"
+    buf = io.StringIO()
+    csv.writer(buf, delimiter=";").writerows(records[:-1])
+    pages[feed_url] = buf.getvalue()
+    monkeypatch.setattr(ZadarCrawler, "fetch_text", _fake_fetch(pages))
+    monkeypatch.setattr(ZadarCrawler, "REQUEST_DELAY", 0.0)
+    scratch_dir = tmp_path / "scratch"
+    out = tmp_path / "out"
+    rc = scratch.main(
+        ["--date", STAGING_DATE, "--scratch", str(scratch_dir), "--out", str(out)]
+    )
+    assert rc == 1, "a dropped feed row must block the run"
+    blocked = (out / "BLOCKED.txt").read_text(encoding="utf-8")
+    assert "019" in blocked and "raw feed rows 3844" in blocked, blocked
+    assert not (out / "counts.txt").exists(), "counts reported despite the blocked run"
+
+
+def test_staging_replay_unused_product_blocks(tmp_path, monkeypatch):
+    """Negative case (finding 1): an exported products.csv row that no
+    prices.csv row references (an unused product) must fail gate 10 even
+    when the crawl/count totals agree — the run blocks with the unused
+    product_id named, and no counts are reported."""
+    real_crawl_chain = scratch.crawl_chain
+
+    def crawl_with_unused_product(chain, date, path):
+        result = real_crawl_chain(chain, date, path)
+        products_csv = path / "products.csv"
+        with open(products_csv, newline="", encoding="utf-8") as f:
+            rows = list(csv.reader(f))
+        rows.append(["UNUSED-465", "", "Unused product", "", "", "", ""])
+        with open(products_csv, "w", newline="", encoding="utf-8") as f:
+            csv.writer(f).writerows(rows)
+        result.n_products += 1  # the totals must agree for gate 10 to be the failure
+        return result
+
+    monkeypatch.setattr(scratch, "crawl_chain", crawl_with_unused_product)
+    monkeypatch.setattr(ZadarCrawler, "fetch_text", _fake_fetch(_offline_pages()))
+    monkeypatch.setattr(ZadarCrawler, "REQUEST_DELAY", 0.0)
+    scratch_dir = tmp_path / "scratch"
+    out = tmp_path / "out"
+    rc = scratch.main(
+        ["--date", STAGING_DATE, "--scratch", str(scratch_dir), "--out", str(out)]
+    )
+    assert rc == 1, "an unused product must block the run"
+    blocked = (out / "BLOCKED.txt").read_text(encoding="utf-8")
+    assert "UNUSED-465" in blocked, blocked
+    assert not (out / "counts.txt").exists(), "counts reported despite the blocked run"
+
+
+def test_staging_replay_duplicate_index_row_blocks(tmp_path, monkeypatch):
+    """Review round 2, finding 2 (fail-open data-safety gate): the adapter's
+    get_index_page keeps the FIRST row per duplicate code while the
+    staging script's index_stavaka dict is last-wins, so an index carrying
+    the 019 branch twice — Stavaka "1" then "3.845" — validated against
+    the SECOND count (3.845, matching the normal 3,845-row feed) while
+    the crawl used the FIRST row, and the run stayed green (the entries
+    loop's duplicate check never fired: the adapter had already deduped).
+    The duplicate must now fail the run closed, counted BEFORE the
+    first-wins dedup."""
+    html = INDEX_HTML.read_text(encoding="utf-8")
+    pos = html.index("proizvodi-019-latest.csv")
+    start = html.rindex("<tr>", 0, pos)
+    end = html.index("</tr>", pos) + len("</tr>")
+    row = html[start:end]
+    assert '<td class="lj-cj-broj">3.845</td>' in row, "019 row shape changed"
+    first = row.replace(
+        '<td class="lj-cj-broj">3.845</td>', '<td class="lj-cj-broj">1</td>'
+    )
+    dup_html = html[:start] + first + row + html[end:]
+    rc, _scratch_dir, out = _run_staging(tmp_path, monkeypatch, index_html=dup_html)
+    assert rc == 1, "a duplicated index row must block the run"
+    blocked = (out / "BLOCKED.txt").read_text(encoding="utf-8")
+    assert "019" in blocked and "duplicate" in blocked.lower(), blocked

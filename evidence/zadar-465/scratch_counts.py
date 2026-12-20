@@ -40,7 +40,11 @@ Gates (all fail closed, each failure writes a BLOCKED report under --out):
      allow-all runtime behaviour);
   3. the live index publishes exactly the codes
      011,019,021,027,035,051,060,078,094 (links validated by the adapter's
-     _csv_link), each with a parsable published "Stavaka" count;
+     _csv_link), each with a parsable published "Stavaka" count, and no
+     code appears on more than one index row — the raw rows are counted
+     BEFORE the adapter's first-wins dedup, so a duplicated branch row
+     fails closed instead of validating against whichever row's count
+     happened to survive;
   4. crawl_chain wrote raw stores/products/prices CSVs (count_rows not
      None) and did not raise;
   5. count_rows equals the crawl_chain CrawlResult counters;
@@ -128,15 +132,7 @@ def index_stavaka(html: str, crawler: ZadarCrawler) -> dict[str, int | None]:
         raise ValueError(f"no {ZadarCrawler.TABLE_SELECTOR} table in the index page")
     out: dict[str, int | None] = {}
     for row in table.select("tbody tr"):
-        link_code: str | None = None
-        for link in row.select("a[href]"):
-            url = crawler._csv_link(str(link["href"]))
-            if url is None:
-                continue
-            match = FEED_PATTERN.match(urlsplit(url).path)
-            if match is not None and match.group(1) is not None:
-                link_code = match.group(1)
-                break
+        link_code = row_feed_code(row, crawler)
         if link_code is None:
             continue
         cell = row.find("td", class_="lj-cj-broj")
@@ -145,6 +141,45 @@ def index_stavaka(html: str, crawler: ZadarCrawler) -> dict[str, int | None]:
             continue
         out[link_code] = parse_stavaka(cell.get_text(strip=True))
     return out
+
+
+def row_feed_code(row: Tag, crawler: ZadarCrawler) -> str | None:
+    """The branch code of one index row's validated CSV feed link, or None
+    when the row carries no adapter-validated feed link."""
+    for link in row.select("a[href]"):
+        url = crawler._csv_link(str(link["href"]))
+        if url is None:
+            continue
+        match = FEED_PATTERN.match(urlsplit(url).path)
+        if match is not None and match.group(1) is not None:
+            return match.group(1)
+    return None
+
+
+def index_code_multiplicity(html: str, crawler: ZadarCrawler) -> dict[str, int]:
+    """
+    Branch code -> how many index rows carry its validated CSV feed link,
+    counted BEFORE any deduplication.
+
+    The adapter's get_index_page keeps only the FIRST row per duplicate
+    code (first-wins dedup in crawler/store/zadar.py), so a duplicated
+    branch row never appears twice in its entries: the crawl uses the
+    first row, while index_stavaka's last-wins dict can report the second
+    row's published count. Counting the raw rows here lets the duplicate
+    fail the run closed (gate 3) instead of silently validating against
+    whichever count survived the two different dedups.
+    """
+    soup = BeautifulSoup(html, "html.parser")
+    table = soup.select_one(ZadarCrawler.TABLE_SELECTOR)
+    if table is None:
+        raise ValueError(f"no {ZadarCrawler.TABLE_SELECTOR} table in the index page")
+    counts: dict[str, int] = {}
+    for row in table.select("tbody tr"):
+        code = row_feed_code(row, crawler)
+        if code is None:
+            continue
+        counts[code] = counts.get(code, 0) + 1
+    return counts
 
 
 def read_csv_rows(path: Path) -> list[dict[str, str]]:
@@ -335,6 +370,20 @@ def main(argv: list[str]) -> int:
         listed[store.store_id] = (url, store.name, published)
     if sorted(listed) != sorted(CODES):
         failures.append(f"index codes {sorted(listed)} != required {sorted(CODES)}")
+    # Gate 3 (duplicates counted BEFORE the adapter's first-wins dedup):
+    # get_index_page keeps only the first row per duplicate code, so its
+    # entries can never show a duplicate and the check above never fires;
+    # the raw index rows are counted here instead. Without this, an index
+    # row duplicated with a different published Stavaka validated against
+    # the last-wins count (index_stavaka) while the crawl used the first
+    # row, and the run stayed green.
+    multiplicity = index_code_multiplicity(html, crawler)
+    duplicated_codes = sorted(code for code, n in multiplicity.items() if n > 1)
+    if duplicated_codes:
+        failures.append(
+            f"duplicate branch codes on the index (counted before dedup): "
+            f"{duplicated_codes}"
+        )
     stavaka = index_stavaka(html, crawler)
     for code in CODES:
         if code not in stavaka:
