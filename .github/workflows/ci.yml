@@ -39,6 +39,11 @@ on:
     branches: ["main"]
   pull_request:
     branches: ["main"]
+  workflow_dispatch:
+    # Manual re-run on a branch ref (PR #680 review round: pull_request events
+    # stopped queueing runs for this PR after 2026-12-20T17:03Z, so the lane
+    # dispatches `gh workflow run ci.yml --ref <branch>` to get exact-head
+    # check runs). Trigger only; job behavior is unchanged.
   schedule:
     # Nightly grocery-scope parity (grocery-scope-parity job): compares web
     # main's ops/oracle/grocery_chains.json with the committed fixture.
