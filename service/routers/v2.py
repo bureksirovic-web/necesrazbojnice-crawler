@@ -5223,6 +5223,21 @@ async def staples(
         raise HTTPException(
             status_code=503, detail="Staple price search timed out"
         ) from exc
+    except (UndefinedTableError, InsufficientPrivilegeError):
+        # Databases without the product-facts view (CI test DBs): keep the
+        # name-based pre-filter and let the Python reviewed-pack check below
+        # stay authoritative, mirroring the search path's fallback.
+        row = (
+            await _v2db().fetch(
+                sql.replace(_REVIEWED_WHOLESALE_SQL, "NULL"),
+                *args,
+                set_config=(
+                    *_SEARCH_FUZZY_CONFIG,
+                    ("jit", "off"),
+                    ("plan_cache_mode", "force_generic_plan"),
+                ),
+            )
+        )[0]
 
     products = [
         dict(zip(_STAPLE_PRODUCT_FIELDS, product, strict=True))

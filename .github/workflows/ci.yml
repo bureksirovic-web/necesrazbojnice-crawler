@@ -226,12 +226,17 @@ jobs:
           Q -d cjena_api_test -c "GRANT CONNECT ON DATABASE cjena_api_test TO cjena_rw; GRANT USAGE ON SCHEMA public TO cjena_rw; GRANT SELECT, INSERT, UPDATE, DELETE, TRUNCATE ON ALL TABLES IN SCHEMA public TO cjena_rw; GRANT USAGE, SELECT, UPDATE ON ALL SEQUENCES IN SCHEMA public TO cjena_rw; GRANT USAGE ON SCHEMA cjena TO cjena_rw; GRANT SELECT, INSERT, UPDATE, DELETE ON cjena.fold_runs TO cjena_rw; GRANT SELECT, INSERT, UPDATE ON cjena.chain_latest_price TO cjena_rw; ALTER DEFAULT PRIVILEGES FOR ROLE postgres IN SCHEMA public GRANT SELECT, INSERT, UPDATE, DELETE, TRUNCATE ON TABLES TO cjena_rw; ALTER DEFAULT PRIVILEGES FOR ROLE postgres IN SCHEMA public GRANT USAGE, SELECT, UPDATE ON SEQUENCES TO cjena_rw"
           Q -d cjena_register_test -c "GRANT CONNECT ON DATABASE cjena_register_test TO cjena_reg; GRANT USAGE ON SCHEMA public TO cjena_reg; GRANT INSERT, SELECT ON TABLE public.users TO cjena_reg; GRANT USAGE ON SEQUENCE public.users_id_seq TO cjena_reg"
 
-          # Apply the production migration to the seeded databases once the
-          # restricted reader and importer roles exist.
+          # Apply the production migrations to the seeded databases once the
+          # restricted reader and importer roles exist. product_facts adds
+          # cjena.offer_pack_active / product_facts_active (the #679 reviewed-
+          # pack pre-filter reads them); product_equiv grants cjena_ro SELECT
+          # on both views.
           for db in cjena_api_test cjena; do
             Q -d "$db" -f service/db/migrations/2026-12-10_current_store_prices.sql
+            Q -d "$db" -f service/db/migrations/2026-12-13_product_facts.sql
+            Q -d "$db" -f service/db/migrations/2026-12-16_product_equiv.sql
           done
-          echo "current_store_prices projection migrated"
+          echo "current_store_prices + product_facts + product_equiv migrated"
 
           # 4b) crawler#645: the stage-2 exact-EAN cart oracle seed slice
           #     (towns djakovo/zagreb/gornji-bogicevci + the 18 fixture EANs,

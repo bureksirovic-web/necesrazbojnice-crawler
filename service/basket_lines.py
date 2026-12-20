@@ -944,7 +944,9 @@ class RetailEligibility:
         wholesale or conditional), read from the one decider."""
         return self.decide(row)[1] or "stale"
 
-    def decide(self, row: dict[str, Any]) -> tuple[dict[str, Any] | None, str | None]:
+    def decide(
+        self, row: dict[str, Any]
+    ) -> tuple[dict[str, Any], None] | tuple[None, str]:
         """The single eligibility rule: (quote, None) or (None, reason)."""
         observed = row.get("price_date")
         if (
@@ -1470,7 +1472,9 @@ def _evaluate_line_candidates(
     for row in price_rows:
         quote, reason = eligible.decide(row)
         if quote is None:
-            rejected.append((row, reason))
+            # decide() always pairs a None quote with a literal reason; the
+            # `or` only satisfies ty's union-tuple narrowing.
+            rejected.append((row, reason or "stale"))
         else:
             quotes.append(quote)
     price_rows = quotes
