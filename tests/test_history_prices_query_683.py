@@ -18,8 +18,10 @@ Pinned here, no-DB for the shape and against the scratch cjena_api_test DB
 2. All five parameters keep their exact slots and semantics: $1 listing
    ids, $2/>= date window start, $3/< date window end, $4 store filter
    (NULL = all), $5 availability flag.
-3. EXPLAIN on the scratch DB uses the unique key index, not the
-   price_date-leading one.
+3. EXPLAIN on the scratch DB uses the unique key index on the PROD-SHAPED
+   query (non-NULL store filter, the town request #683 timed out on); on a
+   small homogeneous scratch DB the planner only commits to the descent
+   under that filter.
 4. The rewritten query returns EXACTLY the same rows as the legacy ANY()
    read (EXCEPT ALL symmetric, both store-filter branches), with duplicate
    $1 ids deduplicated like ANY() did.
@@ -89,14 +91,35 @@ def test_history_prices_sql_is_lateral_descent_of_unique_index():
 
 
 def test_history_prices_explains_unique_index_descent(v2_dsn):
-    """Plan proof on the scratch DB: the formatted read plans through
-    prices_chain_product_id_store_id_price_date_key, not the price_date-
+    """Plan proof on the scratch DB, PROD-SHAPED: the request that hit the
+    timeout (#683) was /v2/products/<ean>/?town=..., so $4 carries the
+    town's NON-NULL store filter. On a small homogeneous scratch DB the
+    planner only commits to the unique-key descent under that filter;
+    with $4=NULL it takes a cheaper seq/date-index scan shape (measured
+    on a 2,088-row scratch DB), which is why the prod-shaped query — not
+    the $4=NULL one — is pinned here. The prod-shaped EXPLAIN (store
+    filter, same window/ids) descends
+    prices_chain_product_id_store_id_price_date_key, never the price_date-
     leading idx_prices_price_date_chain_product."""
+    store_rows = asyncio.run(
+        _fetch(
+            v2_dsn,
+            "SELECT store_id FROM public.prices"
+            " WHERE chain_product_id = ANY($1::int[])"
+            "   AND price_date >= $2::date AND price_date < $3::date"
+            " GROUP BY store_id ORDER BY store_id LIMIT 2",
+            [171833, 176416],
+            date(2026, 12, 5),
+            date(2026, 12, 17),
+        )
+    )
+    assert store_rows, "scratch window carries no stores to filter on"
+    store_filter = "ARRAY[" + ",".join(str(r["store_id"]) for r in store_rows) + "]"
     sql = "EXPLAIN " + _formatted_history_sql().replace(
         "$1::int[]", "ARRAY[171833,176416]::int[]"
     ).replace("$2::date", "DATE '2026-12-05'").replace(
         "$3::date", "DATE '2026-12-17'"
-    ).replace("$4::int[]", "NULL::int[]").replace("$5::bool", "true")
+    ).replace("$4::int[]", f"{store_filter}::int[]").replace("$5::bool", "true")
     rows = asyncio.run(_fetch(v2_dsn, sql))
     plan = "\n".join(r["QUERY PLAN"] for r in rows)
     assert "prices_chain_product_id_store_id_price_date_key" in plan, (
@@ -114,11 +137,32 @@ def test_history_prices_rows_identical_to_legacy_read(v2_dsn):
     legacy = _LEGACY_HISTORY_PRICES_SQL
     new = _formatted_history_sql()
     ids = [171833, 176416]
+    # Both store-filter branches of the docstring claim: $4=NULL (no town)
+    # AND a NON-NULL store list (the town-shaped request #683 timed out
+    # on). The store list comes from the scratch DB itself, so the filtered
+    # branch always carries rows to compare.
+    store_rows = asyncio.run(
+        _fetch(
+            v2_dsn,
+            "SELECT store_id FROM public.prices"
+            " WHERE chain_product_id = ANY($1::int[])"
+            "   AND price_date >= $2::date AND price_date < $3::date"
+            " GROUP BY store_id ORDER BY store_id",
+            ids,
+            date(2026, 12, 5),
+            date(2026, 12, 17),
+        )
+    )
+    assert store_rows, "scratch window carries no stores to filter on"
+    filtered_stores = [r["store_id"] for r in store_rows[:2]]
     params_cases = [
         # (store filter, availability) -> (legacy args, new args)
         (None, True),
         (None, False),
+        (filtered_stores, True),
+        (filtered_stores, False),
     ]
+    unfiltered_counts: dict[bool, int] = {}
     for store_ids, unavailable in params_cases:
         old_rows = asyncio.run(
             _fetch(
@@ -152,6 +196,22 @@ def test_history_prices_rows_identical_to_legacy_read(v2_dsn):
         assert sorted(map(key, old_rows)) == sorted(map(key, new_rows)), (
             f"row sets differ for store_ids={store_ids}, unavailable={unavailable}"
         )
+        if store_ids is None:
+            unfiltered_counts[unavailable] = len(old_rows)
+        else:
+            # The filtered branch must actually filter: every returned row
+            # is in the list, and the list is a strict subset of the
+            # unfiltered history (the window spans more stores).
+            assert all(r["store_id"] in store_ids for r in old_rows), (
+                f"store filter leaked rows outside {store_ids}"
+            )
+            if len(store_rows) > len(filtered_stores):
+                # Only meaningful when the window spans more stores than
+                # the filter; a two-store window is the full history.
+                assert len(old_rows) < unfiltered_counts[unavailable], (
+                    f"store filter {store_ids} returned the full history "
+                    f"({len(old_rows)} rows) — branch not filtering"
+                )
     # Duplicate $1 ids: ANY($1) deduplicated; the unnest read must too.
     dup_rows = asyncio.run(
         _fetch(

@@ -386,3 +386,33 @@ def test_detail_404_for_unknown_ean(client_factory):
     # product=None makes fetchrow return None -> 404 before any other query
     r = client_factory(db).get("/v2/products/0000000000000/")
     assert r.status_code == 404
+
+
+def test_history_timeout_degrades_verdict_not_500(client_factory):
+    """#683 part 2 (S3): the own-history fetch inside
+    _build_products_response can exceed the ro pool's 2 s statement_timeout
+    on a cold cache (prod 2026-12-17: Dukat 3850102230044 -> 500). The
+    cancellation must degrade the akcija verdict — the honest
+    insufficient-history answer the depth gate gives for an empty history —
+    never escape as HTTP 500, the same way the search endpoint's
+    QueryCanceledError blocks degrade (cjena-hr#1210)."""
+    from asyncpg import QueryCanceledError
+
+    class HistoryTimeoutDB(FakeDB):
+        async def fetch(self, sql, *args, set_config=()):
+            if "p.price_date >= $2::date" in sql:
+                raise QueryCanceledError("canceling statement due to statement timeout")
+            return await super().fetch(sql, *args, set_config=set_config)
+
+    db = HistoryTimeoutDB(
+        product=PRODUCT,
+        cp_rows=CP_ROWS,
+        latest_rows=[_latest_row(regular=Decimal("4.99"), special=Decimal("3.99"))],
+        history_rows=[],
+        chain_rows=CHAIN_ROWS,
+    )
+    chains = _detail(client_factory(db))["chains"]
+    akcija = chains[0]["akcija"]
+    assert akcija["verdict"] == "insufficient-history"
+    assert akcija["history_days"] == 0
+    assert akcija["reference"] is None

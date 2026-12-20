@@ -3752,14 +3752,24 @@ async def _build_products_response(
     history_by_cp: dict[int, list[tuple[int | None, HistoryRow]]] | None = None
     if with_akcija:
         history_by_cp = {}
-        hist_rows = await _v2db().fetch(
-            _HISTORY_PRICES_SQL.format(eff=_EFF.format(a="p")),
-            [cp["id"] for cp in cp_rows],
-            date - dt.timedelta(days=2 * HISTORY_WINDOW_DAYS),
-            date,
-            store_ids,
-            include_unavailable,
-        )
+        try:
+            hist_rows = await _v2db().fetch(
+                _HISTORY_PRICES_SQL.format(eff=_EFF.format(a="p")),
+                [cp["id"] for cp in cp_rows],
+                date - dt.timedelta(days=2 * HISTORY_WINDOW_DAYS),
+                date,
+                store_ids,
+                include_unavailable,
+            )
+        except QueryCanceledError:
+            # #683 part 2 (S3, prod 2026-12-17): a cold-cache 60-day history
+            # read can exceed the ro pool's 2 s statement_timeout; letting
+            # the cancellation escape turned /v2/products/<ean>/?town=...
+            # into a 500. Degrade like the search endpoint's handler
+            # (cjena-hr#1210): keep the honest empty history, so
+            # classify_akcija's depth gate answers insufficient-history
+            # instead of failing the whole product page.
+            hist_rows = []
         for r in hist_rows:
             # #38 (F07): keep the store attribution — the verdict must be
             # built on the claimed branch's OWN history. Synthetic rows
