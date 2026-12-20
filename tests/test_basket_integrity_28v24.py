@@ -110,7 +110,7 @@ def _make_client(monkeypatch, fx: dict[str, Any]) -> TestClient:
                 return dict(town) if args and args[0] == town["slug"] else None
             return None
 
-        async def fetch(self, sql, *args):
+        async def fetch(self, sql, *args, set_config=()):
             if "cjena.store_town" in sql:
                 # Town mapping rows (GET /basket/, /basket/lines, /plan
                 # all share this query; the nearby radius query uses the

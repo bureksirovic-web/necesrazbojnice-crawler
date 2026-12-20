@@ -221,7 +221,7 @@ def test_nearby_suggestion_and_cell_mirror_agree(monkeypatch):
                 return town if args[0] == town["slug"] else None
             return None
 
-        async def fetch(self, sql, *args):
+        async def fetch(self, sql, *args, set_config=()):
             if "cjena.store_town" in sql:
                 return stores
             if "earth_box" in sql:
