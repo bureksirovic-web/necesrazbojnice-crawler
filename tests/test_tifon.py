@@ -15,6 +15,7 @@ from urllib.parse import urlsplit
 import httpx
 import pytest
 
+from crawler.store import base
 from crawler.store.base import CrawlerBlocked
 from crawler.store.tifon import TifonCrawler
 
@@ -78,22 +79,23 @@ def test_field_mapping_and_prices():
     assert first.unit_price == Decimal("99.29")  # Cijena za jedinicu
     assert first.anchor_price == Decimal("1.39")  # Bazna cijena
     assert first.barcode == "50173204"  # valid GTIN preserved as-is
-    # Guide mapping: the "Poseban oblik prodaje (DA / NE)" DA/NE flag is
-    # recorded as published in special_sale_type. This NE row keeps the
-    # literal "NE" token (not the sale-name column, not None).
-    assert first.special_sale_type == "NE"
+    # Contract docs/crawler.md:578: the DA/NE flag is BOOL_MAP on_special
+    # (popped in fix_product_data, not a Product field); the sale NAME
+    # column maps to special_sale_type. This NE row publishes no sale
+    # name, so it is None — never the literal "NE" token.
+    assert first.special_sale_type is None
     assert first.special_price is None
     assert first.available is True  # dostupnost (dostupan ili nedostupan)
     last = items[-1]
     assert last.barcode == "4895247405161"  # valid EAN preserved
 
 
-def test_sale_row_da_carries_flag_and_ne_row_carries_ne():
+def test_sale_row_da_mirrors_price_and_ne_row_has_none():
     # Parse-level NN 101/2026 sale contract on the recorded capture:
-    # product_id 188 is an explicit DA row — special_sale_type records
-    # the published DA/NE flag verbatim ("DA"); no special_price
-    # mirroring (the guide maps the flag column, not the sale-name
-    # column, and no price mirror is defined).
+    # product_id 188 is an explicit DA row — the DA/NE flag drives
+    # BOOL_MAP on_special, the published price is mirrored into
+    # special_price by fix_product_data, and the sale name column is
+    # special_sale_type.
     crawler = TifonCrawler()
     text = open(SAMPLE, encoding="utf-8").read()
     items = crawler.parse_csv(text, delimiter=";")
@@ -103,18 +105,19 @@ def test_sale_row_da_carries_flag_and_ne_row_carries_ne():
     assert sale.price == Decimal("5.49")
     assert sale.unit_price == Decimal("1.83")
     assert sale.anchor_price == Decimal("5.29")
-    assert sale.special_sale_type == "DA"
-    assert sale.special_price is None  # no price mirroring on DA rows
-    # A normal NE row carries no sale price and the NE flag token.
+    assert sale.special_sale_type == "Akcija"
+    assert sale.special_price == Decimal("5.49")  # DA mirrors the price
+    # A normal NE row carries no sale price and no sale-type token.
     ne = next(i for i in items if i.product_id == "100")
     assert ne.special_price is None
-    assert ne.special_sale_type == "NE"
+    assert ne.special_sale_type is None
 
 
-def test_ne_row_with_sale_name_keeps_flag_token():
-    # Explicit NE row whose sale-NAME column is filled: special_sale_type
-    # records the flag as published ("NE"), never the sale-name text
-    # ("Akcija"), and the price is not mirrored into special_price.
+def test_ne_row_with_sale_name_stays_unspecial():
+    # Explicit NE row whose sale-NAME column is filled: the row must NOT
+    # become a sale. The name is preserved in special_sale_type, the
+    # price is not mirrored into special_price, and the DA/NE flag is
+    # consumed (popped) by fix_product_data — no on_special leaks out.
     crawler = TifonCrawler()
     header = (
         "Naziv proizvoda;Šifra;Marka;Neto količina;Jedinica mjere;"
@@ -126,12 +129,11 @@ def test_ne_row_with_sale_name_keeps_flag_token():
     items = crawler.parse_csv(header + "\n" + row, delimiter=";")
     assert len(items) == 1
     parsed = items[0]
-    assert parsed.special_sale_type == "NE"
+    assert parsed.special_sale_type == "Akcija"
     assert parsed.special_price is None
     assert parsed.price == Decimal("2.50")
 
-    # The base fix_product_data leaves the flag token as published and
-    # does not mirror the price.
+    # fix_product_data consumes the DA/NE flag: no on_special leaks out.
     fixed = crawler.fix_product_data(
         {
             "product": "NE Artikal",
@@ -141,20 +143,22 @@ def test_ne_row_with_sale_name_keeps_flag_token():
             "unit": "KOM",
             "unit_price": Decimal("1.00"),
             "price": Decimal("2.50"),
-            "special_sale_type": "NE",
+            "on_special": False,  # explicit NE
+            "special_sale_type": "Akcija",
             "anchor_price": Decimal("2.50"),
             "barcode": "5038483159941",
             "available": True,
         }
     )
-    assert fixed["special_sale_type"] == "NE"
+    assert "on_special" not in fixed  # flag popped by fix_product_data
+    assert fixed["special_sale_type"] == "Akcija"
     assert fixed["special_price"] is None
 
 
 def test_parse_csv_exact_comma_decimal_sale_row():
     # Parse-level mapping test through parse_csv (not direct keep_row):
-    # PRICE_MAP, FIELD_MAP and BOOL_MAP must all hold or this fails.
-    # COMMA decimals, exact values.
+    # PRICE_MAP, FIELD_MAP, BOOL_MAP and fix_product_data must all hold
+    # or this fails. COMMA decimals, exact values.
     crawler = TifonCrawler()
     header = (
         "Naziv proizvoda;Šifra;Marka;Neto količina;Jedinica mjere;"
@@ -173,8 +177,8 @@ def test_parse_csv_exact_comma_decimal_sale_row():
     assert item.price == Decimal("5.49")
     assert item.unit_price == Decimal("1.83")
     assert item.anchor_price == Decimal("5.29")
-    assert item.special_sale_type == "DA"  # DA/NE flag as published
-    assert item.special_price is None  # no price mirroring on DA rows
+    assert item.special_sale_type == "Akcija"
+    assert item.special_price == Decimal("5.49")  # explicit DA mirrors price
     assert item.available is True
     assert item.barcode == "5038483159941"
 
@@ -757,6 +761,91 @@ def test_robots_cache_key_shared_across_host_alias():
     # Exactly one robots fetch (for the canonical tifon.hr authority);
     # the alias resolves against the cache and the CSV is never requested.
     assert seen == ["https://tifon.hr/robots.txt"]
+
+
+@pytest.fixture
+def sleeps(monkeypatch) -> list[float]:
+    """Record sleep durations with a fake monotonic clock that advances
+    only when the code sleeps (same pattern as
+    tests/crawler/store/test_retry.py, which stays untouched)."""
+    recorded: list[float] = []
+    now = [1000.0]
+
+    def fake_sleep(seconds: float) -> None:
+        recorded.append(seconds)
+        now[0] += seconds
+
+    monkeypatch.setattr(base, "sleep", fake_sleep)
+    monkeypatch.setattr(base, "monotonic", lambda: now[0])
+    return recorded
+
+
+def test_alias_redirect_hop_shares_pacing_bucket(sleeps):
+    # Nano finding 2: an allowed alias hop (uppercase host, explicit
+    # default :443 — here the index slash normalization the guard permits)
+    # is the SAME authority, but base._throttle keys pacing on the raw
+    # urlsplit().netloc — so the adapter must canonicalize the hop URL
+    # before _with_retry. Old behavior: the two hops used the fresh
+    # "TIFON.HR:443" and "tifon.hr" buckets and neither paid
+    # REQUEST_DELAY=2.0 (sleeps == []).
+    import httpx
+
+    crawler = TifonCrawler()
+    crawler._robots["tifon.hr"] = None  # robots already decided: allow all
+    seen: list[str] = []
+    index_path = urlsplit(TifonCrawler.INDEX_URL).path
+    start = "https://TIFON.HR:443" + index_path.rstrip("/")
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(str(request.url))
+        if request.url.path == index_path.rstrip("/"):
+            return httpx.Response(302, headers={"location": TifonCrawler.INDEX_URL})
+        if request.url.path == index_path:
+            return httpx.Response(200, text="index text")
+        return httpx.Response(404)
+
+    crawler.client = httpx.Client(
+        transport=httpx.MockTransport(handler), follow_redirects=True
+    )
+    crawler._install_redirect_guard(crawler.client)
+    assert crawler.fetch_text(start, encodings=["utf-8"], attempts=1) == "index text"
+    # Both hops share the tifon.hr pacing bucket: the canonical hop after
+    # the alias 301 pays REQUEST_DELAY=2.0 like any same-host hop.
+    assert sleeps == [2.0]
+    assert len(seen) == 2  # the alias 301 and the canonical index, nothing else
+
+
+def test_429_cooldown_shared_across_authority_alias(sleeps):
+    # A 429 Retry-After cooldown recorded on an alias hop must throttle the
+    # canonical authority of the same host: base keys _cooldown on the raw
+    # netloc, so the adapter canonicalizes before _with_retry. Old behavior:
+    # cooldown["TIFON.HR:443"] and a fresh canonical bucket -> the follow-up
+    # fetch skipped the 60s hold-off (sleeps == []).
+    import httpx
+
+    crawler = TifonCrawler()
+    crawler._robots["tifon.hr"] = None
+    path = urlsplit(GT).path
+    alias = "https://TIFON.HR:443" + path
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == path:
+            return httpx.Response(429, headers={"Retry-After": "60"})
+        return httpx.Response(404)
+
+    crawler.client = httpx.Client(
+        transport=httpx.MockTransport(handler), follow_redirects=True
+    )
+    crawler._install_redirect_guard(crawler.client)
+    # attempts=1: the 429 sets the cooldown and re-raises without sleeping.
+    with pytest.raises(httpx.HTTPStatusError):
+        crawler.fetch_text(alias, encodings=["utf-8"], attempts=1)
+    assert sleeps == []
+    # The canonical authority of the same host is now held off for the
+    # full Retry-After window before the next request.
+    with pytest.raises(httpx.HTTPStatusError):
+        crawler.fetch_text(GT, encodings=["utf-8"], attempts=1)
+    assert sleeps == [60.0]
 
 
 def test_fetch_rejects_encoded_separator_before_robots():
