@@ -74,6 +74,35 @@ def test_missing_availability_is_not_read_as_unavailable():
     assert all(p.available is None for p in products)
 
 
+LEGACY_FIXTURE = (
+    Path(__file__).parent / "fixtures" / "bipa" / "beli_manastir_legacy_20261211.csv"
+)
+
+
+def test_legacy_format_with_anchor_price_is_accepted():
+    # Pre-2026-12-12 files start with "filiale;" and carry the reference
+    # price as "anchor_price", not "base_price". They must still parse:
+    # read_csv already recognises the legacy header, so a rejection here
+    # comes from check_columns (base_price missing) or PRICE_MAP.
+    crawler = BipaCrawler()
+    text = LEGACY_FIXTURE.read_bytes().decode("iso-8859-2")
+    products = crawler.parse_csv(text, delimiter=";")
+    assert len(products) == 3
+
+    first = products[0]
+    assert first.product == "DUREX EXTRA SAFE 3 KOM"
+    assert first.price == Decimal("4.10")
+    # anchor_price column -> anchor price field
+    assert first.anchor_price == Decimal("4.10")
+    assert first.barcode == "5010232968028"
+    assert first.special_price is None
+
+    promo = products[2]
+    assert promo.price == Decimal("4.20")
+    assert promo.special_price == Decimal("4.20")
+    assert promo.anchor_price == Decimal("4.55")
+
+
 def test_day_path_unchanged():
     assert BipaCrawler.DAY_PATH.format(date=datetime.date(2026, 12, 20)) == (
         "/price-list/csv/2026-12-20/"

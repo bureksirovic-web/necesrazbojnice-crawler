@@ -53,9 +53,10 @@ class BipaCrawler(BaseCrawler):
     PRICE_MAP = {
         "price": ("retail_price", False),
         "unit_price": ("price_per_uom", False),
-        # "Bazna cijena" (base price) is the reference price; it was
-        # published as "anchor_price" until 2026-12-11.
-        "anchor_price": ("base_price", False),
+        # "Bazna cijena" (base price) is the reference price; it is
+        # published as "base_price" since 2026-12-12 and as "anchor_price"
+        # before. Both names map to the same field.
+        "anchor_price": (["base_price", "anchor_price"], False),
     }
 
     FIELD_MAP = {
@@ -84,7 +85,8 @@ class BipaCrawler(BaseCrawler):
         "unit_of_measure",
         "retail_price",
         "promo_active",
-        "base_price",
+        # "anchor_price" before 2026-12-12, "base_price" since
+        ["base_price", "anchor_price"],
         "barcode",
     ]
 
