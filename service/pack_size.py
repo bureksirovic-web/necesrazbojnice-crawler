@@ -1007,6 +1007,13 @@ def _plausible_size(family: QuantityFamily, size: Decimal) -> bool:
 
 
 def _name_pack(name: str, piece_goods: bool) -> CanonicalPack:
+    # #301: the case-format loop ("<cases> <sep> <size> <unit>", e.g.
+    # "PAMPERS 600*4 G") runs for piece goods too — before, a piece-goods
+    # name only tried _named_piece_multipack (x/× separators), so counted
+    # case formats fell to the sales-unit fallback and published the full
+    # case price as a per-piece retail unit price. Same plausibility
+    # bounds; the loop requires a known unit alias, so unknown letters
+    # stay fail-closed.
     if piece_goods:
         if pieces := _named_piece_multipack(name):
             count, inner = pieces
@@ -1016,22 +1023,21 @@ def _name_pack(name: str, piece_goods: bool) -> CanonicalPack:
                 inner_quantity=inner,
                 source="name",
             )
-    else:
-        for match in _NAME_CASE_RE.finditer(name):
-            if measure := _UNIT_ALIASES.get(match.group(3).lower()):
-                family, multiplier = measure
-                count = int(match.group(1))
-                inner = Decimal(match.group(2).replace(",", ".")) * multiplier
-                if _plausible_size(family, count * inner) and _plausible_size(
-                    family, inner
-                ):
-                    return CanonicalPack(
-                        family=family,
-                        pack_count=count,
-                        inner_quantity=inner,
-                        source="name",
-                    )
-                return CanonicalPack()
+    for match in _NAME_CASE_RE.finditer(name):
+        if measure := _UNIT_ALIASES.get(match.group(3).lower()):
+            family, multiplier = measure
+            count = int(match.group(1))
+            inner = Decimal(match.group(2).replace(",", ".")) * multiplier
+            if _plausible_size(family, count * inner) and _plausible_size(
+                family, inner
+            ):
+                return CanonicalPack(
+                    family=family,
+                    pack_count=count,
+                    inner_quantity=inner,
+                    source="name",
+                )
+            return CanonicalPack()
 
     for match in _NAME_SIZE_RE.finditer(name):
         measure = _UNIT_ALIASES.get(match.group(2).lower())
