@@ -2,8 +2,9 @@
 
 ``scripts/flag_unit_leaf.py`` reads crawl product CSVs and writes the
 unit-vs-leaf flag as NEW records — append-only JSONL or INSERT-only into
-a scratch database (process rule 1: ``cjena_scratchdb_<pid>_<rand>``,
-never ``cjena``, never a reserved ``cjena_*`` name). Source rows are
+a scratch database (process rule 1: ``cjena_scratchdb_<pid>_<rand>`` or
+``cjena_stage_<pid>_<rand>``, never ``cjena``, never a reserved ``cjena_*``
+name). Source rows are
 read-only: names, units, quantities, EANs and prices are never changed.
 
 The DB-backed test skips with a visible count when no scratch DB can be
@@ -123,6 +124,11 @@ def test_quantity_only_row_falls_back_to_quantity_unit(tmp_path):
     [
         ("cjena_scratchdb_12345_abc123", True),
         ("cjena_scratchdb_99_f", True),
+        # PR #640 round 2 moved tests/_db_provision.py's default scratch
+        # prefix to cjena_stage_; the gate must accept what it provisions
+        # (CI failure: cjena_stage_3351_01889441 refused, exit 2).
+        ("cjena_stage_3351_01889441", True),
+        ("cjena_stage_99_f", True),
         ("cjena", False),
         ("cjena_integration_proof", False),
         ("cjena_prod", False),

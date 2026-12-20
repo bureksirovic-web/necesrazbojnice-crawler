@@ -9,9 +9,10 @@ append-only, and the database path is INSERT-only
 are visible, never silently resolved.
 
 Process rule 1 (stateful runs): the database path writes into a scratch
-database named ``cjena_scratchdb_<pid>_<rand>`` — never ``cjena``, never
-a reserved ``cjena_*`` name. The name is validated BEFORE connecting
-(exit 2 otherwise). Measured 2026-12-11: role ``tomi`` has no CREATEDB
+database named ``cjena_scratchdb_<pid>_<rand>`` or ``cjena_stage_<pid>_<rand>``
+(the two per-call-unique scratch prefixes tests/_db_provision.py creates)
+— never ``cjena``, never a reserved ``cjena_*`` name. The name is
+validated BEFORE connecting (exit 2 otherwise). Measured 2026-12-11: role ``tomi`` has no CREATEDB
 ("permission denied to create database"); the needs-admin issue carries
 the exact command. Until it is granted, the file path (``--out``) is the
 proving path and the flag records are produced without a database.
@@ -37,10 +38,12 @@ if str(REPO_ROOT) not in sys.path:
 
 from service.leaf_units import check_unit_vs_leaf, normalize_unit  # noqa: E402
 
-# Process rule 1: only scratch databases named cjena_scratchdb_<pid>_<rand>.
+# Process rule 1: only scratch databases named cjena_scratchdb_<pid>_<rand>
+# or cjena_stage_<pid>_<rand> (the per-call-unique prefixes provisioned by
+# tests/_db_provision.py; PR #640 round 2 moved the default to cjena_stage_).
 # 'cjena', 'cjena_integration_proof' and any other reserved cjena_* name is
 # refused before connecting (exit 2).
-_SCRATCH_DB_RE = re.compile(r"^cjena_scratchdb_\d+_[0-9a-z]+$")
+_SCRATCH_DB_RE = re.compile(r"^cjena_(?:scratchdb|stage)_\d+_[0-9a-z]+$")
 
 # Mass/volume tokens only — lets the quantity override a placeholder unit column
 # (Luna finding on PR #424: "1.00 kg" must flag kg-vs-l, not kom-vs-l).
@@ -74,7 +77,7 @@ ON CONFLICT (source_chain, product_id, ean) DO NOTHING
 
 
 def validate_scratch_db_name(db_name: str | None) -> bool:
-    """True only for ``cjena_scratchdb_<pid>_<rand>`` names."""
+    """True only for ``cjena_scratchdb_<pid>_<rand>`` / ``cjena_stage_<pid>_<rand>`` names."""
     return bool(db_name) and _SCRATCH_DB_RE.match(db_name) is not None
 
 
@@ -212,7 +215,7 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument(
         "--db-url",
         metavar="DSN",
-        help="scratch DB DSN (cjena_scratchdb_<pid>_<rand> only; INSERT-only)",
+        help="scratch DB DSN (cjena_scratchdb_<pid>_<rand> or cjena_stage_<pid>_<rand> only; INSERT-only)",
     )
     ap.add_argument(
         "--chain",
@@ -228,7 +231,8 @@ def main(argv: list[str] | None = None) -> int:
         if not validate_scratch_db_name(db_name):
             print(
                 f"refusing to write: database {db_name!r} is not a scratch "
-                f"database (need cjena_scratchdb_<pid>_<rand>; never 'cjena' "
+                f"database (need cjena_scratchdb_<pid>_<rand> or "
+                f"cjena_stage_<pid>_<rand>; never 'cjena' "
                 f"or reserved cjena_* names)",
                 file=sys.stderr,
             )
