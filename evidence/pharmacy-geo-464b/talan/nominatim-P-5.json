@@ -1,0 +1,107 @@
+[
+ {
+  "place_id": 455360,
+  "licence": "Data © OpenStreetMap contributors, ODbL 1.0. http://osm.org/copyright",
+  "osm_type": "way",
+  "osm_id": 229126022,
+  "lat": "46.3058964",
+  "lon": "16.3363914",
+  "category": "building",
+  "type": "yes",
+  "place_rank": 30,
+  "importance": 9.99999999995449e-06,
+  "addresstype": "building",
+  "name": "",
+  "display_name": "1, Trg slobode, Vidovski konec, Đurek, Centar, Varaždin, Grad Varaždin, Varaždinska županija, 42000, Hrvatska",
+  "boundingbox": [
+   "46.3057417",
+   "46.3061463",
+   "16.3360618",
+   "16.3365392"
+  ]
+ },
+ {
+  "place_id": 452783,
+  "licence": "Data © OpenStreetMap contributors, ODbL 1.0. http://osm.org/copyright",
+  "osm_type": "way",
+  "osm_id": 285596316,
+  "lat": "46.3068843",
+  "lon": "16.3375787",
+  "category": "building",
+  "type": "yes",
+  "place_rank": 30,
+  "importance": 9.99999999995449e-06,
+  "addresstype": "building",
+  "name": "Palača Petković-Ožegović",
+  "display_name": "Palača Petković-Ožegović, 1, Trg slobode, Đurek, Centar, Varaždin, Grad Varaždin, Varaždinska županija, 42000, Hrvatska",
+  "boundingbox": [
+   "46.3067736",
+   "46.3070148",
+   "16.3370313",
+   "16.3377620"
+  ]
+ },
+ {
+  "place_id": 454018,
+  "licence": "Data © OpenStreetMap contributors, ODbL 1.0. http://osm.org/copyright",
+  "osm_type": "node",
+  "osm_id": 13234124919,
+  "lat": "46.3060953",
+  "lon": "16.3363387",
+  "category": "shop",
+  "type": "chemist",
+  "place_rank": 30,
+  "importance": 9.99999999995449e-06,
+  "addresstype": "shop",
+  "name": "dm",
+  "display_name": "dm, 1, Trg slobode, Vidovski konec, Đurek, Centar, Varaždin, Grad Varaždin, Varaždinska županija, 42000, Hrvatska",
+  "boundingbox": [
+   "46.3060453",
+   "46.3061453",
+   "16.3362887",
+   "16.3363887"
+  ]
+ },
+ {
+  "place_id": 448354,
+  "licence": "Data © OpenStreetMap contributors, ODbL 1.0. http://osm.org/copyright",
+  "osm_type": "node",
+  "osm_id": 14337972175,
+  "lat": "46.3069432",
+  "lon": "16.3374653",
+  "category": "amenity",
+  "type": "waste_basket",
+  "place_rank": 30,
+  "importance": 9.99999999995449e-06,
+  "addresstype": "amenity",
+  "name": "",
+  "display_name": "1, Trg slobode, Đurek, Centar, Varaždin, Grad Varaždin, Varaždinska županija, 42000, Hrvatska",
+  "boundingbox": [
+   "46.3068932",
+   "46.3069932",
+   "16.3374153",
+   "16.3375153"
+  ]
+ },
+ {
+  "place_id": 454707,
+  "licence": "Data © OpenStreetMap contributors, ODbL 1.0. http://osm.org/copyright",
+  "osm_type": "node",
+  "osm_id": 13233284774,
+  "lat": "46.3069090",
+  "lon": "16.3371499",
+  "category": "amenity",
+  "type": "pharmacy",
+  "place_rank": 30,
+  "importance": 9.99999999995449e-06,
+  "addresstype": "amenity",
+  "name": "Adiva Lekarna",
+  "display_name": "Adiva Lekarna, 1, Trg slobode, Đurek, Centar, Varaždin, Grad Varaždin, Varaždinska županija, 42000, Hrvatska",
+  "boundingbox": [
+   "46.3068590",
+   "46.3069590",
+   "16.3370999",
+   "16.3371999"
+  ]
+ }
+]
