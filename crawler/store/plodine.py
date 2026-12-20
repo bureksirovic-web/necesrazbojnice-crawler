@@ -48,12 +48,17 @@ class PlodineCrawler(BaseCrawler):
     # until 2026-12-17, yyyymmdd_HHMM from 2026-12-18 on.
     FILE_TIMESTAMP_PATTERN = re.compile(r"_(\d{14}|\d{8}_\d{4})\.csv$")
     # From 2026-12-18 the file names carry a numeric prefix, a ROBA marker
-    # and a yyyymmdd_HHMM timestamp, and the ZIP also carries KAFIC files:
+    # and a yyyymmdd_HHMM timestamp, and the ZIP also carries KAFIC (cafe)
+    # files, which are skipped by name:
     #   92510683607_SUPERMARKET_ALOJZIJA_STEPINCA_201_32100_VINKOVCI_152_ROBA_584_20261220_0335.csv
     STORE_FILENAME_NEW = re.compile(
-        r"^(?:\d+_)?(SUPERMARKET|HIPERMARKET|KAFIC)_(.+)_ROBA_\d+_(\d{8}_\d{4})\.csv$"
+        r"^(?:\d+_)?(SUPERMARKET|HIPERMARKET)_(.+)_ROBA_\d+_(\d{8}_\d{4})\.csv$"
     )
     STORE_FILENAME_NEW_BODY = re.compile(r"^(.+?)_(\d{5})_(.+?)_(\d+)$")
+    # Cafe (KAFIC) price lists, from 2026-12-18 on, are not imported: the
+    # file name is recognised before any store-id parsing (their ids, e.g.
+    # K128, collide with supermarket ids, e.g. 128 Prelog).
+    KAFIC_FILENAME = re.compile(r"^(?:\d+_)?KAFIC_.+\.csv$")
     # Legacy format until 2026-12-17, still matched for ZIPs that carry
     # previous-day files under the old names.
     STORE_FILENAME_OLD = re.compile(
@@ -137,12 +142,16 @@ class PlodineCrawler(BaseCrawler):
         """
         logger.debug(f"Parsing store information from filename: {filename}")
 
+        if self.KAFIC_FILENAME.match(filename):
+            logger.info(
+                f"Skipping KAFIC file {filename}: cafe price lists are not imported"
+            )
+            return None
+
         try:
             match = self.STORE_FILENAME_NEW.match(filename)
             if match:
                 store_type, body, _timestamp = match.groups()
-                if store_type == "KAFIC":
-                    return self.parse_kafic_store(body)
                 body_match = self.STORE_FILENAME_NEW_BODY.match(body)
                 if not body_match:
                     logger.warning(f"Failed to parse address from {filename}")
@@ -180,44 +189,6 @@ class PlodineCrawler(BaseCrawler):
         except Exception as e:
             logger.error(f"Failed to parse store from filename {filename}: {str(e)}")
             return None
-
-    def parse_kafic_store(self, body: str) -> Optional[Store]:
-        """
-        Best-effort parse of a KAFIC file name body (from 2026-12-18).
-
-        KAFIC names carry no postcode, repeat the city label before the
-        store id, and three of the eight publish a "K<number>" token instead
-        of a numeric id (e.g. KAFIC_PRELOG_KAFIC_PRELOG_K128_ROBA_33_...).
-        The K number is used as the store id when no numeric id is present.
-        """
-        tokens = body.split("_")
-        if tokens and tokens[0] == "KAFIC":
-            tokens = tokens[1:]
-        if not tokens:
-            return None
-        city = tokens[0]
-        store_id = None
-        if tokens[-1].isdigit():
-            store_id = tokens.pop()
-        elif re.fullmatch(r"K\d+", tokens[-1]):
-            store_id = tokens.pop()[1:]
-        street = tokens[1:]
-        if street and street[-1] == city:
-            street.pop()
-        if street and street[0] == city:
-            street.pop(0)
-        if street and street[0] == "KAFIC":
-            street.pop(0)
-        return Store(
-            chain="plodine",
-            store_id=store_id or city.lower(),
-            name=f"Plodine {city.title()}",
-            store_type="kafic",
-            city=city.title(),
-            street_address=" ".join(street).replace("_", " ").title(),
-            zipcode="",
-            items=[],
-        )
 
     def parse_file_timestamp(self, filename: str) -> Optional[datetime.datetime]:
         """
@@ -305,7 +276,11 @@ class PlodineCrawler(BaseCrawler):
 
             store = self.parse_store_from_filename(filename)
             if not store:
-                logger.warning(f"Skipping CSV {filename} due to store parsing failure")
+                if not self.KAFIC_FILENAME.match(filename):
+                    # KAFIC files are skipped by name, already logged at INFO.
+                    logger.warning(
+                        f"Skipping CSV {filename} due to store parsing failure"
+                    )
                 continue
 
             groups.setdefault(store.store_id, []).append(

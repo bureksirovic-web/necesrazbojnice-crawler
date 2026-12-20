@@ -19,6 +19,7 @@ the verbatim header and rows below are from the 2026-12-20 ZIP.
 
 import datetime
 import io
+import logging
 from decimal import Decimal
 from zipfile import ZipFile
 
@@ -49,6 +50,10 @@ NEW_KAFIC = (
     "_ROBA_33_20261220_0335.csv"
 )
 NEW_KAFIC_NO_ID = "92510683607_KAFIC_PRELOG_KAFIC_PRELOG_K128_ROBA_33_20261220_0335.csv"
+# Supermarket 128 (Prelog), the store the KAFIC K128 id collided with.
+NEW_SUPERMARKET_128 = (
+    "92510683607_SUPERMARKET_DR_ZRINSKOG_10_42230_PRELOG_128_ROBA_33_20261220_0335.csv"
+)
 OLD_SUPERMARKET = (
     "SUPERMARKET_SJEVERNA_VEZNA_CESTA_31_35000_SLAVONSKI_BROD_022_6_20052025014212.csv"
 )
@@ -75,20 +80,42 @@ def test_new_format_hipermarket_filename():
     assert store.street_address == "Marinici 182A"
 
 
-def test_new_format_kafic_filename():
-    store = PlodineCrawler().parse_store_from_filename(NEW_KAFIC)
-    assert store is not None
-    assert store.store_id == "26"
-    assert store.store_type == "kafic"
-    assert store.city == "Bjelovar"
-    assert store.street_address == "Pakracka Ulica 7"
+def test_kafic_filenames_skipped(caplog):
+    """Cafe (KAFIC) price lists are not imported: each verbatim KAFIC file
+    name is skipped with no Store, and exactly one INFO line names it."""
+    crawler = PlodineCrawler()
+    with caplog.at_level(logging.INFO, logger="crawler.store.plodine"):
+        assert crawler.parse_store_from_filename(NEW_KAFIC) is None
+        assert crawler.parse_store_from_filename(NEW_KAFIC_NO_ID) is None
+    skipped = [
+        record.getMessage()
+        for record in caplog.records
+        if record.levelno == logging.INFO and "KAFIC" in record.getMessage()
+    ]
+    assert len(skipped) == 2
+    assert any(NEW_KAFIC in message for message in skipped)
+    assert any(NEW_KAFIC_NO_ID in message for message in skipped)
 
 
-def test_new_format_kafic_without_numeric_id():
-    store = PlodineCrawler().parse_store_from_filename(NEW_KAFIC_NO_ID)
+def test_kafic_k128_does_not_collide_with_supermarket_128():
+    """A listing holding the supermarket 128 (Prelog) file and the KAFIC
+    K128 file yields exactly one group, store 128, holding the supermarket
+    file only."""
+    crawler = PlodineCrawler()
+    buf = io.BytesIO()
+    with ZipFile(buf, "w") as zip_fp:
+        zip_fp.writestr(NEW_SUPERMARKET_128, CSV)
+        zip_fp.writestr(NEW_KAFIC_NO_ID, CSV)
+    buf.seek(0)
+    with ZipFile(buf) as zip_fp:
+        groups = crawler.select_files(zip_fp, datetime.date(2026, 12, 20))
+        assert list(groups) == ["128"]
+        assert len(groups["128"]) == 1
+        assert groups["128"][0].info.filename == NEW_SUPERMARKET_128
+        store = crawler.parse_store_files(zip_fp, groups["128"])
     assert store is not None
     assert store.store_id == "128"
-    assert store.store_type == "kafic"
+    assert store.store_type == "supermarket"
     assert store.city == "Prelog"
 
 
