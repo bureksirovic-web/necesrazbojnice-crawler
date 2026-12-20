@@ -419,6 +419,48 @@ class BaseCrawler:
             url = target
         return response
 
+    def _stream(self, method: str, url: str, **kwargs) -> httpx.Response:
+        """
+        Open a request whose body stays streamed, following redirects manually.
+
+        Same per-hop pacing, robots check and request counting as _request
+        (#702), but the response is opened with stream=True so a large
+        download is written chunk by chunk instead of being buffered whole
+        (#689). The caller owns the returned response and must close it.
+        Intermediate redirect responses are closed before the next hop.
+        """
+        response = self.client.send(
+            self.client.build_request(method.upper(), url, **kwargs), stream=True
+        )
+        hops = 0
+        while response.is_redirect:
+            location = response.headers.get("location")
+            if location is None:
+                break  # a redirect without a Location header is final
+            hops += 1
+            if hops > self.MAX_REDIRECT_HOPS:
+                response.close()
+                raise httpx.TooManyRedirects(
+                    f"More than {self.MAX_REDIRECT_HOPS} redirects from {url}",
+                    request=response.request,
+                )
+            target = urljoin(url, str(location))
+            if not self._robots_ok(target):
+                response.close()
+                self.blocked = True
+                raise CrawlerBlocked(
+                    f"{self.CHAIN}: robots.txt disallows redirect target {target}"
+                )
+            response.close()
+            self._throttle(target)
+            self.requests_made += 1
+            response = self.client.send(
+                self.client.build_request(method.upper(), target, **kwargs),
+                stream=True,
+            )
+            url = target
+        return response
+
     def is_retryable(self, err: httpx.HTTPError) -> bool:
         """
         Whether another attempt at a failed request could plausibly succeed.
@@ -689,7 +731,10 @@ class BaseCrawler:
             fp.truncate()
 
             t0 = time()
-            response = self._request("GET", url)
+            # Streamed, not buffered: iter_bytes below pulls the body as it
+            # arrives, so a multi-hundred-MB price list never sits whole in
+            # memory (#689). Redirect hops are paced like any other send.
+            response = self._stream("GET", url)
             try:
                 response.raise_for_status()
                 total_mb = int(response.headers.get("content-length", 0)) // MB

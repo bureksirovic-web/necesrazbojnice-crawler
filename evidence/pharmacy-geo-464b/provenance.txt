@@ -17,7 +17,7 @@
   unresolved.txt: census node n14382708461 is house 94/42104 (not this
   house), and the saved Nominatim way 277854142 is building-level
   (addresstype=building, place_rank=30), not exact house-level evidence.
-10716,skupnjak,PJ-03,Koprivnička 78/A,Trnovec Bartolovečki,42202,,, — blank,
+10716,skupnjak,PJ-03,Koprivnička 78/A,Trnovec Bartolovečki,42203,,, — blank,
   see unresolved.txt (Luna #570: no-house-number hits stay blank).
 
 Staging measurements (evidence/pharmacy-geo-464b/<chain>/counts.txt, exit 0):

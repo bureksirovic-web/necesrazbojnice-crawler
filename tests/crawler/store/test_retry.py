@@ -870,3 +870,47 @@ class TestRedirects:
 
         assert crawler.blocked is True
         assert len(requested) == 1, "the disallowed hop was fetched anyway"
+
+    def test_fetch_binary_streams_the_redirect_target(self, sleeps):
+        """Review round 2 (#689): the download path must stream the final
+        body, not buffer it. A buffered client.get consumes the whole file
+        into memory before the first write; the streamed path writes chunks
+        as they arrive, across a paced redirect hop."""
+        mb = 1024 * 1024
+        chunks = [bytes(mb) for _ in range(4)]  # 4 MB body
+        written_at_yield: list[int] = []
+        fp = NamedTemporaryFile(mode="w+b")
+
+        def gen():
+            for chunk in chunks:
+                written_at_yield.append(fp.tell())
+                yield chunk
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            if request.url.path == "/a.zip":
+                return httpx.Response(302, headers={"Location": "/final.zip"})
+            return httpx.Response(
+                200,
+                headers={"Content-Length": str(4 * mb)},
+                stream=httpx._content.IteratorByteStream(gen()),
+            )
+
+        crawler = _Crawler()
+        crawler.REQUEST_DELAY = 2.0
+        crawler.client = httpx.Client(transport=httpx.MockTransport(handler))
+
+        try:
+            crawler.fetch_binary("https://example.test/a.zip", fp)
+            fp.seek(0)
+            assert fp.read() == b"".join(chunks)
+            assert crawler.requests_made == 2, "both sends must be counted"
+            assert sleeps == [2.0], "the hop must be paced like any other send"
+            # Streaming proof: the generator is pulled by the write loop, so
+            # by the last chunk the file already holds earlier ones. Under a
+            # buffered client.get every entry below is 0 (the whole body was
+            # consumed before fetch_binary wrote a single byte).
+            assert max(written_at_yield) > 0, (
+                f"download was buffered, not streamed: {written_at_yield}"
+            )
+        finally:
+            fp.close()

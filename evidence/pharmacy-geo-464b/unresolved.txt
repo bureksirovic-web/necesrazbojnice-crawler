@@ -27,7 +27,7 @@ node and are now reverted):
    exact-house rule (same rule that rejected the road-level PJ-01/PJ-03
    hits; a building centroid is not a house point).
 
-skupnjak PJ-03, Koprivnička 78/A, 42202 Trnovec Bartolovečki (Šemovec) —
+skupnjak PJ-03, Koprivnička 78/A, 42203 Šemovec (Općina Trnovec Bartolovečki) —
 Nominatim returns only road-level hits on "Koprivnička ulica, Šemovec"
 (osm 1580136115/1000448070/1000448072), no house number. Luna #570
 decision: Koprivnička 78/A-style hits without the house number stay blank.

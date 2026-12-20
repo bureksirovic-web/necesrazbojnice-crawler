@@ -142,6 +142,25 @@ def test_pj02_coordinates_stay_blank():
     assert pj02[0]["lon"] == "", "PJ-02 lon must be blank"
 
 
+def test_pj03_zipcode_matches_nominatim_evidence():
+    """Review round 2, finding 2 (#689): PJ-03 Koprivnička 78/A is in
+    Šemovec, and the saved Nominatim evidence for that street
+    (skupnjak/nominatim-PJ-03.json) gives postcode 42203. The row must
+    carry the verified locality code, not 42202 (Trnovec Bartolovečki
+    proper)."""
+    hits = json.loads((EVIDENCE / "skupnjak" / "nominatim-PJ-03.json").read_text())
+    postcodes = {h["display_name"].rsplit(", ", 2)[-2] for h in hits}
+    assert postcodes == {"42203"}, f"evidence postcode changed: {postcodes}"
+    pj03 = [
+        r for r in _rows() if r["chain_code"] == "skupnjak" and r["code"] == "PJ-03"
+    ]
+    assert len(pj03) == 1
+    assert pj03[0]["zipcode"] == "42203", (
+        f"PJ-03 zipcode must be the verified Šemovec code 42203, "
+        f"got {pj03[0]['zipcode']!r}"
+    )
+
+
 def test_rows_codes_match_adapter_fixtures():
     """Every enrichment code is a store_id the adapter's fixtures produce."""
     rows = _rows()
