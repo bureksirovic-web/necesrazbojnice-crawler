@@ -113,6 +113,42 @@ def test_sale_row_da_mirrors_price_and_ne_row_has_none():
     assert ne.special_sale_type is None
 
 
+def test_quantity_contradicts_name_pack_size():
+    # #690 review round 2: the feed's "Neto količina" sometimes contradicts
+    # the pack size written in the product name (RAKIJA TRAVARICA 0,1 L
+    # published as 0,0100 L; NUTELLA&GO T1x144 published as 1,0000 KOM).
+    # The adapter must not pass the contradictory quantity through: a
+    # measured-size contradiction is normalised name-first (#482
+    # canonicalise_pack), a contradicting piece count is omitted.
+    crawler = TifonCrawler()
+    text = open(SAMPLE, encoding="utf-8").read()
+    items = crawler.parse_csv(text, delimiter=";")
+    by_id = {i.product_id: i for i in items}
+
+    # Measured-size contradiction, same dimension: normalised to the name.
+    rakija = by_id["20441"]  # RAKIJA TRAVARICA 0,1 L BADEL, feed 0,0100 L
+    assert rakija.quantity == "0,1000"
+    assert rakija.unit == "L"
+
+    dorina = by_id["29293"]  # ČOK.DORINA KREM KAKAO 38 g, feed 0,3800 KG
+    assert dorina.quantity == "0,0380"
+
+    # Piece-count contradiction that cannot be normalised: omitted.
+    nutella = by_id["13317"]  # NUTELLA&GO T1x144 (144-count), feed 1,0000 KOM
+    assert nutella.quantity == ""
+
+    # A dimension triple is not a multipack count: the 1,0000 KOM of a
+    # single bag passes through.
+    vreca = by_id["28194"]  # FC PAPIRNATA VREĆICA 32x16x40
+    assert vreca.quantity == "1,0000"
+
+    # Consistent rows are untouched (byte-identical pass-through).
+    assert by_id["100"].quantity == "0,0140"  # ORBIT 14 g, feed 0,0140 KG
+    assert by_id["188"].quantity == "3,0000"  # DUREX CLASSIC 3/1, feed 3 KOM
+    # SKIPPER 500 KOM: feed 1,0000 KOM contradicts the name count -> name.
+    assert by_id["17834"].quantity == "500,0000"
+
+
 def test_ne_row_with_sale_name_stays_unspecial():
     # Explicit NE row whose sale-NAME column is filled: the row must NOT
     # become a sale. The name is preserved in special_sale_type, the
@@ -846,6 +882,33 @@ def test_429_cooldown_shared_across_authority_alias(sleeps):
     with pytest.raises(httpx.HTTPStatusError):
         crawler.fetch_text(GT, encodings=["utf-8"], attempts=1)
     assert sleeps == [60.0]
+
+
+def test_userinfo_url_rejected_before_canonicalization():
+    # Nano finding (#690 re-review at 257a7811): fetch_text canonicalized
+    # the URL BEFORE the allowlist check, and canonicalization drops
+    # userinfo, so https://user:pass@TIFON.HR:443<index> sailed past
+    # _is_chain_url's userinfo rejection and the request went out. The
+    # ORIGINAL url must be validated before canonicalization: blocked,
+    # zero requests sent.
+    crawler = TifonCrawler()
+    crawler._robots["tifon.hr"] = None  # robots already decided: allow all
+    seen: list[str] = []
+    index_path = urlsplit(TifonCrawler.INDEX_URL).path
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(str(request.url))
+        return httpx.Response(200, text="index text")
+
+    crawler.client = httpx.Client(
+        transport=httpx.MockTransport(handler), follow_redirects=True
+    )
+    crawler._install_redirect_guard(crawler.client)
+    start = "https://user:pass@TIFON.HR:443" + index_path
+    with pytest.raises(CrawlerBlocked):
+        crawler.fetch_text(start, encodings=["utf-8"], attempts=1)
+    assert crawler.blocked is True
+    assert seen == []
 
 
 def test_fetch_rejects_encoded_separator_before_robots():

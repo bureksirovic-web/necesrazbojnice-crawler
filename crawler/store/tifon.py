@@ -46,6 +46,18 @@ Rows with a missing, malformed or non-positive "Maloprodajna cijena"
 are skipped in keep_row (the Ravlic/Skupnjak pattern): no product is
 ever emitted without a valid price.
 
+Quantity reconciliation (#690 review round 2): "Neto količina" is mapped
+to quantity, but the feed sometimes contradicts the pack size written in
+the product name (a "RAKIJA TRAVARICA 0,1 L" published as 0,0100 L, a
+144-count "NUTELLA&GO T1x144" tray published as 1,0000 KOM). Before the
+quantity is stored it is reconciled name-first through the #482
+canonicalise_pack rule: a measured-size contradiction in the same
+dimension is rewritten to the name's size in the feed's unit; a
+contradicting piece count (a "<n>x<m>" multipack token, never a
+dimension triple like "32x16x40") is omitted (empty string) rather than
+published as a wrong package size. Consistent rows pass through
+byte-identical.
+
 Discovery rules: the index page is the only source of file names (never
 a hardcoded sample); links are validated against the exact published
 shape and the chain host; raw paths must be plain ASCII with no percent
@@ -71,6 +83,7 @@ FUEL_SEARCH_CHAINS (parent DECISION on #685).
 import datetime
 import logging
 import re
+from decimal import Decimal, InvalidOperation
 from urllib.parse import urljoin, urlsplit, urlunsplit
 from urllib.robotparser import RobotFileParser
 
@@ -78,6 +91,12 @@ import httpx
 from bs4 import BeautifulSoup
 
 from crawler.store.models import Store
+from service.pack_size import (
+    QuantityFamily,
+    _named_piece_multipack,
+    _normalise_unit,
+    canonicalise_pack,
+)
 
 from .base import BaseCrawler, CrawlerBlocked
 
@@ -333,15 +352,19 @@ class TifonCrawler(BaseCrawler):
         current = url
         seen_resources: set[tuple[str, str, int, str]] = set()
         for _ in range(self.MAX_REDIRECTS + 1):
-            # Canonicalize the authority (lowercase host, default port
-            # dropped) so base pacing and the 429 cooldown see ONE bucket
-            # per host, not one per alias spelling.
-            current = self._canonical_url(current)
+            # Validate the ORIGINAL url first: canonicalization drops
+            # userinfo (and folds host aliases), so checking only the
+            # canonical form would let https://user:pass@tifon.hr/... slip
+            # past _is_chain_url's userinfo rejection (#690 Nano finding).
             if not self._is_allowed_request_url(current):
                 self.blocked = True
                 raise CrawlerBlocked(
                     f"{self.CHAIN}: request outside the exact URL allowlist: {current}"
                 )
+            # Canonicalize the authority (lowercase host, default port
+            # dropped) so base pacing and the 429 cooldown see ONE bucket
+            # per host, not one per alias spelling.
+            current = self._canonical_url(current)
             resource_key = self._resource_key(current)
             if resource_key is None:
                 self.blocked = True
@@ -643,9 +666,17 @@ class TifonCrawler(BaseCrawler):
         return super().parse_csv(content, delimiter=delimiter)
 
     def fix_product_data(self, data: dict) -> dict:
-        """Mirror the sale price for rows explicitly flagged DA."""
+        """Mirror the sale price for DA rows; reconcile the quantity."""
         on_special = data.pop("on_special", None)
         data = super().fix_product_data(data)
+
+        # #690 review round 2: never store a feed quantity that contradicts
+        # the pack size written in the product name.
+        data["quantity"] = self._resolve_quantity_contradiction(
+            data.get("product") or "",
+            data.get("quantity") or "",
+            data.get("unit") or "",
+        )
 
         # One price column plus a DA/NE flag and the name of the sale
         # (docs/crawler.md "Prices"): on explicit DA rows the published
@@ -657,6 +688,52 @@ class TifonCrawler(BaseCrawler):
             data["special_price"] = data["price"]
 
         return data
+
+    #: A dimension triple ("32x16x40" cm on a bag) is never a multipack
+    #: count; only a single "<n>x<m>" token feeds the piece rule.
+    _DIMENSION_TRIPLE_RE = re.compile(r"\d+\s*[x×]\s*\d+\s*[x×]\s*\d+")
+
+    def _resolve_quantity_contradiction(
+        self, name: str, quantity: str, unit: str
+    ) -> str:
+        """Reconcile "Neto količina" with the pack size in the name (#690).
+
+        Name-first (#482 canonicalise_pack): when the name carries a
+        trusted measured size and the feed disagrees in the same
+        dimension, rewrite the quantity to the name's size expressed in
+        the feed's unit; when the name implies a different piece count,
+        omit the contradictory quantity (empty string). Consistent rows
+        pass through unchanged.
+        """
+        if not quantity:
+            return quantity
+        canonical = canonicalise_pack(name, quantity, unit, chain_code=self.CHAIN)
+        declared = _normalise_unit(unit)
+        if (
+            canonical.disagreement
+            and canonical.trusted
+            and canonical.source == "name"
+            and canonical.size is not None
+        ):
+            if declared is not None and declared[0] is canonical.family:
+                size = canonical.size / declared[1]
+                return f"{size:.4f}".replace(".", ",")
+            return ""
+        if (
+            declared is not None
+            and declared[0] is QuantityFamily.PIECE
+            and not self._DIMENSION_TRIPLE_RE.search(name)
+        ):
+            pieces = _named_piece_multipack(name)
+            if pieces:
+                count, inner = pieces
+                try:
+                    feed = Decimal(quantity.replace(",", "."))
+                except InvalidOperation:
+                    feed = None
+                if feed is not None and feed != count * inner:
+                    return ""
+        return quantity
 
     # -- store iteration --------------------------------------------------------
 
