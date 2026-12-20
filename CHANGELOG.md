@@ -1,5 +1,17 @@
 ## [Unreleased]
 - #679 excludes offers older than seven days, wholesale cases and conditional or loyalty prices from scan and basket comparisons. Each chosen barcode offer includes its price date.
+
+## [0.1.10] - 2026-12-17
+
+### Fixed
+- `/v2/freshness/` no longer answers 503 on prod: the bounded completeness probe now
+  descends the UNIQUE (chain_product_id, store_id, price_date) index once per listing
+  instead of skip-scanning (price_date, chain_product_id); 0.96–1.3 s → 0.25 s for a chain
+  with 80k listings and no prices (#683). Rollback: v0.1.9.
+
+## [0.1.9] - 2026-12-17
+
+Staging candidate for the scanner release train (#1791/#1911). It is not deployed to production; prod stays on v0.1.6. The tags v0.1.7 and v0.1.8 (11.12) had no changelog section of their own, so the entries below cover everything since 0.1.6.
 - #561 (S2): duplicate of #398 — the 2026-12-11 Konzum CloudFront URL layout (`20261211-62226620908,SUPERMARKET,PUŠKARIĆEVA 15,...`) that dropped 7 stores (`Could not parse address from: SUPERMARKET`; incl. MALI-1271 Puškarićeva 15 Lučko (10250 Zagreb) and MALI-1269 Varaždinska 61A Popovec (10360 Sesvete)) is already handled by `parse_store_info` dropping the leading 11-digit store-ID field (PR #400, `be20c256`); no parser change needed. No parser change, so the suite is the evidence: CI build run 49898881881 (head 1400cffe, rerun job 153828192866) green at 5706 passed; `tests/crawler/store/test_konzum_398.py` (9 passed) covers this path. (Fixes #561 as duplicate of #398.)
 - #655 validates scan aliases before publication, checks reader access at rollout and keeps each barcode’s pack, price and promotion history separate. Fork PRs replay the pinned resolver without secrets.
 - cr#650 basket scan fixes (Luna r1/r4/r5/r6 on PR #673): the one-item `/v2/basket/` now quotes ONLY the selected product per scan (a raw/UPC-E collision — both the EAN-8 key and its UPC-A product existing — no longer carries both candidates' listings), equivalent scans (`03810806` / `0038000001086` -> `38000001086`) are deduplicated order-preserving so a product is priced once, and the UPC-A expansion honours the explicit `format=upc_e` detector hint (web order: expansion first), while no-hint scans keep the raw-first expansion fallback byte-for-byte — the frozen-corpus acceptance behaviour; a 7-digit input expands via the zero-restored probe as before. `format` query param added to `/products/{ean}/` and `/v2/basket/`. Regression `tests/test_basket_upce_collision_650.py` (dedup falsified: fails without the dedup line). Prove: `.venv/bin/python -B -m pytest -s -p no:cacheprovider --basetemp=.pytest-650 -q tests/test_basket_upce_collision_650.py` -> 3 passed; ruff + ty clean. Rollback: `git revert` (additive query param + filter). (Refs bureksirovic-web/necesrazbojnice-crawler#650.)
