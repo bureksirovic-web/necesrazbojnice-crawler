@@ -9,6 +9,7 @@ PostgreSQL, no Qwen.
 from __future__ import annotations
 
 import unittest
+from pathlib import Path
 from datetime import date, datetime, timezone
 
 
@@ -57,6 +58,9 @@ class FakeDB:
     def head_batch(self) -> int | None:
         return self._head
 
+    def overlay_sha(self, batch_id):
+        return self.batch_report(batch_id).get("overlay_sha")
+
     def batch_report(self, batch_id: int | None) -> dict:
         if batch_id is None:
             return {}
@@ -86,13 +90,17 @@ class FakeDB:
     def listings(self, chain_ids: set, fold_dates=None) -> list[dict]:
         return [r for r in self._listings if r["chain"] in chain_ids]
 
+    def siblings(self, product_ids, chain_codes):
+        return [r for r in self.listings(chain_codes) if r["product_id"] in product_ids]
+
     def active_facts(self) -> list[dict]:
         return list(self._active_facts)
 
     # -- write surface (all staged; commit/rollback materialise) ------------
-    def insert_batch(self, batch_id: int, report: dict) -> None:
-        self.pending_batch = batch_id
+    def insert_batch(self, report: dict) -> int:
+        self.pending_batch = max(self._batches, default=self._head or 0) + 1
         self.pending_report = report
+        return self.pending_batch
 
     def insert_facts(self, rows: list[dict]) -> None:
         self.pending_facts = list(rows)
@@ -412,7 +420,6 @@ class TestFactsRefresh(unittest.TestCase):
             }
         )
         import scripts.facts.refresh as rf
-        from pathlib import Path
 
         from service.grocery_scope import DEFAULT_PATH
 
@@ -545,25 +552,33 @@ class TestFactsRefresh(unittest.TestCase):
         self.assertEqual(db.head_batch(), head1)  # no correction batch
         self.assertNotIn(106, {r["product_id"] for r in db.active_facts()})
 
-    def test_resolve_dsn_env_precedence(self):
-        # Luna #619 round 14 finding 1: the oneshot unit has no CJENA_DSN, so
-        # _resolve_dsn falls back to $DB_DSN then the systemd credential.
+    def test_prod_dsn_comes_only_from_systemd_credential(self):
+        # #713: env DSNs are ignored; the writer password is read from
+        # $CREDENTIALS_DIRECTORY and a missing credential fails closed.
+        import argparse
         import os
-        from scripts.facts.refresh import _resolve_dsn
+        import tempfile
+        from unittest import mock
 
-        old = {k: os.environ.get(k) for k in ("CJENA_DSN", "DB_DSN")}
-        try:
-            os.environ.pop("CJENA_DSN", None)
-            os.environ["DB_DSN"] = "postgresql://u:p@h/db"
-            self.assertEqual(_resolve_dsn(), "postgresql://u:p@h/db")
-            os.environ["CJENA_DSN"] = "postgresql://x:y@h/db2"
-            self.assertEqual(_resolve_dsn(), "postgresql://x:y@h/db2")
-        finally:
-            for k, v in old.items():
-                if v is None:
-                    os.environ.pop(k, None)
-                else:
-                    os.environ[k] = v
+        from scripts.facts import merge
+
+        ap = argparse.ArgumentParser()
+        with tempfile.TemporaryDirectory() as d:
+            Path(d, merge.CREDENTIAL_NAME).write_text("p@ss/w:rd\n")
+            env = {
+                "CREDENTIALS_DIRECTORY": d,
+                "CJENA_DSN": "postgresql://x:ignored@h/db",
+                "DB_DSN": "postgresql://x:ignored@h/db",
+            }
+            with mock.patch.dict(os.environ, env):
+                self.assertEqual(
+                    merge.production_dsn(ap, None),
+                    "postgresql://cjena_rw:p%40ss%2Fw%3Ard@127.0.0.1:5432/cjena",
+                )
+        with mock.patch.dict(os.environ, {"CJENA_DSN": "postgresql://u:p@h/cjena"}):
+            os.environ.pop("CREDENTIALS_DIRECTORY", None)
+            with self.assertRaises(SystemExit):
+                merge.production_dsn(ap, None)
 
     def test_correction_scan_detects_price_only_change(self):
         # Luna #619 round 15 finding 2: a price-only change (new

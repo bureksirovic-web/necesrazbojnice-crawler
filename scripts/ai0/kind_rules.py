@@ -149,6 +149,7 @@ def classify_offer(
     category: str = "",
     off_tags: str = "",
     ean: str | None = None,
+    include_reason: bool = False,
 ) -> dict[str, Any]:
     """Classify one offer. Returns leaf/fresh/kind/source/confidence/review_status.
 
@@ -171,6 +172,7 @@ def classify_offer(
         confidence = 0
         review = "unknown"
     return {
+        **({"classifier_reason": _reason} if include_reason else {}),
         "leaf": leaf,
         "fresh": fresh_of_leaf(leaf),
         "kind": kind_of_leaf(leaf),

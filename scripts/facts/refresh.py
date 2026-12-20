@@ -17,6 +17,9 @@ head is locked for the duration; overlapping invocations see the moved
 checkpoint and produce no second batch. Bootstrap without a checkpoint is
 conservative: every folded publication is recomputed.
 
+The separate --qwen timer fills database-specific overlays before BEGIN,
+one idle-engine request at a time, at any hour (#625).
+
 Do NOT call ``load_staging()`` (scripts/facts/merge.py) — it applies DDL
 and publishes independently.
 """
@@ -27,13 +30,13 @@ import argparse
 import hashlib
 import inspect
 import json
-import os
 import sys
 from datetime import date, datetime, timezone
+from pathlib import Path
 from typing import Any
 
 from scripts.ai0.kind_rules import classify_offer
-from scripts.facts.merge import merge_facts
+from scripts.facts import merge, qwen
 from service.grocery_scope import load_grocery_scope
 from service.pack_facts import compute_offer_pack
 
@@ -93,6 +96,7 @@ def _classify(row: dict) -> dict:
         category=str(row.get("category") or ""),
         off_tags=str(row.get("off_tags") or ""),
         ean=row.get("ean"),
+        include_reason=True,
     )
     out = {"product_id": int(row["product_id"]), **cls}
     return out
@@ -153,12 +157,129 @@ async def _m(db: Any, name: str, *args: Any, **kwargs: Any) -> Any:
     return result
 
 
-async def _arefresh(db: Any, *, now: datetime | None = None) -> int:
+def _recompute(
+    listings: list[dict], overlay: dict[int, dict], overrides: dict[int, str]
+) -> list[dict]:
+    classified = [_classify(r) for r in listings]
+    if overrides:
+        classified, _ = merge._apply_overrides(classified, overrides)
+    if overlay:
+        classified, _, _ = merge._apply_qwen_overlay(classified, overlay)
+    return merge.merge_facts(classified)
+
+
+async def _publish(db, report, listings, fresh, facts, packs, overlay_sha):
+    """Report actual published products, counting each priced product only once."""
+    priced = {int(r["product_id"]) for r in listings if r.get("price_dependent")}
+    recent = {
+        int(r["product_id"])
+        for r in listings
+        if r.get("first_seen") and r["first_seen"] > date(2026, 12, 13)
+    }
+    published = {
+        int(r["product_id"])
+        for r in facts
+        if r["review_status"] == "published" and r.get("leaf_id")
+    }
+    applied = {
+        int(r["product_id"])
+        for r in fresh
+        if r["source"] == "qwen" and r["product_id"] in published
+    }
+    covered = len(priced & published)
+    metrics = {
+        "products": len(facts),
+        "recomputed": len(fresh),
+        "published": len(published),
+        "qwen_applied": len(applied),
+        "qwen_applied_after_20261213": len(applied & recent),
+        "priced_products": len(priced),
+        "published_priced_products": covered,
+        "coverage_pct": round(100 * covered / len(priced), 4) if priced else None,
+    }
+    batch_id = await _m(
+        db, "insert_batch", {**report, **metrics, "overlay_sha": overlay_sha}
+    )
+    await _m(db, "insert_facts", facts)
+    await _m(db, "insert_packs", packs)
+    await _m(db, "switch_head", batch_id)
+    await _m(db, "commit")
+    print(json.dumps({"batch_id": batch_id, **metrics}, sort_keys=True))
+    return 0
+
+
+async def _publish_overlay(db, report, listings, answers, overrides, overlay_sha):
+    """Apply new or withdrawn answers without advancing the crawl checkpoint."""
+    facts = {r["product_id"]: r for r in await _m(db, "active_facts")}
+    previous = set(report.get("override_ids", []))
+    affected = set()
+    for pid in answers.terminal | overrides.keys() | previous:
+        row = facts.get(pid)
+        if pid in overrides:
+            if not row or row["source"] != "review" or row["leaf_id"] != overrides[pid]:
+                affected.add(pid)
+        elif pid in previous:
+            affected.add(pid)
+        elif row and row["source"] == "qwen":
+            # Only a terminal answer can retract a previous Qwen decision.
+            answer = answers.rows.get(pid)
+            if not answer or (
+                row["leaf_id"] != answer["leaf"]
+                or row["review_status"] != answer["review_status"]
+                or float(row["confidence"]) != answer["confidence"]
+            ):
+                affected.add(pid)
+        elif pid in answers.rows and (not row or row["review_status"] == "unknown"):
+            affected.add(pid)
+    fresh = _recompute(
+        [r for r in listings if r["product_id"] in affected], answers.rows, overrides
+    )
+    facts.update((r["product_id"], r) for r in fresh)
+    return await _publish(
+        db,
+        {**report, "override_ids": sorted(overrides)},
+        listings,
+        fresh,
+        sorted(facts.values(), key=lambda r: r["product_id"]),
+        await _m(db, "active_packs"),
+        overlay_sha,
+    )
+
+
+async def _arefresh(
+    db: Any,
+    *,
+    now: datetime | None = None,
+    qwen_dir: Path | None = None,
+    overlay_only: bool = False,
+    overrides: dict[int, str] | None = None,
+) -> int:
     """One refresh pass; returns the process exit code (0 ok, 1 failure)."""
     now = now or datetime.now(timezone.utc)
     try:
         await _m(db, "lock_head")
         head = await _m(db, "head_batch")
+        answers = merge.read_overlays(qwen_dir) if qwen_dir else merge.Overlays()
+        overlay = answers.rows
+        if overrides is None:
+            overrides = merge._read_overrides(merge.OVERRIDES) if qwen_dir else {}
+        # A new answer can arrive without a fold or listing change. Ignore
+        # transport-only changes, which cannot change the published batch.
+        overlay_sha = (
+            hashlib.sha256(
+                json.dumps(
+                    [overlay, overrides, sorted(answers.terminal - overlay.keys())],
+                    sort_keys=True,
+                ).encode()
+            ).hexdigest()
+            if answers.terminal or overrides
+            else None
+        )
+        # A previous pass may have installed the TSV but failed to publish.
+        # Recover it on the next timer tick even with an empty model queue.
+        # Otherwise leave listing/fold scans to the regular refresh.
+        if overlay_only and overlay_sha == await _m(db, "overlay_sha", head):
+            return 0
         report = await _m(db, "batch_report", head)
         known = set(report.get("fold_keys") or [])
         scope0 = set(load_grocery_scope())
@@ -176,13 +297,13 @@ async def _arefresh(db: Any, *, now: datetime | None = None) -> int:
         # run and let the key-set dedupe (known/excluded_known) decide what
         # is new. No chain bound — out-of-scope chains must still be seen so
         # they can be tracked as excluded and revisited when they enter scope.
-        folds = [
-            f for f in await _m(db, "folded_keys", None) if f.get("verdict") == "folded"
-        ]
+        folds = [] if overlay_only else await _m(db, "folded_keys", None)
         new_folds = [
             f
             for f in folds
-            if _fold_key(f) not in known and _fold_key(f) not in excluded_known
+            if f.get("verdict") == "folded"
+            and _fold_key(f) not in known
+            and _fold_key(f) not in excluded_known
         ]
         scope = scope0
         # Luna #619 round 5 finding 1: folds for chains outside the grocery
@@ -202,7 +323,6 @@ async def _arefresh(db: Any, *, now: datetime | None = None) -> int:
             # the tracked chains and stores the new fingerprints; the fold
             # checkpoint is kept (no fold changed). A carry-only batch (no
             # fingerprint change) preserves the prior report state.
-            nb = (head or 0) + 1
             # Luna #619 round 13 finding 3: track ALL processed chains (the
             # excluded ones plus the prior scope), so later correction checks
             # never miss a listing change on an in-scope chain.
@@ -219,7 +339,8 @@ async def _arefresh(db: Any, *, now: datetime | None = None) -> int:
             # processed publication's price date — listings whose latest
             # price is newer belong to a later fold, not this correction.
             last_pd = report.get("last_price_date")
-            corr_dates = {c: (last_pd or date.max) for c in chain_ids_fp}
+            bound = date.fromisoformat(str(last_pd)) if last_pd else date.max
+            corr_dates = {c: bound for c in chain_ids_fp}
             listings_fp = [
                 r
                 for r in (
@@ -241,13 +362,13 @@ async def _arefresh(db: Any, *, now: datetime | None = None) -> int:
                 # Nothing scanned and nothing removed: zero recomputations,
                 # no new batch.
                 return 0
-            if fp_now == fp_prev and not removed_pids:
-                # Identical eligible publications AND fingerprints: zero
-                # recomputations, no new batch (a listing newer than the
-                # checkpoint belongs to a later fold, not this scan).
-                return 0
-            classified_fp = [_classify(r) for r in listings_fp]
-            fresh_fp = merge_facts(classified_fp)
+            if overlay_only or (fp_now == fp_prev and not removed_pids):
+                if not qwen_dir or overlay_sha == report.get("overlay_sha"):
+                    return 0
+                return await _publish_overlay(
+                    db, report, listings_fp, answers, overrides, overlay_sha
+                )
+            fresh_fp = _recompute(listings_fp, overlay, overrides)
             # Luna #619 round 15 finding 3: a listing that left the current
             # scan would otherwise keep its old fact carried forward. Track
             # the prior scan's product IDs and treat the ones no longer
@@ -280,6 +401,7 @@ async def _arefresh(db: Any, *, now: datetime | None = None) -> int:
                 key=lambda r: int(r["chain_product_id"]),
             )
             fp_report = dict(report)
+            fp_report["override_ids"] = sorted(overrides)
             fp_report["listing_fingerprints"] = sorted(fp_now)
             fp_report["excluded_fold_keys"] = sorted(
                 excluded_known | {_fold_key(f) for f in excluded}
@@ -313,12 +435,15 @@ async def _arefresh(db: Any, *, now: datetime | None = None) -> int:
             for _p, _c in _pairs_fp:
                 _cbc.setdefault(_c, set()).add(_p)
             fp_report["scope_by_chain"] = {c: sorted(v) for c, v in _cbc.items()}
-            await _m(db, "insert_batch", nb, fp_report)
-            await _m(db, "insert_facts", facts_rows_fp)
-            await _m(db, "insert_packs", pack_rows_fp)
-            await _m(db, "switch_head", nb)
-            await _m(db, "commit")
-            return 0
+            return await _publish(
+                db,
+                fp_report,
+                listings_fp,
+                fresh_fp,
+                facts_rows_fp,
+                pack_rows_fp,
+                overlay_sha,
+            )
         # Luna #619 round 20 finding 2: track the chains from the PRIOR scope
         # too, so a product carried from an earlier chain stays in the scan
         # (and its membership is preserved) instead of being dropped when a
@@ -365,8 +490,17 @@ async def _arefresh(db: Any, *, now: datetime | None = None) -> int:
             pbd = r.get("price_basis_date")
             if pbd is None or pbd <= fd:
                 listings.append(r)
-        classified = [_classify(r) for r in listings]
-        fresh = merge_facts(classified)
+        # Only the folded offers contribute packs and checkpoints. For overlay
+        # eligibility, include every grocery sibling of the affected products.
+        candidates = {r["product_id"] for r in listings if r["product_id"] in overlay}
+        group = listings
+        if candidates:
+            seen = {r["chain_product_id"] for r in listings}
+            siblings = await _m(db, "siblings", sorted(candidates), sorted(scope))
+            group = listings + [
+                r for r in siblings if r["chain_product_id"] not in seen
+            ]
+        fresh = _recompute(group, overlay, overrides)
         # Complete replacement batch: recomputed rows for the affected
         # products, unchanged active rows carried over for the rest.
         # Luna #619 round 18 finding 2: products removed from the scanned
@@ -462,7 +596,6 @@ async def _arefresh(db: Any, *, now: datetime | None = None) -> int:
         pack_rows = sorted(
             fresh_packs + carried_packs, key=lambda r: int(r["chain_product_id"])
         )
-        batch_id = (head or 0) + 1
         # Luna #619 round 1 finding 1: the checkpoint is tied to the folds
         # ACTUALLY processed (max folded_at), not wall-clock now — a fold
         # committed after the query but before commit would otherwise be
@@ -479,11 +612,10 @@ async def _arefresh(db: Any, *, now: datetime | None = None) -> int:
         _scope_pairs_fold = sorted(
             {(int(r["product_id"]), str(r.get("chain"))) for r in listings}
         )
-        await _m(
+        return await _publish(
             db,
-            "insert_batch",
-            batch_id,
             {
+                "override_ids": sorted(overrides),
                 "refresh_checkpoint": checkpoint_next.isoformat(),
                 "last_price_date": (
                     last_price_date.isoformat() if last_price_date else None
@@ -513,83 +645,61 @@ async def _arefresh(db: Any, *, now: datetime | None = None) -> int:
                 "listing_fingerprints": sorted(
                     {listing_fingerprint(r) for r in listings}
                 ),
-                "products": len(facts_rows),
-                "published": sum(
-                    1 for r in facts_rows if r.get("review_status") == "published"
-                ),
-                "recomputed": len(fresh),
             },
+            listings,
+            fresh,
+            facts_rows,
+            pack_rows,
+            overlay_sha,
         )
-        await _m(db, "insert_facts", facts_rows)
-        await _m(db, "insert_packs", pack_rows)
-        # The pointer switch is the LAST statement of the transaction.
-        await _m(db, "switch_head", batch_id)
-        await _m(db, "commit")
-        return 0
-    except Exception:
+    except Exception as exc:
+        print(f"facts refresh failed ({type(exc).__name__})", file=sys.stderr)
         await _m(db, "rollback")
         return 1
 
 
-def refresh(db: Any, *, now: datetime | None = None) -> int:
+def refresh(
+    db: Any, *, now: datetime | None = None, qwen_dir: Path | None = None
+) -> int:
     """Synchronous entry point (the tests' surface). Runs ``_arefresh`` on a
     fresh event loop; works with the sync test double and, from ``main()``
     inside a running loop, callers await ``_arefresh`` directly."""
-    return __import__("asyncio").run(_arefresh(db, now=now))
-
-
-def _resolve_dsn() -> str | None:
-    """Luna #619 round 14 finding 1: the oneshot unit gets no CJENA_DSN of its
-    own, so resolve the DSN the same way ops/run-crawl.sh does — explicit
-    --dsn, else $CJENA_DSN, else $DB_DSN, else the writer credential from the
-    systemd credential store. Returns None when no DSN can be resolved."""
-    dsn = os.environ.get("CJENA_DSN") or os.environ.get("DB_DSN")
-    if dsn:
-        return dsn
-    cred_dir = os.environ.get("CREDENTIALS_DIRECTORY")
-    pw = None
-    if cred_dir:
-        for name in ("importer-db-password.cred", "cjena-rw-password"):
-            path = os.path.join(cred_dir, name)
-            if os.access(path, os.R_OK):
-                try:
-                    pw = open(path, encoding="utf-8").read().strip()
-                    if pw:
-                        break
-                except OSError:
-                    pw = None
-    if not pw:
-        try:
-            import subprocess
-
-            pw = subprocess.run(
-                [
-                    "systemd-creds",
-                    "decrypt",
-                    "/etc/cjena/importer-db-password.cred",
-                ],
-                capture_output=True,
-                text=True,
-                check=True,
-            ).stdout.strip()
-        except (OSError, subprocess.CalledProcessError):
-            pw = None
-    if not pw:
-        return None
-    return f"postgresql://cjena_rw:{pw}@127.0.0.1:5432/cjena"
+    return __import__("asyncio").run(_arefresh(db, now=now, qwen_dir=qwen_dir))
 
 
 def main(argv: list[str] | None = None) -> int:
-    ap = argparse.ArgumentParser(prog="scripts.facts.refresh")
+    ap = argparse.ArgumentParser(prog="scripts.facts.refresh", allow_abbrev=False)
+    ap.add_argument("--dsn", help="PostgreSQL URI (default staging)")
     ap.add_argument(
-        "--dsn",
-        default=_resolve_dsn(),
-        help="PostgreSQL DSN (default $CJENA_DSN / $DB_DSN / systemd cred)",
+        "--prod",
+        action="store_true",
+        help="production: password-free DSN plus the systemd credential",
+    )
+    ap.add_argument(
+        "--qwen",
+        action="store_true",
+        help="fill missing facts on the idle local engine before refreshing",
+    )
+    ap.add_argument(
+        "--qwen-dir",
+        type=Path,
+        help="overlay directory (.database must name the target outside grocery staging)",
     )
     args = ap.parse_args(argv)
-    if not args.dsn:
-        print("no DSN: pass --dsn or set CJENA_DSN", file=sys.stderr)
-        return 2
+    if args.dsn is None and not args.prod and merge.credential_password():
+        # The production unit delivers the writer credential: a bare run with
+        # it present targets production, never silently staging.
+        args.prod = True
+    if args.prod:
+        args.dsn = merge.production_dsn(ap, args.dsn)
+    elif args.dsn is None:
+        args.dsn = merge.STAGING_DSN
+    database = merge.check_target(ap, args.dsn, args.prod)
+    args.qwen_dir, override_path = merge.artifact_paths(ap, database, args.qwen_dir)
+    if args.prod and (override_path is None or not override_path.is_file()):
+        ap.error("--prod requires a bound --qwen-dir with facts_overrides.tsv")
+    if args.qwen and args.qwen_dir is None:
+        ap.error("--qwen requires a database-bound --qwen-dir")
 
     import asyncpg
 
@@ -599,15 +709,7 @@ def main(argv: list[str] | None = None) -> int:
             self._batch: int | None = None
 
         async def lock_head(self):
-            # Luna #619 round 12 finding 1: a transaction-scoped advisory lock
-            # is guaranteed even when the facts_head singleton row is absent,
-            # so concurrent first refreshes cannot race on the same batch ID.
-            await self.conn.execute(
-                "SELECT pg_advisory_xact_lock(hashtext('cjena.facts_head'))"
-            )
-            await self.conn.execute(
-                "SELECT batch_id FROM cjena.facts_head WHERE singleton FOR UPDATE"
-            )
+            await merge.lock_head(self.conn)
 
         async def head_batch(self):
             row = await self.conn.fetchrow(
@@ -615,13 +717,19 @@ def main(argv: list[str] | None = None) -> int:
             )
             return row["batch_id"] if row else None
 
+        async def overlay_sha(self, batch_id):
+            return await self.conn.fetchval(
+                "SELECT report->>'overlay_sha' FROM cjena.facts_batch WHERE id = $1",
+                batch_id,
+            )
+
         async def batch_report(self, batch_id):
             if batch_id is None:
                 return {}
             row = await self.conn.fetchrow(
                 "SELECT report FROM cjena.facts_batch WHERE id = $1", batch_id
             )
-            return dict(row["report"]) if row else {}
+            return json.loads(row["report"]) if row else {}
 
         async def folded_keys(self, chain_codes):
             # Luna #619 round 14 finding 2: the commit-safe cursor is the fold
@@ -648,6 +756,23 @@ def main(argv: list[str] | None = None) -> int:
                 )
             return [dict(r) for r in rows]
 
+        async def chain_products_of(self, chain_codes):
+            return await self.conn.fetch(
+                "SELECT cp.id AS chain_product_id FROM public.chain_products cp "
+                "JOIN public.chains c ON c.id = cp.chain_id WHERE c.code = ANY($1)",
+                chain_codes,
+            )
+
+        async def siblings(self, product_ids, chain_codes):
+            return await self.conn.fetch(
+                "SELECT cp.product_id, cp.id AS chain_product_id, cp.name, cp.category, p.ean "
+                "FROM public.chain_products cp JOIN public.products p ON p.id = cp.product_id "
+                "JOIN public.chains c ON c.id = cp.chain_id "
+                "WHERE cp.product_id = ANY($1::int[]) AND c.code = ANY($2::text[])",
+                product_ids,
+                chain_codes,
+            )
+
         async def listings(self, chain_codes, fold_dates=None):
             # The real listing surface: chain_products (name/category) joined
             # to products (ean/brand) and the observations in public.prices.
@@ -665,6 +790,7 @@ def main(argv: list[str] | None = None) -> int:
             rows = await self.conn.fetch(
                 "SELECT cp.product_id, c.code AS chain, cp.id AS "
                 "chain_product_id, cp.name, cp.category, cp.unit, cp.quantity, '' AS off_tags, "
+                "(p.created_at AT TIME ZONE 'Europe/Zagreb')::date AS first_seen, "
                 "p.ean, "  # Luna #619 round 24: pack
                 # sizing reads these (compute_offer_pack); omitting them gave
                 # refreshed offers the wrong unit/pack size.
@@ -672,14 +798,14 @@ def main(argv: list[str] | None = None) -> int:
                 "MAX(pr.price_date) AS price_basis_date "
                 "FROM chain_products cp "
                 "JOIN public.chains c ON c.id = cp.chain_id "
-                "LEFT JOIN public.products p ON p.id = cp.product_id "
+                "JOIN public.products p ON p.id = cp.product_id "
                 "JOIN UNNEST($2::text[], $3::date[]) AS fb(code, pd) "
                 "  ON fb.code = c.code "
                 "LEFT JOIN public.prices pr ON pr.chain_product_id = cp.id "
                 "  AND pr.price_date <= fb.pd "
                 "WHERE c.code = ANY($1) "
                 "GROUP BY cp.id, cp.product_id, c.code, cp.name, cp.category, "
-                "cp.unit, cp.quantity, p.ean",
+                "cp.unit, cp.quantity, p.ean, p.created_at",
                 sorted(chain_codes),
                 chains,
                 dates,
@@ -689,7 +815,7 @@ def main(argv: list[str] | None = None) -> int:
         async def active_facts(self):
             rows = await self.conn.fetch(
                 "SELECT product_id, leaf_id, review_status, source, "
-                "confidence, commodity, variant, brand, clean_name "
+                "confidence, commodity, variant, brand, clean_name, input_hash "
                 "FROM cjena.product_facts_active"
             )
             return [dict(r) for r in rows]
@@ -703,55 +829,58 @@ def main(argv: list[str] | None = None) -> int:
             )
             return [dict(r) for r in rows]
 
-        async def insert_batch(self, batch_id, report):
-            self._batch = batch_id
-            await self.conn.execute(
-                "INSERT INTO cjena.facts_batch (id, taxonomy_sha, rules_sha, report) "
-                "VALUES ($1, '', '', $2::jsonb)",
-                batch_id,
-                json.dumps(report),
-            )
+        async def insert_batch(self, report):
+            self._batch = await merge.insert_batch(self.conn, "", "", report)
+            return self._batch
 
         async def insert_facts(self, rows):
-            for r in rows:
-                await self.conn.execute(
-                    "INSERT INTO cjena.product_facts "
-                    "(batch_id, product_id, leaf_id, commodity, variant, brand, "
-                    "clean_name, confidence, source, review_status, input_hash) "
-                    "VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)",
-                    self._batch,
-                    r["product_id"],
-                    r.get("leaf_id"),
-                    r.get("commodity"),
-                    r.get("variant"),
-                    r.get("brand"),
-                    r.get("clean_name"),
-                    float(r.get("confidence") or 0),
-                    r.get("source") or "rule",
-                    r.get("review_status") or "unknown",
-                    r.get("input_hash") or "",
-                )
+            await self.conn.executemany(
+                "INSERT INTO cjena.product_facts "
+                "(batch_id, product_id, leaf_id, commodity, variant, brand, "
+                "clean_name, confidence, source, review_status, input_hash) "
+                "VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)",
+                (
+                    (
+                        self._batch,
+                        r["product_id"],
+                        r.get("leaf_id"),
+                        r.get("commodity"),
+                        r.get("variant"),
+                        r.get("brand"),
+                        r.get("clean_name"),
+                        float(r.get("confidence") or 0),
+                        r.get("source") or "rule",
+                        r.get("review_status") or "unknown",
+                        r.get("input_hash") or "",
+                    )
+                    for r in rows
+                ),
+            )
 
         async def insert_packs(self, rows):
-            for r in rows:
-                await self.conn.execute(
-                    "INSERT INTO cjena.offer_pack "
-                    "(batch_id, chain_product_id, family, inner_qty, pack_count, "
-                    "size, wholesale_case, evidence, price_dependent, "
-                    "price_basis_date, input_hash) "
-                    "VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)",
-                    self._batch,
-                    r["chain_product_id"],
-                    r.get("family"),
-                    r.get("inner_qty"),
-                    r.get("pack_count"),
-                    r.get("size"),
-                    r.get("wholesale_case", False),
-                    r.get("evidence"),
-                    r.get("price_dependent", False),
-                    r.get("price_basis_date"),
-                    r.get("input_hash") or "",
-                )
+            await self.conn.executemany(
+                "INSERT INTO cjena.offer_pack "
+                "(batch_id, chain_product_id, family, inner_qty, pack_count, "
+                "size, wholesale_case, evidence, price_dependent, "
+                "price_basis_date, input_hash) "
+                "VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)",
+                (
+                    (
+                        self._batch,
+                        r["chain_product_id"],
+                        r.get("family"),
+                        r.get("inner_qty"),
+                        r.get("pack_count"),
+                        r.get("size"),
+                        r.get("wholesale_case", False),
+                        r.get("evidence"),
+                        r.get("price_dependent", False),
+                        r.get("price_basis_date"),
+                        r.get("input_hash") or "",
+                    )
+                    for r in rows
+                ),
+            )
 
         async def switch_head(self, batch_id):
             # Luna #619 round 16/19 finding 2: upsert the singleton (a bare
@@ -779,11 +908,30 @@ def main(argv: list[str] | None = None) -> int:
             await self.conn.execute("ROLLBACK")
 
     async def run() -> int:
+        if args.qwen and not qwen.admit():
+            print("Qwen facts deferred")
+            return 0
+        overrides = merge._read_overrides(override_path) if override_path else {}
         conn = await asyncpg.connect(args.dsn)
         try:
+            if args.qwen:
+                # A session lock serializes writers without blocking ordinary
+                # refreshes or holding a transaction while awaiting the model.
+                if not await conn.fetchval(
+                    "SELECT pg_try_advisory_lock(hashtext('cjena.facts_qwen'))"
+                ):
+                    return 0
+                await qwen.fill(
+                    await qwen.candidates(conn),
+                    args.qwen_dir,
+                    overrides,
+                    dsn=args.dsn,
+                )
             await conn.execute("BEGIN")
             db = PgDB(conn)
-            return await _arefresh(db)
+            return await _arefresh(
+                db, qwen_dir=args.qwen_dir, overlay_only=args.qwen, overrides=overrides
+            )
         finally:
             await conn.close()
 
