@@ -70,6 +70,9 @@ CHAIN_CATEGORIES: dict[str, str] = {
     "pivac": "grocery",
     # Mesnice Ravlić: butcher chain (hr#912).
     "ravlic": "grocery",
+    # Tifon: MOL-group fuel stations; the feed carries station goods
+    # only, so the chain starts outside grocery (parent DECISION #685).
+    "tifon": "other",
     # Travel FREE: duty-free/travel shops (hr#905).
     "travelfree": "grocery",
     "plodine": "grocery",

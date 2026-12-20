@@ -98,6 +98,12 @@ EXPECTED: dict[str, tuple[int, int, int]] = {
     # rolling archive); the Gajev trg capture (fixture) carries 1047
     # rows. Lower bound only; hand-update after the first full run.
     "ravlic": (1, 1047, 1047),
+    # Tifon (bureksirovic-web/necesrazbojnice-crawler#685). 54 station
+    # files at probe 2026-12-17 (one per station, only the wanted
+    # date's folder is listed); the Banići-Slano capture (fixture)
+    # carries 1279 rows.
+    # lower bound, hand-update after first full run (#23/#643 pattern).
+    "tifon": (1, 1279, 1279),
     # Travel FREE (bureksirovic-web/necesrazbojnice-crawler#663). All
     # 4 stores publish (probe 2026-12-16: Gruda 5558, Novi Varoš 6008,
     # Vinjani Donji 5851, Županja 3636 = 21053 products at the fixed
