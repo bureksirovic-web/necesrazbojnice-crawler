@@ -42,6 +42,23 @@ SIZE = re.compile(r"(?<![\d.])\d+(?:\.\d+)?\s*(?:kg|gr?|ml|cl|dl|l)\b")
 METHOD = "pack-v1+qwen+human"
 
 
+GTIN_LENGTHS = (8, 12, 13, 14)
+PERCENT = re.compile(r"(\d+(?:\.\d+)?)\s*%")
+
+
+def strict_ean(raw: str) -> str | None:
+    """Canonical key of a real GTIN as published, else None.
+
+    `is_valid_ean` accepts any 8-14 digit string, so a 9, 10, 11 digit or
+    padded-to-15 code can carry a coincidental check digit. Only the four GTIN
+    lengths are accepted for alias evidence (#637).
+    """
+    raw = raw.strip()
+    if len(raw) not in GTIN_LENGTHS or not raw.isdigit():
+        return None
+    return canonical_ean(raw)
+
+
 @lru_cache(maxsize=16384)
 def brand_key(raw: str) -> str:
     return re.sub(r"[\W_]+", " ", _normalize_brand(raw) or "").strip()
@@ -115,6 +132,72 @@ class Listing:
             return None
         return brand, tuple(tokens), pack.unit_base, pack.size, package
 
+    def conflicts(self, key: tuple) -> bool:
+        """Whether this occurrence of a pair's barcode contradicts its identity.
+
+        The two listings that form a pair must match `identity()` exactly. Every
+        OTHER chain that sells the same barcode is only checked for evidence of
+        a different product (brand, measured pack, packaging, fat percentage);
+        a title that cannot be parsed, or names no brand, proves nothing.
+        """
+        if strict_ean(self.ean) is None:
+            return True
+        brand, tokens, unit_base, size, package = key
+        found = self.identity(expected_brand=brand)
+        if found == key:
+            return False
+        own_brand = brand_key(self.brand)
+        if found:
+            own_brand = found[0]
+        if own_brand and own_brand not in {"nema brend", "bez brenda"}:
+            first, second = own_brand.split(), brand.split()
+            if first[: len(second)] != second and second[: len(first)] != first:
+                return True
+        if found:
+            _, _, other_base, other_size, other_package = found
+            if (other_base, other_size) != (unit_base, size):
+                return True
+            if package and other_package and package != other_package:
+                return True
+        else:
+            name = re.sub(r"(?<=\d),(?=\d)", ".", fold_name(self.name))
+            if self.unit.lower() in {"kom", "ko"} and re.fullmatch(
+                r"\d+(?:[.,]\d+)?", self.quantity
+            ):
+                pack = canonicalise_pack(name, None, None)
+            else:
+                unit = None if self.unit.lower() in {"kom", "ko"} else self.unit
+                pack = canonicalise_pack(name, self.quantity, unit)
+            if (
+                pack.trusted
+                and pack.unit_base in {"l", "kg"}
+                and not pack.disagreement
+                and pack.pack_count == 1
+                and not pack.wholesale_case
+                and (pack.unit_base, pack.size) != (unit_base, size)
+            ):
+                return True
+            packages = PACKAGE.findall(name)
+            if (
+                package
+                and packages
+                and {
+                    "tetrapak"
+                    if p in {"tb", "brik", "karton"} or p.startswith("tetra")
+                    else p
+                    for p in packages
+                }
+                - {package}
+            ):
+                return True
+        percents = set(
+            PERCENT.findall(re.sub(r"(?<=\d),(?=\d)", ".", fold_name(self.name)))
+        )
+        wanted = {t for t in tokens if t.replace(".", "").isdigit() and "%" in tokens}
+        if percents and wanted and not percents & wanted:
+            return True
+        return False
+
 
 @dataclass(frozen=True)
 class Pair:
@@ -165,7 +248,7 @@ def candidates(
             counts[item.ean[:6]] += 1
         if (
             not is_degenerate_ean(item.ean)
-            and (ean := canonical_ean(item.ean))
+            and (ean := strict_ean(item.ean))
             and (key := item.identity())
         ):
             own[key][ean] = item
@@ -183,30 +266,45 @@ def candidates(
                 continue
             if brand_key(item.brand) not in brands or is_degenerate_ean(item.ean):
                 continue
-            if (ean := canonical_ean(item.ean)) and (key := item.identity()) in own:
+            if (ean := strict_ean(item.ean)) and (key := item.identity()) in own:
                 matches[key].setdefault(ean, item)
     counts["no_exact_ean"] = unmatched.total()
     counts["chains"] = len(paths)
 
-    # Revisit EVERY occurrence on both sides, including other brands, padded
-    # codes, unparseable packs and target barcodes seen outside the target.
-    # Only the small set of possible matches needs a full identity index.
+    # Revisit EVERY occurrence of the candidate barcodes on both sides,
+    # including other brands, padded codes, unparseable packs and target
+    # barcodes seen outside the target. Only the small set of possible matches
+    # needs this pass. Titles of other chains vary freely ("PURE", "LOT:...",
+    # "1/1"), so an occurrence blocks only on evidence of a DIFFERENT product.
     possible = {k for k in matches if len(own[k]) == len(matches[k]) == 1}
-    relevant = {ean: k[0] for k in possible for ean in (*own[k], *matches[k])}
-    identities = defaultdict(set)
+    relevant = {ean: k for k in possible for ean in (*own[k], *matches[k])}
+    conflicted: set[str] = set()
     if relevant:
         for path in paths:
             for item in listings(path):
-                if (ean := normalize_barcode(item.ean)) in relevant:
-                    identities[ean].add(item.identity(expected_brand=relevant[ean]))
+                if (ean := normalize_barcode(item.ean)) in relevant and (
+                    item.conflicts(relevant[ean])
+                ):
+                    conflicted.add(ean)
+
+    # One retailer code maps to one canonical barcode and no barcode is on
+    # both sides: conflicting or chained pairs are all dropped, never picked.
+    uses: Counter = Counter()
+    for key in possible:
+        uses.update(normalize_barcode(e) for e in (*own[key], *matches[key]))
 
     unique = []
-    for key in possible:
+    for key in sorted(possible, key=repr):
         ((retailer_ean, retailer),) = own[key].items()
         ((other_ean, other),) = matches[key].items()
         pair = Pair(retailer, other)
         counts[f"{pair.band}_pairs"] += 1
-        if identities[retailer_ean] != {key} or identities[other_ean] != {key}:
+        if (
+            retailer_ean in conflicted
+            or other_ean in conflicted
+            or uses[retailer_ean] != 1
+            or uses[other_ean] != 1
+        ):
             counts["blocked"] += 1
             if blocked is not None:
                 blocked.append(pair)

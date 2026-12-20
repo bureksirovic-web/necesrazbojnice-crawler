@@ -1169,7 +1169,7 @@ def test_title_support_never_overrides_brand_or_pack(tmp_path):
     for conflict in [
         replace(secondary, name=PET.name),
         replace(secondary, brand="Another"),
-        replace(secondary, name="No brand 1 L"),
+        replace(secondary, name="No brand 2 L", quantity="2 L"),
     ]:
         archive(tmp_path, conflict)
         assert not job.candidates(tmp_path, "kaufland")[0]
@@ -1319,3 +1319,232 @@ def test_one_pool_connection_per_request_with_aliases(offers, monkeypatch):
     monkeypatch.setenv("SCAN_ALIAS", "1")
     asyncio.run(get(eans=SCAN.ean))
     assert acquires == [1], f"scan basket acquired {len(acquires)} pool connections"
+
+
+# Published price-list rows copied verbatim from the 2026-12-15 archive: the
+# barcode 3850354000501 (Dukat 1 L) as every chain titles it.
+REAL = [
+    (
+        "boso",
+        "3850354000501",
+        "DUKAT",
+        "SVJEŽ DUKAT 1 L MLIJE.3,2%MM",
+        "1000 ML",
+        "KOM",
+        "800800",
+    ),
+    (
+        "branka",
+        "3850354000501",
+        "",
+        "MLIJEKO SVJEŽE LURA 1/1 3.2%",
+        "1.000 L",
+        "KOM",
+        "605/125",
+    ),
+    (
+        "bure",
+        "3850354000501",
+        "",
+        "MLIJ.SV.3,2% 1 L DUKAT LOT:23122026",
+        "",
+        "KOM",
+        "3850354000501",
+    ),
+    (
+        "dukat",
+        "3850354000501",
+        "DUKAT",
+        "DUKAT SVJEŽE MLIJEKO 1L KARTON",
+        "1.000 L",
+        "L",
+        "000000000000010120",
+    ),
+    (
+        "konzum",
+        "3850354000501",
+        "DUKAT",
+        "MLIJEKO SVJEŽE 3.2% 1L PURE DUKAT",
+        "1.00 l",
+        "ko",
+        "02230137",
+    ),
+    (
+        "ktc",
+        "3850354000501",
+        "DUKAT D.D. ZAGREB",
+        "SVJEŽE MLIJEKO 3,2% 1/1 DUKAT",
+        "1.00",
+        "L",
+        "04042",
+    ),
+    (
+        "lorenco",
+        "3850354000501",
+        "",
+        "SVJEŽE MLIJEKO DUKAT 3,2% 1/1",
+        "",
+        "KOM",
+        "3850354000501",
+    ),
+    (
+        "ntl",
+        "3850354000501",
+        "DUKAT MLJEČNA INDUSTRIJA DIONIČKO DRUŠTV",
+        "MLIJEKO SVJEŽE 3,2 mm 1L BRIK DUKAT",
+        "1",
+        "l",
+        "162501",
+    ),
+    (
+        "plodine",
+        "3850354000501",
+        "DUKAT",
+        "SVJEZE MLIJEKO 3,2% 1 L TB DUKAT",
+        "1 L",
+        "KOM",
+        "021762",
+    ),
+    (
+        "studenac",
+        "3850354000501",
+        "DUKAT UKUPNO BEZ GAUDE",
+        "MLIJEKO SVJEŽE DUKAT3,2% 1L",
+        "",
+        "kom",
+        "9",
+    ),
+    (
+        "trgovina-krk",
+        "3850354000501",
+        "DUKAT - mliječno",
+        "MLIJEKO SVJEŽE 3,2%MM 1L LURA",
+        "1",
+        "l",
+        "7",
+    ),
+    (
+        "vrutak",
+        "3850354000501",
+        "DUKAT",
+        "N-MLIJEKO DUKAT 1.00L 3.2%MM SVJEŽE -12/1- 120",
+        "1 L",
+        "KOM",
+        "8",
+    ),
+    (
+        "kaufland",
+        "3858883520002",
+        "Dukat",
+        "Dukat svježe mlijeko 3,2% mm 1L tetrapak",
+        "1",
+        "KOM",
+        "00400042",
+    ),
+    (
+        "stridon",
+        "3858883520002",
+        "DUKAT",
+        "MLIJEKO SVJEŽE 3.2%MM 1 L DUKAT",
+        "1 L",
+        "kom",
+        "5",
+    ),
+]
+
+
+def real_rows(*extra):
+    rows = [job.Listing(*r[:1], *r[1:]) for r in REAL]
+    return [*rows, *extra]
+
+
+def test_real_archive_dukat_pair_is_a_candidate(tmp_path):
+    """Seen at head: candidates=4, blocked=125 on the real day, Dukat excluded."""
+    archive(tmp_path, *real_rows())
+    pairs, counts = job.candidates(tmp_path, "kaufland")
+    assert [(p.retailer.ean, p.canonical.ean) for p in pairs] == [
+        (CARTON.ean, SCAN.ean)
+    ]
+    assert counts["blocked"] == 0
+
+
+@pytest.mark.parametrize(
+    "conflict",
+    [
+        (
+            "spar",
+            "3850354000501",
+            "Dukat",
+            "Dukat svježe mlijeko 3,2% mm 1,5 l PET",
+            "1.5 L",
+            "KOM",
+            "1",
+        ),
+        (
+            "spar",
+            "3850354000501",
+            "DUKAT",
+            "SVJEZE MLIJEKO 2,8% 1 L DUKAT",
+            "1 L",
+            "KOM",
+            "1",
+        ),
+        (
+            "spar",
+            "3850354000501",
+            "DUKAT",
+            "SVJEZE MLIJEKO 3,2% 1 L PET DUKAT",
+            "1 L",
+            "KOM",
+            "1",
+        ),
+        (
+            "spar",
+            "3850354000501",
+            "Zdenka",
+            "SVJEZE MLIJEKO 3,2% 1 L",
+            "1 L",
+            "KOM",
+            "1",
+        ),
+    ],
+)
+def test_real_archive_conflicting_occurrence_still_blocks(tmp_path, conflict):
+    archive(tmp_path, *real_rows(job.Listing(*conflict)))
+    assert job.candidates(tmp_path, "kaufland")[0] == []
+
+
+@pytest.mark.parametrize("pad", ["0" * 2, "0" * 3])
+def test_non_gtin_lengths_never_form_or_pass_a_pair(tmp_path, pad):
+    # 15 digits (a GTIN-14 padded again) and a 9 digit code are not GTINs.
+    long_scan = replace(SCAN, ean=pad + SCAN.ean)
+    archive(tmp_path, CARTON, long_scan)
+    assert job.candidates(tmp_path, "kaufland")[0] == []
+    # a malformed occurrence of an otherwise good pair's barcode blocks it
+    archive(tmp_path, CARTON, SCAN, replace(SCAN, chain="spar", ean=pad + SCAN.ean))
+    assert job.candidates(tmp_path, "kaufland")[0] == []
+
+
+def test_strict_ean_lengths():
+    # check digit validates for the 9 digit zero-stripped form of a GTIN-8
+    assert job.strict_ean("12345670") == "12345670"
+    assert job.strict_ean("012345670") is None
+    assert job.strict_ean(SCAN.ean) == SCAN.ean
+    assert job.strict_ean("0" + SCAN.ean) == SCAN.ean  # GTIN-14 form
+    assert job.strict_ean("00" + SCAN.ean) is None
+
+
+def test_conflicting_alias_candidates_are_all_dropped(tmp_path):
+    # two distinct canonical barcodes for one retailer code, and a chain
+    second = replace(
+        SCAN,
+        chain="spar",
+        ean="3850354000518",
+        name=SCAN.name.replace("TB", "TETRAPAK"),
+    )
+    archive(tmp_path, CARTON, SCAN, second)
+    assert job.candidates(tmp_path, "kaufland")[0] == []
+    # a canonical barcode that is itself another retailer code is chained
+    chained = replace(SCAN, chain="kaufland", ean="3858883520019", product_id="x")
+    archive(tmp_path, CARTON, chained, SCAN)
+    assert job.candidates(tmp_path, "kaufland")[0] == []
