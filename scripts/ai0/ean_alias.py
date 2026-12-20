@@ -64,6 +64,24 @@ def brand_key(raw: str) -> str:
     return re.sub(r"[\W_]+", " ", _normalize_brand(raw) or "").strip()
 
 
+def _variant_differs(ours: tuple, theirs: tuple) -> bool:
+    """Both titles carry a distinct word the other lacks (jagoda vs vanilija).
+
+    Extra words on one side only (lot numbers, "pure", a repeated brand) and
+    truncated spellings ("mlij." for "mlijeko") are feed noise, not evidence.
+    """
+
+    def unmatched(a: tuple, b: tuple) -> bool:
+        return any(
+            len(x) >= 4
+            and x.isalpha()
+            and not any(len(y) >= 3 and (x.startswith(y) or y.startswith(x)) for y in b)
+            for x in a
+        )
+
+    return unmatched(ours, theirs) and unmatched(theirs, ours)
+
+
 @dataclass(frozen=True)
 class Listing:
     chain: str
@@ -159,6 +177,10 @@ class Listing:
                 return True
             if package and other_package and package != other_package:
                 return True
+            # Same brand and pack but different remaining words (flavour,
+            # variant): a different product sold under the same barcode.
+            if _variant_differs(tokens, found[1]):
+                return True
         else:
             name = re.sub(r"(?<=\d),(?=\d)", ".", fold_name(self.name))
             if self.unit.lower() in {"kom", "ko"} and re.fullmatch(
@@ -177,6 +199,20 @@ class Listing:
                 and (pack.unit_base, pack.size) != (unit_base, size)
             ):
                 return True
+            if (
+                pack.trusted
+                and (pack.unit_base, pack.size) == (unit_base, size)
+                and not pack.disagreement
+                and pack.pack_count == 1
+                and not pack.wholesale_case
+            ):
+                rest = SIZE.sub(" ", PACKAGE.sub(" ", name))
+                rest = re.sub(r"%\s*m\.?m\b", "%", rest)
+                for word in brand.split():
+                    rest = re.sub(rf"\b{re.escape(word)}\b", " ", rest)
+                other = sorted(re.findall(r"\d+(?:\.\d+)?|[^\W\d]+|[%+]", rest))
+                if _variant_differs(tokens, tuple(other)):
+                    return True
             packages = PACKAGE.findall(name)
             if (
                 package

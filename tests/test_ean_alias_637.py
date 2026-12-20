@@ -110,6 +110,24 @@ def test_reject_unsafe_match(tmp_path, other):
     assert job.candidates(tmp_path, "kaufland")[0] == []
 
 
+@pytest.mark.parametrize(
+    "third_name,third_brand",
+    [("Dukat jogurt vanilija 1 L", "Dukat"), ("Jogurt vanilija 1 L", "")],
+)
+def test_other_chain_flavour_conflict_blocks(tmp_path, third_name, third_brand):
+    base = replace(CARTON, name="Dukat jogurt jagoda 1 L", quantity="1 L")
+    scan = replace(SCAN, name="Dukat jogurt jagoda 1 L", brand="Dukat")
+    third = replace(
+        scan, chain="konzum", name=third_name, brand=third_brand, product_id="9"
+    )
+    archive(tmp_path, base, scan, third)
+    pairs, counts = job.candidates(tmp_path, "kaufland")
+    assert pairs == []
+    assert counts["blocked"] == 1
+    archive(tmp_path, base, scan, replace(third, name="Dukat jogurt jagoda 1 L"))
+    assert len(job.candidates(tmp_path, "kaufland")[0]) == 1
+
+
 def test_ambiguous_candidates_are_excluded(tmp_path):
     archive(tmp_path, CARTON, SCAN, replace(SCAN, ean=PET.ean))
     assert not job.candidates(tmp_path, "kaufland")[0]
