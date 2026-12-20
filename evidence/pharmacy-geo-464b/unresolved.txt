@@ -31,3 +31,17 @@ skupnjak PJ-03, Koprivnička 78/A, 42203 Šemovec (Općina Trnovec Bartolovečki
 Nominatim returns only road-level hits on "Koprivnička ulica, Šemovec"
 (osm 1580136115/1000448070/1000448072), no house number. Luna #570
 decision: Koprivnička 78/A-style hits without the house number stay blank.
+
+dvorzak 007, Gandhijeva 3, 10090 Zagrebsusedgrad (Gajnice) — Nominatim
+returns zero candidates in the Croatia bbox for the published address
+(evidence/pharmacy-geo-464b/dvorzak/nominatim-007.json: []). No OSM
+record; the census's only dvorzak osm point (n2124938192, Lučko) carries no
+branch address and sits in Prečko, so it does not corroborate Gandhijeva 3.
+Row 10717 appended with blank coords per the salus 001 precedent. The
+census's Gandhijeva 1-3/10000 disagrees with the published file metadata
+(Gandhijeva 3/10090 Zagrebsusedgrad); the row keeps the file's metadata.
+
+lepes: no unresolved branches in this PR — both dispensing units already
+carry their #448 census-verified rows (10699 street-level point; 10700
+Tuhelj Gajeva 4 blank, OSM has no "Gajeva" street there, measured
+2026-12-13).

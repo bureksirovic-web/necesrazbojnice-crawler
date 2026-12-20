@@ -314,6 +314,10 @@ class DvorzakCrawler(BaseCrawler):
         # branch code -> (time, url, store) of the latest edition that day
         best: dict[str, tuple[str, str, Store]] = {}
         available: set[datetime.date] = set()
+        # Links whose file-name stamp is not a real calendar date (Astra
+        # #695): reported in the ValueError so callers can tell "the date
+        # published no lists" from "lists rejected for bad stamps".
+        bad_date_links = 0
 
         for href in re.findall(r'href="([^"]+\.xml)"', html):
             # The real page links absolute URLs; urljoin also covers relative
@@ -343,6 +347,7 @@ class DvorzakCrawler(BaseCrawler):
                     int(m["date"][:4]), int(m["date"][4:6]), int(m["date"][6:])
                 )
             except ValueError:
+                bad_date_links += 1
                 logger.debug(f"Skipping link, invalid date in file name: {href}")
                 continue
             available.add(file_date)
@@ -359,10 +364,13 @@ class DvorzakCrawler(BaseCrawler):
                 best[store.store_id] = (m["time"], url, store)
 
         if not best:
-            raise ValueError(
-                f"No price list found for {date} "
-                f"(available: {[d.isoformat() for d in sorted(available)]})"
-            )
+            detail = f"available: {[d.isoformat() for d in sorted(available)]}"
+            if bad_date_links:
+                # Astra #695: a file for the date may exist with an
+                # unreadable stamp; the caller must be able to fail closed
+                # on that instead of stepping back onto another day.
+                detail += f"; bad-date links: {bad_date_links}"
+            raise ValueError(f"No price list found for {date} ({detail})")
 
         urls = [(url, store) for _time, url, store in best.values()]
         logger.info(f"Found {len(urls)} price lists for {date}")

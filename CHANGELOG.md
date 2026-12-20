@@ -2,6 +2,8 @@
 
 - #464: talan branch rows (P-6 Cvjetna cesta 9 Zagreb, P-5 Trg slobode 1 Varaždin) appended to `enrichment/stores.csv` (ids 10712-10713); first full staging run 2026-12-17 measured (2, 1428, 2856, `evidence/pharmacy-geo-464b/talan/counts.txt`) and `EXPECTED["talan"]` hand-updated.
 - #464: skupnjak branch rows (PJ-01 Supila, PJ-02 Zagrebačka 13, PJ-03 Šemovec) appended to `enrichment/stores.csv` (ids 10714-10716); staging run 2026-12-18 measured (3, 13968, 17423, `evidence/pharmacy-geo-464b/skupnjak/counts.txt`) and `EXPECTED["skupnjak"]` hand-updated; PJ-02 coords left blank (census node n14382708461 is house 94/42104; saved way 277854142 is building-level, `evidence/pharmacy-geo-464b/unresolved.txt`); PJ-03 zipcode corrected 42202 → 42203 per its saved Nominatim evidence.
+- #464 (qwen-crawler-464b, LEPEŠ): `EXPECTED["lepes"]` in `crawler/cli/daily.py` pinned to the measured staging run on the 2026-12-17 requested crawl date (two newest dispensing-unit files, both published 2026-12-16; 2 stores, 11210 products, 13633 prices; `evidence/pharmacy-geo-464b/lepes/counts.txt`); rollback: `git revert`.
+- #464 (qwen-crawler-464b, Dvoržak 007): `enrichment/stores.csv` row 10717 appended with the adapter's real published file metadata Gandhijeva 3/Zagrebsusedgrad/10090 — the census's Gandhijeva 1-3/10000 disagrees; coords blank, no OSM candidate (`evidence/pharmacy-geo-464b/unresolved.txt`); rollback: `git revert`.
 
 ## [0.1.10] - 2026-12-17
 
