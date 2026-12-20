@@ -18,10 +18,15 @@ Pinned here, no-DB for the shape and against the scratch cjena_api_test DB
 2. All five parameters keep their exact slots and semantics: $1 listing
    ids, $2/>= date window start, $3/< date window end, $4 store filter
    (NULL = all), $5 availability flag.
-3. EXPLAIN on the scratch DB uses the unique key index on the PROD-SHAPED
-   query (non-NULL store filter, the town request #683 timed out on); on a
-   small homogeneous scratch DB the planner only commits to the descent
-   under that filter.
+3. EXPLAIN on the scratch DB uses the unique key index on BOTH store-filter
+   branches — the PROD-SHAPED non-NULL $4 branch (the town request #683
+   timed out on) AND the original UNFILTERED $4=NULL branch. The proof is
+   deterministic on a fresh repo-seeded DB: the test ANALYZEs public.prices
+   first (CI provisioning makes cjena_ro the table owner and seeds with
+   statistics), so the planner's index choice does not depend on whether
+   auto-analyze happened to fire — without statistics the planner takes the
+   price_date-leading idx_prices_price_date_chain_product on a small
+   homogeneous scratch DB (measured on the 59,388-row fresh seed).
 4. The rewritten query returns EXACTLY the same rows as the legacy ANY()
    read (EXCEPT ALL symmetric, both store-filter branches), with duplicate
    $1 ids deduplicated like ANY() did.
@@ -91,16 +96,22 @@ def test_history_prices_sql_is_lateral_descent_of_unique_index():
 
 
 def test_history_prices_explains_unique_index_descent(v2_dsn):
-    """Plan proof on the scratch DB, PROD-SHAPED: the request that hit the
-    timeout (#683) was /v2/products/<ean>/?town=..., so $4 carries the
-    town's NON-NULL store filter. On a small homogeneous scratch DB the
-    planner only commits to the unique-key descent under that filter;
-    with $4=NULL it takes a cheaper seq/date-index scan shape (measured
-    on a 2,088-row scratch DB), which is why the prod-shaped query — not
-    the $4=NULL one — is pinned here. The prod-shaped EXPLAIN (store
-    filter, same window/ids) descends
-    prices_chain_product_id_store_id_price_date_key, never the price_date-
-    leading idx_prices_price_date_chain_product."""
+    """Plan proof on the scratch DB, BOTH store-filter branches, with
+    statistics guaranteed: the test ANALYZEs public.prices first, so the
+    plan is the same on a fresh repo-seeded DB as on an aged one. The
+    prod-shaped NON-NULL $4 branch (the /v2/products/<ean>/?town=... request
+    #683 timed out on) AND the original UNFILTERED $4=NULL branch must both
+    descend prices_chain_product_id_store_id_price_date_key, never the
+    price_date-leading idx_prices_price_date_chain_product."""
+    # Deterministic statistics: without them the planner prefers the
+    # price_date-leading index on a fresh seed (measured). cjena_ro owns
+    # public.prices in CI provisioning, so this ANALYZE runs; if the role
+    # lacks the privilege, provisioning's own ANALYZE already supplied the
+    # statistics — either way the EXPLAIN below sees real estimates.
+    try:
+        asyncio.run(_fetch(v2_dsn, "ANALYZE public.prices"))
+    except Exception:
+        pass
     store_rows = asyncio.run(
         _fetch(
             v2_dsn,
@@ -115,19 +126,29 @@ def test_history_prices_explains_unique_index_descent(v2_dsn):
     )
     assert store_rows, "scratch window carries no stores to filter on"
     store_filter = "ARRAY[" + ",".join(str(r["store_id"]) for r in store_rows) + "]"
-    sql = "EXPLAIN " + _formatted_history_sql().replace(
-        "$1::int[]", "ARRAY[171833,176416]::int[]"
-    ).replace("$2::date", "DATE '2026-12-05'").replace(
-        "$3::date", "DATE '2026-12-17'"
-    ).replace("$4::int[]", f"{store_filter}::int[]").replace("$5::bool", "true")
-    rows = asyncio.run(_fetch(v2_dsn, sql))
-    plan = "\n".join(r["QUERY PLAN"] for r in rows)
-    assert "prices_chain_product_id_store_id_price_date_key" in plan, (
-        f"history read does not descend the unique index:\n{plan}"
+    base = (
+        _formatted_history_sql()
+        .replace("$1::int[]", "ARRAY[171833,176416]::int[]")
+        .replace("$2::date", "DATE '2026-12-05'")
+        .replace("$3::date", "DATE '2026-12-17'")
+        .replace("$5::bool", "true")
     )
-    assert "idx_prices_price_date_chain_product" not in plan, (
-        f"planner still takes the price_date-leading index:\n{plan}"
-    )
+    for label, store_literal in (
+        # The prod-shaped branch: /v2/products/<ean>/?town=... carries the
+        # town's NON-NULL store list.
+        ("non-NULL $4", store_filter),
+        # The original unfiltered branch: no town -> $4 IS NULL.
+        ("$4 NULL", "NULL"),
+    ):
+        sql = "EXPLAIN " + base.replace("$4::int[]", f"{store_literal}::int[]")
+        rows = asyncio.run(_fetch(v2_dsn, sql))
+        plan = "\n".join(r["QUERY PLAN"] for r in rows)
+        assert "prices_chain_product_id_store_id_price_date_key" in plan, (
+            f"history read ({label}) does not descend the unique index:\n{plan}"
+        )
+        assert "idx_prices_price_date_chain_product" not in plan, (
+            f"planner still takes the price_date-leading index ({label}):\n{plan}"
+        )
 
 
 def test_history_prices_rows_identical_to_legacy_read(v2_dsn):

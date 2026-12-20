@@ -1,15 +1,7 @@
 ## [Unreleased]
 
 ### Fixed
-- `/v2/products/<ean>/?town=...` no longer 500s when the akcija own-history read hits the
-  2 s statement_timeout on a cold cache (#683 part 2): the history fetch in
-  `_build_products_response` now catches `QueryCanceledError` and keeps the honest empty
-  history, so `classify_akcija`'s depth gate answers `insufficient-history` instead of
-  failing the page — the same degradation the search endpoint handlers use (cjena-hr#1210).
-  The #683 part 1 index-led read and the equivalence/EXPLAIN tests are in 0.1.10/PR #717;
-  part 3 (post-restart warm-up probe) is deferred. Prove:
-  `CJENA_V2_TEST_DSN=<scratch> pytest tests/test_history_prices_query_683.py tests/test_v2_akcija_wiring.py`
-  -> 14 passed. Rollback: `git revert`.
+- #683 part 2 (PR #717): the akcija own-history read in `_build_products_response` catches `QueryCanceledError` and degrades to the honest `insufficient-history` verdict instead of a 500 when the 2 s statement_timeout fires on a cold cache (prod 2026-12-17 Dukat 3850102230044; same degradation the search handlers use, cjena-hr#1210); part 1 is the index-led read + shape/plan/equivalence tests in `tests/test_history_prices_query_683.py` (0.1.10/PR #717), part 3 (post-restart warm-up probe) is deferred to #719. Prove: `CJENA_V2_TEST_DSN=<scratch> pytest tests/test_history_prices_query_683.py tests/test_v2_akcija_wiring.py` -> 14 passed. Rollback: `git revert`.
 
 ## [0.1.10] - 2026-12-17
 
