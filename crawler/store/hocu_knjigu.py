@@ -6,7 +6,7 @@ from urllib.parse import urljoin
 
 from bs4 import BeautifulSoup, Tag
 
-from crawler.store.models import Store
+from crawler.store.models import Product, Store
 
 from .base import BaseCrawler
 
@@ -153,6 +153,20 @@ class HocuKnjiguCrawler(BaseCrawler):
             data["special_price"] = data["price"]
 
         return data
+
+    def parse_csv_row(self, row: dict) -> Product:
+        # From the 2026-12-19 files on the CSV carries BOTH "Barkod" and
+        # "EAN barkod", and a row may leave "Barkod" empty with the barcode
+        # in "EAN barkod". The base parser reads the first PRESENT column
+        # name, so an empty "Barkod" would shadow "EAN barkod" and lose the
+        # barcode; coalesce per row before mapping. The old format has no
+        # "EAN barkod" column, so this is a no-op there.
+        if (
+            not (row.get("Barkod") or "").strip()
+            and (row.get("EAN barkod") or "").strip()
+        ):
+            row = {**row, "Barkod": row["EAN barkod"]}
+        return super().parse_csv_row(row)
 
     def keep_row(self, row: dict[str, str]) -> bool:
         # The placeholder row (Šifra 100000) carries prices but is not a

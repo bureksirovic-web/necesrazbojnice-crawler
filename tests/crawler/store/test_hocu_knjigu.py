@@ -233,6 +233,31 @@ def test_barcode_fallback_for_unnamed_barcode_rows(crawler: HocuKnjiguCrawler):
     assert products[0].barcode == f"hocu_knjigu:{products[0].product_id}"
 
 
+def test_barcode_falls_back_to_ean_barkod(crawler: HocuKnjiguCrawler):
+    # From the 2026-12-19 files on, the CSV carries BOTH "Barkod" and
+    # "EAN barkod"; a row may leave "Barkod" empty with the barcode in
+    # "EAN barkod". The base parser stops at the first present column name,
+    # so the adapter coalesces per row. Row shaped like the new-format file.
+    row = {
+        "Naziv robe": "Boka Kotorska od kampanela do kampanela !!",
+        "Šifra robe": "100001",
+        "Marka robe": "AGM d.o.o.",
+        "Neto količina": "",
+        "Jedinica mjere": "KOM",
+        "Maloprodajna cijena": "35,84",
+        "Posebni oblik prodaje": "NE",
+        "Cijena za jedinicu mjere": "",
+        "Barkod": "",
+        "EAN barkod": "9789531743983",
+        "Bazna cijena": "35,84",
+    }
+    header = ";".join(row)
+    values = ";".join(str(v) for v in row.values())
+    products = crawler.parse_csv(f"{header}\n{values}\n", delimiter=";")
+    assert len(products) == 1
+    assert products[0].barcode == "9789531743983"
+
+
 def test_missing_required_column_abandons_file(crawler: HocuKnjiguCrawler):
     # A file without the anchor price column is a breaking format change.
     text = load_fixture(P04_FIXTURE)
@@ -297,11 +322,21 @@ def test_build_store(crawler: HocuKnjiguCrawler):
 def _su(sql: str, database: str) -> str:
     """Run SQL as the postgres superuser (same pattern as the sibling
     adapter lanes' scratch import proofs, e.g. tests/crawler/store/
-    test_bauhaus.py)."""
+    test_bauhaus.py). With CJENA_CI_DSN set (the CI-mode pattern of
+    tests/_db_provision.py) the superuser DSN is used over TCP instead of
+    sudo -u postgres."""
+    import os
     import subprocess
 
-    r = subprocess.run(
-        [
+    admin = os.environ.get("CJENA_CI_DSN", "").strip()
+    if admin:
+        from urllib.parse import urlsplit, urlunsplit
+
+        parts = urlsplit(admin)
+        dsn = urlunsplit(parts._replace(path=f"/{database}"))
+        cmd = ["psql", dsn, "-v", "ON_ERROR_STOP=1", "-tAc", sql]
+    else:
+        cmd = [
             "sudo",
             "-n",
             "-u",
@@ -313,7 +348,9 @@ def _su(sql: str, database: str) -> str:
             "ON_ERROR_STOP=1",
             "-tAc",
             sql,
-        ],
+        ]
+    r = subprocess.run(
+        cmd,
         capture_output=True,
         text=True,
         timeout=120,
