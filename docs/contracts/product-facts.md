@@ -80,11 +80,15 @@ sudo /usr/local/sbin/rig-admin -- systemd-run --pipe --wait --collect \
   -p User=tomi -p WorkingDirectory="$PWD" -p UMask=0077 \
   -p LoadCredentialEncrypted=importer-db-password.cred:/etc/cjena/importer-db-password.cred \
   /usr/bin/uv run --frozen python -m scripts.facts.merge --prod --qwen-dir /home/tomi/.local/share/cjena/facts
-systemctl --user link "$PWD/ops/systemd/cjena-facts.service" "$PWD/ops/systemd/cjena-facts.timer"
-systemctl --user daemon-reload
-systemctl --user start cjena-facts.service
-systemctl --user enable --now cjena-facts.timer
+sudo /usr/local/sbin/rig-admin -- systemctl link "$PWD/ops/systemd/cjena-facts.service" "$PWD/ops/systemd/cjena-facts.timer"
+sudo /usr/local/sbin/rig-admin -- systemctl daemon-reload
+sudo /usr/local/sbin/rig-admin -- systemctl start cjena-facts.service
+sudo /usr/local/sbin/rig-admin -- systemctl enable --now cjena-facts.timer
 ```
+
+`cjena-facts.service` is a SYSTEM unit (a user manager ignores `User=` and cannot be assumed to decrypt a host-key credential). UNVERIFIED: that systemd decrypts the existing `importer-db-password.cred` for this unit has not been exercised, nor has the transient-unit seed. Before enabling the timer, the operator checks the first `systemctl start` log shows the credential loaded; tracked as a needs-admin issue.
+
+The Qwen pass (`cjena-facts-qwen.*`, staging only) is a user unit pair. #625 criterion 3 (nightly 01:00-05:00) is met by engine-idle gating (`admit()` plus ENGINE-HOLD) rather than a clock window.
 
 On failure leave the timer stopped and restore the saved #622 head, including NULL.
 

@@ -7,7 +7,11 @@ After=cjena-crawl.service
 
 [Service]
 Type=oneshot
-# Link this unit from the deployed checkout. %Y resolves to its ops/systemd.
+# SYSTEM unit (not a user unit: User= is ignored by the user manager and the
+# host-encrypted credential needs the system manager). Installed with
+# `rig-admin -- systemctl link` from the deployed checkout; %Y resolves to its
+# ops/systemd. The qwen-dir below is the install location named in the release
+# steps (docs/contracts/product-facts.md).
 WorkingDirectory=%Y
 # #713: the writer password is delivered only as an encrypted systemd
 # credential ($CREDENTIALS_DIRECTORY/importer-db-password.cred); it is never

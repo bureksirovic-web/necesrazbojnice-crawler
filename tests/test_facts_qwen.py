@@ -875,6 +875,42 @@ def test_missing_credential_fails_closed(tmp_path, monkeypatch, capsys):
     assert SECRET not in capsys.readouterr().err
 
 
+@pytest.mark.parametrize(
+    "query",
+    [
+        "password=LEAKED",
+        "passfile=/x",
+        "sslpassword=x",
+        "service=other",
+        "PASSWORD=LEAKED",
+        "sslmode=require&password=LEAKED",
+        "application_name=x",
+        "host=/tmp",
+    ],
+)
+def test_prod_dsn_refuses_query_credentials_and_unknown_params(
+    tmp_path, monkeypatch, capsys, query
+):
+    import argparse
+
+    monkeypatch.setenv("CREDENTIALS_DIRECTORY", str(_credential_dir(tmp_path)))
+    dsn = f"postgresql://cjena_rw@127.0.0.1:5432/cjena?{query}"
+    with pytest.raises(SystemExit, match="2"):
+        merge.production_dsn(argparse.ArgumentParser(), dsn)
+    assert "LEAKED" not in capsys.readouterr().err
+
+
+def test_prod_dsn_allows_sslmode(tmp_path, monkeypatch):
+    import argparse
+
+    monkeypatch.setenv("CREDENTIALS_DIRECTORY", str(_credential_dir(tmp_path)))
+    out = merge.production_dsn(
+        argparse.ArgumentParser(),
+        "postgresql://cjena_rw@127.0.0.1:5432/cjena?sslmode=require",
+    )
+    assert out.endswith("@127.0.0.1:5432/cjena?sslmode=require")
+
+
 def test_repo_never_persists_credentials():
     """Static guard: no unit, doc or code path writes a credential to an
     env file, argv or the environment."""

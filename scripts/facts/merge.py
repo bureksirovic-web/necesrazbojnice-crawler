@@ -43,7 +43,10 @@ from urllib.parse import parse_qsl, quote, urlsplit
 
 
 REPO = Path(__file__).resolve().parents[2]
-JOB = Path("/home/tomi/Research/jobs/2026-12-06-cjena-hr")
+JOB = Path(
+    os.environ.get("CJENA_FACTS_JOB")
+    or Path.home() / "Research/jobs/2026-12-06-cjena-hr"
+)
 MIGRATION = REPO / "service" / "db" / "migrations" / "2026-12-13_product_facts.sql"
 TAXONOMY = REPO / "data" / "taxonomy.yaml"
 OFF_MAP = REPO / "data" / "off_map.yaml"
@@ -55,6 +58,7 @@ STAGING_DSN = f"postgresql:///{STAGING_DB}?host=/run/postgresql"
 
 
 CREDENTIAL_NAME = "importer-db-password.cred"
+PROD_QUERY_ALLOW = frozenset({"sslmode"})
 PROD_DSN = "postgresql://cjena_rw@127.0.0.1:5432/cjena"
 
 
@@ -87,6 +91,11 @@ def production_dsn(parser: argparse.ArgumentParser, dsn: str | None) -> str:
         port = uri.port
     except ValueError:
         parser.error("invalid PostgreSQL URI")
+    if any(k.lower() not in PROD_QUERY_ALLOW for k, _ in parse_qsl(uri.query, True)):
+        parser.error(
+            "--prod accepts only these DSN query parameters: "
+            + ", ".join(sorted(PROD_QUERY_ALLOW))
+        )
     password = credential_password()
     if not password:
         parser.error(
