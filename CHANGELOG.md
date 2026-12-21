@@ -1,4 +1,29 @@
 ## [Unreleased]
+- `/v2/products/{ean}/` no longer answers 500 when the 2 s statement timeout cancels the
+  history-prices read (`_HISTORY_PRICES_SQL` under `with_akcija` in `_build_products_response`):
+  that read only feeds the akcija / 30-day-low annotations, so a `QueryCanceledError` there
+  degrades to the exact no-history shape — same price rows, annotations absent (never a
+  fabricated discount or 30-day low), one WARNING `history_read_timeout` (≤5 EANs, no SQL).
+  A cancellation on the current-price read still fails (never a guessed price); a genuine
+  non-cancellation DB error still 500s. Prod evidence: 2026-12-20 18:16–18:19 v0.1.10,
+  5/5 probes for two widely sold EANs → 500 (#683 comment). Prove:
+  `uv run pytest tests/test_history_timeout_degrades.py -q` → 5 passed; existing
+  product-detail tests and ruff green. Rollback: `git revert`. (Fixes #720. Refs #683.)
+- #735 (PR #723 review, nano r1): the history-read timeout fallback now runs in a
+  SAVEPOINT (`ReadOnlyDatabase.fetch_in_savepoint`, one helper, used at the
+  `_build_products_response` history read). Under `SCAN_ALIAS=1` the product-detail
+  request pins one connection inside a repeatable-read transaction
+  (`ReadOnlyDatabase.snapshot()`); a statement cancelled ON that pinned connection
+  aborted the whole transaction, so the reads after the degrade (`_chain_id_to_code`,
+  `_reviewed_packs`) answered `InFailedSQLTransactionError` and the request 500ed
+  instead of degrading. The savepoint rollback keeps the pinned transaction usable;
+  with `SCAN_ALIAS=0` it is an ordinary transaction with the same rows and
+  cancellation semantics. Regression
+  `tests/test_history_timeout_degrades.py::test_scan_alias_pinned_history_timeout_degrades`
+  (cancellation injected on the pinned connection itself; red at the pre-fix head
+  with 500 `InFailedSQLTransactionError`, green after). Prove:
+  `uv run pytest tests/test_history_timeout_degrades.py -q` → 5 passed. Rollback:
+  `git revert`. (Refs #720, #683.)
 - RC6-T9 (bureksirovic-web/necesrazbojnice-crawler#292): enrichment store rows for links (18) and cakovec (11) with known addresses only, plus `scripts/enrich_stores_from_crawl.py` (idempotent, from each chain's crawl `stores.csv`) and `tests/test_enrich_stores_rc6.py`; code-only stores (babycenter, bauhaus) left for a later geocoding pass, never guessed.
 - cr#625 production writer credential stays a systemd credential (incident #713, PR #626): `ops/systemd/cjena-facts.service` again uses `LoadCredentialEncrypted=importer-db-password.cred:/etc/cjena/importer-db-password.cred` instead of a plaintext `facts.env`; `refresh --prod` and `merge --prod` build the writer URI from `$CREDENTIALS_DIRECTORY/importer-db-password.cred` (`merge.production_dsn`), ignore `CJENA_DSN`/`DB_DSN`, refuse any DSN carrying a password, and fail closed with `missing systemd credential importer-db-password.cred` when it is absent. The release seed runs `merge --prod` in a transient unit with the same credential, so the password is never decrypted into a shell variable, file, argv or env file. Tests: `test_secret_never_written_or_logged`, `test_missing_credential_fails_closed`, `test_repo_never_persists_credentials`. Prove: `uv run pytest tests/test_facts_qwen.py tests/test_facts_refresh.py tests/test_facts_merge.py -q`. Rollback: `git revert`.
 - cr#625 staging artifact binding (Luna #626 r10 finding 2, PR #626): `artifact_paths()` let an explicitly supplied `--qwen-dir` for the staging database skip the `.database` marker check whenever the marker was absent, so staging could load unbound `leaf.tsv`/`pack.tsv`/overrides from an arbitrary directory. An explicit staging dir must now carry a matching `.database` marker; only the implicit default grocery dir (which shares IDs with the legacy snapshot) keeps the shortcut. Regressions `TestArtifactPathsStagingMarker` (explicit-without-marker rejected, explicit-matching accepted, explicit-mismatched rejected). Prove: `uv run pytest tests/test_facts_merge.py -q` -> 16 passed; ruff + ty clean. Rollback: `git revert`.
