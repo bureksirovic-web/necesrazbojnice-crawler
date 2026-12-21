@@ -349,9 +349,13 @@ def create_archive(path: Path, output: Path, replaced=()):
 
     An existing archive of that date is never truncated: entries whose
     top-level directory is not in `replaced` (the chains crawled in this
-    run) are kept byte for byte. The result is written to a temp file in
-    the same directory and moved into place, so a crash cannot leave a
-    half-written archive.
+    run) are kept byte for byte, and only the `replaced` chains' directories
+    plus one fresh archive-info.txt are added on top: writing every file of
+    `path` again would duplicate the kept entries of chains this run did not
+    crawl (#756 review). Without an existing archive every file of `path`
+    goes in, as before. The result is written to a temp file in the same
+    directory and moved into place, so a crash cannot leave a half-written
+    archive.
 
     Args:
         path: Path to the directory to archive.
@@ -361,11 +365,26 @@ def create_archive(path: Path, output: Path, replaced=()):
     """
     replaced_names = set(replaced)
     kept: list[tuple[ZipInfo, bytes]] = []
-    if output.exists():
+    existing = output.exists()
+    if existing:
         with ZipFile(output) as zf:
             for info in zf.infolist():
                 if info.filename.split("/", 1)[0] not in replaced_names:
                     kept.append((info, zf.read(info.filename)))
+
+    if existing:
+        # Only the replaced chains' directories and one fresh archive-info.txt
+        # join the kept entries; the rest of `path` is already in the ZIP.
+        files: list[Path] = []
+        for chain in sorted(replaced_names):
+            chain_dir = path / chain
+            if chain_dir.is_dir():
+                files.extend(chain_dir.rglob("*"))
+        archive_info = path / "archive-info.txt"
+        if archive_info.is_file():
+            files.append(archive_info)
+    else:
+        files = list(path.rglob("*"))
 
     output.parent.mkdir(parents=True, exist_ok=True)
     fd, tmp_name = tempfile.mkstemp(dir=output.parent, prefix=f"{output.name}.tmp-")
@@ -374,7 +393,7 @@ def create_archive(path: Path, output: Path, replaced=()):
             with ZipFile(raw, "w", compression=ZIP_DEFLATED, compresslevel=9) as zf:
                 for info, data in kept:
                     zf.writestr(info, data)
-                for file in path.rglob("*"):
+                for file in files:
                     zf.write(file, arcname=file.relative_to(path))
         os.replace(tmp_name, output)
     finally:

@@ -257,6 +257,50 @@ def test_zero_store_chain_leaves_existing_zip_untouched(tmp_path, monkeypatch):
         assert zf.read("lidl/prices.csv") == lidl_files["lidl/prices.csv"]
 
 
+def test_mixed_run_zero_store_dm_adds_no_duplicate_zip_entries(
+    tmp_path, fake_dm, monkeypatch
+):
+    """
+    Issue #756 review round 1: on a persistent output directory a zero-store
+    dm attempt leaves the chain's old CSVs on disk; when another chain
+    succeeds on the same date the existing ZIP is rewritten with only that
+    chain in `replaced`, so the old dm directory must not be added a second
+    time on top of the kept dm entries — one dm/prices.csv entry (the kept
+    one), the fresh lidl entries and exactly one archive-info.txt
+    (ops/backfill_provenance.py iterates every prices.csv entry of the ZIP).
+    """
+    day_dir = tmp_path / "2026-12-18"
+    day_dir.mkdir()
+    dm_seed = _seed_chain(day_dir, "dm")  # old dm CSVs in the persistent dir
+    source = tmp_path / "source"
+    _seed_chain(source, "dm")
+    _seed_chain(source, "lidl")
+    create_archive(source, tmp_path / "2026-12-18.zip")
+
+    class ZeroStoreDm(FakeDmCrawler):
+        def iter_stores(self, target: datetime.date):
+            yield from ()
+
+    _fake_plain(monkeypatch, "lidl")
+    monkeypatch.setitem(crawler_crawl.CRAWLERS, "dm", ZeroStoreDm)
+
+    crawl(tmp_path, LIST_DAY, chains=["dm", "lidl"], createzip=True)
+
+    with ZipFile(tmp_path / "2026-12-18.zip") as zf:
+        names = zf.namelist()
+        assert names.count("dm/prices.csv") == 1
+        # the kept entry is the old seeded dm content, byte for byte
+        assert zf.read("dm/prices.csv") == dm_seed["dm/prices.csv"]
+        # the chain that succeeded carries its fresh CSVs
+        assert names.count("lidl/prices.csv") == 1
+        assert (
+            zf.read("lidl/prices.csv") == (day_dir / "lidl" / "prices.csv").read_bytes()
+        )
+        assert names.count("archive-info.txt") == 1
+    # the zero-store attempt leaves the old dm CSVs on disk untouched
+    assert (day_dir / "dm" / "prices.csv").read_bytes() == dm_seed["dm/prices.csv"]
+
+
 def test_direct_crawl_resolution_failure_skips_dm(
     tmp_path, fake_dm, caplog: pytest.LogCaptureFixture
 ):
