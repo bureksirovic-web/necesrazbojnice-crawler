@@ -244,6 +244,12 @@ def test_zero_store_chain_leaves_existing_zip_untouched(tmp_path, monkeypatch):
     before = (tmp_path / "2026-12-18.zip").read_bytes()
 
     class ZeroStoreDm(FakeDmCrawler):
+        # pin the inherited state: a preceding test may have set
+        # FakeDmCrawler.error/resolved, which would skip the crawl and
+        # pass this test vacuously under another test order
+        resolved = LIST_DAY
+        error = None
+
         def iter_stores(self, target: datetime.date):
             yield from ()
 
@@ -299,6 +305,55 @@ def test_mixed_run_zero_store_dm_adds_no_duplicate_zip_entries(
         assert names.count("archive-info.txt") == 1
     # the zero-store attempt leaves the old dm CSVs on disk untouched
     assert (day_dir / "dm" / "prices.csv").read_bytes() == dm_seed["dm/prices.csv"]
+
+
+def test_repeated_single_chain_crawl_keeps_one_archive_info(
+    tmp_path, fake_dm, monkeypatch
+):
+    """
+    Issue #756 review round 2, finding 1: crawling the same date twice on
+    a persistent root (dm+lidl first, then dm only) rewrites the existing
+    ZIP; the kept old root archive-info.txt and the fresh append would
+    otherwise both land in the ZIP (two archive-info.txt entries).
+    """
+    _fake_plain(monkeypatch, "lidl")
+
+    crawl(tmp_path, LIST_DAY, chains=["dm", "lidl"], createzip=True)
+    crawl(tmp_path, LIST_DAY, chains=["dm"], createzip=True)
+
+    with ZipFile(tmp_path / "2026-12-18.zip") as zf:
+        names = zf.namelist()
+        assert names.count("archive-info.txt") == 1
+        assert names.count("dm/prices.csv") == 1
+        # the chain the second run did not crawl keeps its first-run entry
+        assert names.count("lidl/prices.csv") == 1
+
+
+def test_repeated_full_archive_call_archives_fresh_chain_csvs(tmp_path):
+    """
+    Issue #756 review round 2, finding 2: callers that pass no `replaced`
+    (the evidence scratch-import scripts, the daily publisher) rebuild the
+    whole archive from the current directory. On a second run for the same
+    date the existing ZIP must carry the fresh ChainWriter output, not the
+    kept old entries.
+    """
+    day = tmp_path / "2026-12-18"
+    _seed_chain(day, "links")
+    zip_path = tmp_path / "2026-12-18.zip"
+    create_archive(day, zip_path)
+
+    # second run: ChainWriter rewrote the chain's CSVs and added a file
+    fresh_prices = (
+        b"store_id,product_id,price,unit_price,best_price_30\r\n2,2,1.99,1.99,1.99\r\n"
+    )
+    (day / "links" / "prices.csv").write_bytes(fresh_prices)
+    (day / "links" / "extra.csv").write_bytes(b"x\r\n")
+    create_archive(day, zip_path)
+
+    with ZipFile(zip_path) as zf:
+        assert zf.read("links/prices.csv") == fresh_prices
+        assert zf.namelist().count("links/prices.csv") == 1
+        assert "links/extra.csv" in zf.namelist()
 
 
 def test_direct_crawl_resolution_failure_skips_dm(

@@ -343,36 +343,52 @@ def copy_archive_info(path: Path):
     )
 
 
-def create_archive(path: Path, output: Path, replaced=()):
+def create_archive(path: Path, output: Path, replaced=None):
     """
     Create a ZIP archive of price files for a given date.
 
-    An existing archive of that date is never truncated: entries whose
-    top-level directory is not in `replaced` (the chains crawled in this
-    run) are kept byte for byte, and only the `replaced` chains' directories
-    plus one fresh archive-info.txt are added on top: writing every file of
-    `path` again would duplicate the kept entries of chains this run did not
-    crawl (#756 review). Without an existing archive every file of `path`
-    goes in, as before. The result is written to a temp file in the same
-    directory and moved into place, so a crash cannot leave a half-written
-    archive.
+    With `replaced` omitted (None) the whole archive is rebuilt from the
+    current contents of `path`, even when the output already exists: the
+    persistent-root callers (the daily publisher, the evidence
+    scratch-import scripts) always want the fresh ChainWriter output.
+
+    With an explicit set (possibly empty) an existing archive of that date
+    is never truncated: entries whose top-level directory is not in
+    `replaced` (the chains crawled in this run) are kept byte for byte, and
+    only the `replaced` chains' directories plus one fresh archive-info.txt
+    are added on top: writing every file of `path` again would duplicate the
+    kept entries of chains this run did not crawl (#756 review). The old
+    root archive-info.txt is dropped from the kept entries so the fresh
+    append is the only one (#756 review round 2). Without an existing
+    archive every file of `path` goes in, as before. The result is written
+    to a temp file in the same directory and moved into place, so a crash
+    cannot leave a half-written archive.
 
     Args:
         path: Path to the directory to archive.
         output: Path to the output ZIP file.
         replaced: Top-level names (chain directories) whose existing
-            entries this run replaces.
+            entries this run replaces; omitted (None) rebuilds the whole
+            archive from `path`.
     """
-    replaced_names = set(replaced)
+    incremental = output.exists() and replaced is not None
+    replaced_names = set(replaced) if replaced is not None else set()
     kept: list[tuple[ZipInfo, bytes]] = []
-    existing = output.exists()
-    if existing:
+    if incremental:
+        archive_info = path / "archive-info.txt"
+        fresh_archive_info = archive_info.is_file()
         with ZipFile(output) as zf:
             for info in zf.infolist():
-                if info.filename.split("/", 1)[0] not in replaced_names:
-                    kept.append((info, zf.read(info.filename)))
+                top = info.filename.split("/", 1)[0]
+                if top in replaced_names:
+                    continue
+                if info.filename == "archive-info.txt" and fresh_archive_info:
+                    # the fresh copy is appended below; keeping the old
+                    # root entry would duplicate it
+                    continue
+                kept.append((info, zf.read(info.filename)))
 
-    if existing:
+    if incremental:
         # Only the replaced chains' directories and one fresh archive-info.txt
         # join the kept entries; the rest of `path` is already in the ZIP.
         files: list[Path] = []
@@ -380,8 +396,7 @@ def create_archive(path: Path, output: Path, replaced=()):
             chain_dir = path / chain
             if chain_dir.is_dir():
                 files.extend(chain_dir.rglob("*"))
-        archive_info = path / "archive-info.txt"
-        if archive_info.is_file():
+        if fresh_archive_info:
             files.append(archive_info)
     else:
         files = list(path.rglob("*"))
