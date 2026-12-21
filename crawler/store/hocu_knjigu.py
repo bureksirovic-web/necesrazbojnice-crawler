@@ -234,9 +234,24 @@ class HocuKnjiguCrawler(BaseCrawler):
                     f"Skipping unrecognized store block {heading.get_text()!r}"
                 )
                 continue
-            entries.append(
-                (m["code"], m["name"], urljoin(self.INDEX_URL, str(link["href"])))
-            )
+            url = urljoin(self.INDEX_URL, str(link["href"]))
+            # Guard (issue #744): the published file name carries the
+            # store's own code (measured on both index shapes, e.g.
+            # "..._P07_ROBA_01_20261219_0730.CSV"). A block whose link
+            # points at another store's file is skipped so one store never
+            # gets another store's prices if the page layout changes again.
+            # The code is a filename token: "_<code>_" inside the name, or
+            # "<code>_" at the start of the file name itself.
+            file_name = url.rsplit("/", 1)[-1]
+            if f"_{m['code']}_" not in url and not file_name.startswith(
+                f"{m['code']}_"
+            ):
+                logger.warning(
+                    f"Skipping store block {heading.get_text(' ', strip=True)!r}: "
+                    f"code {m['code']} not in URL {url}"
+                )
+                continue
+            entries.append((m["code"], m["name"], url))
 
         if not entries:
             raise ValueError(f"Hoću knjigu index lists no store files for {date}")
