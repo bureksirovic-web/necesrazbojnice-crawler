@@ -16,6 +16,10 @@ class StoreFile(NamedTuple):
     published: datetime.datetime
     info: ZipInfo
     store: Store  # without products
+    # Numeric ROBA sequence of the new-format file name (None for legacy
+    # files, which carry no ROBA marker): orders same-minute editions of a
+    # store, the higher sequence being the newer edition.
+    sequence: Optional[int] = None
 
 
 # Wrong postcodes in Plodine's file names: (store_id, published) -> correct.
@@ -37,7 +41,7 @@ class PlodineCrawler(BaseCrawler):
     Since 2026-10-02 the daily ZIP also carries the previous day's CSVs,
     including intra-day updates, so a store can have several files in one ZIP.
     Only files published on the requested date are used: per store, the
-    newest one that parses.
+    newest one (by publication timestamp, then ROBA sequence) that parses.
     """
 
     CHAIN = "plodine"
@@ -47,6 +51,11 @@ class PlodineCrawler(BaseCrawler):
     # Publication timestamp at the end of a CSV filename: ddmmyyyyHHMMSS
     # until 2026-12-17, yyyymmdd_HHMM from 2026-12-18 on.
     FILE_TIMESTAMP_PATTERN = re.compile(r"_(\d{14}|\d{8}_\d{4})\.csv$")
+    # Numeric ROBA sequence of the new-format file name
+    # (_ROBA_584_20261220_0335.csv): the new-format timestamp has minute
+    # resolution only, so same-minute editions of a store are ordered by
+    # this sequence instead of by ZIP order.
+    ROBA_SEQUENCE_PATTERN = re.compile(r"_ROBA_(\d+)_\d{8}_\d{4}\.csv$")
     # From 2026-12-18 the file names carry a numeric prefix, a ROBA marker
     # and a yyyymmdd_HHMM timestamp, and the ZIP also carries KAFIC (cafe)
     # files, which are skipped by name:
@@ -251,9 +260,13 @@ class PlodineCrawler(BaseCrawler):
             date: Only files published on this date are used
 
         Returns:
-            The files of each store, newest first. Files with the same
-            timestamp keep their order in the ZIP. Stores are in the order of
-            their first file in the ZIP.
+            The files of each store, newest first by (published, sequence):
+            the new-format timestamp has minute resolution only, so the ROBA
+            sequence orders same-minute editions. Legacy files (no ROBA
+            marker) carry no sequence and sort below any sequenced file of
+            the same minute; a full tie (same minute and sequence) keeps the
+            ZIP order and is logged. Stores are in the order of their first
+            file in the ZIP.
         """
         groups: dict[str, list[StoreFile]] = {}
 
@@ -283,12 +296,32 @@ class PlodineCrawler(BaseCrawler):
                     )
                 continue
 
+            seq_match = self.ROBA_SEQUENCE_PATTERN.search(filename)
             groups.setdefault(store.store_id, []).append(
-                StoreFile(published, info, store)
+                StoreFile(
+                    published,
+                    info,
+                    store,
+                    int(seq_match.group(1)) if seq_match else None,
+                )
             )
 
         for files in groups.values():
-            files.sort(key=lambda f: f.published, reverse=True)  # stable
+            # Stable: a full tie on (published, sequence) keeps ZIP order.
+            files.sort(
+                key=lambda f: (
+                    f.published,
+                    f.sequence if f.sequence is not None else -1,
+                ),
+                reverse=True,
+            )
+            keys = [(f.published, f.sequence) for f in files]
+            if len(set(keys)) != len(keys):
+                names = [f.info.filename for f in files]
+                logger.warning(
+                    f"Ambiguous same-minute editions for one store: {names}; "
+                    "keeping ZIP order for the tie"
+                )
 
         return groups
 

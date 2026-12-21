@@ -63,6 +63,19 @@ CSV_NEWER = (
     "3838600253420;1,29;DOSTUPNO;\n"
 )
 
+# Lower-sequence same-minute edition of the supermarket 152 file: distinct
+# product id, price and availability from CSV_NEWER, so selecting it over
+# the higher-sequence edition is detectable in the parsed products.
+CSV_LOWER_SEQ = (
+    CSV_HEADER
+    + "\n"
+    + (
+        "VODA DONAT 1 L POV.BOCA;010158;DONAT;1 L;KOM;1,11;NE;;1,11;;"
+        "3838600253420;1,11;NEDOSTUPNO;"
+    )
+    + "\n"
+)
+
 NEW_SUPERMARKET = (
     "92510683607_SUPERMARKET_ALOJZIJA_STEPINCA_201_32100_VINKOVCI_152"
     "_ROBA_584_20261220_0335.csv"
@@ -220,6 +233,39 @@ def test_same_day_newest_edition_wins():
     # The newer edition's row (1,29 / 0,99 / DOSTUPNO); the older one would
     # give 1,11 / no special price / NEDOSTUPNO.
     assert product.product == "VODA DONAT 1 L POV.BOCA"
+    assert product.product_id == "010101"
+    assert product.price == Decimal("1.29")
+    assert product.unit_price == Decimal("1.29")
+    assert product.special_price == Decimal("0.99")
+    assert product.available is True
+
+
+def test_same_minute_higher_roba_sequence_wins():
+    """Two editions of the same store within the same minute (new-format
+    timestamps carry minute resolution only): the numeric ROBA sequence
+    orders them, the higher sequence being the newer edition — even when
+    the lower sequence was written first in the ZIP."""
+    crawler = PlodineCrawler()
+    lower_name = NEW_SUPERMARKET  # _ROBA_584_20261220_0335
+    higher_name = NEW_SUPERMARKET.replace("_ROBA_584_", "_ROBA_585_")
+    buf = io.BytesIO()
+    with ZipFile(buf, "w") as zip_fp:
+        # Lower sequence written first: minute-only sorting would keep it
+        # as the newest (stable sort preserves ZIP order on ties).
+        zip_fp.writestr(lower_name, CSV_LOWER_SEQ)
+        zip_fp.writestr(higher_name, CSV_NEWER)
+    buf.seek(0)
+    with ZipFile(buf) as zip_fp:
+        groups = crawler.select_files(zip_fp, datetime.date(2026, 12, 20))
+        assert [f.info.filename for f in groups["152"]] == [higher_name, lower_name]
+        store = crawler.parse_store_files(zip_fp, groups["152"])
+    assert store is not None
+    assert store.store_id == "152"
+    assert len(store.items) == 1
+    product = store.items[0]
+    # The higher-sequence edition's row (010101, 1,29 / 0,99 / DOSTUPNO);
+    # the lower-sequence one would give 010158, 1,11 / no special price /
+    # NEDOSTUPNO.
     assert product.product_id == "010101"
     assert product.price == Decimal("1.29")
     assert product.unit_price == Decimal("1.29")
