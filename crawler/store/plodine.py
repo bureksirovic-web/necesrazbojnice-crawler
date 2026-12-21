@@ -16,6 +16,10 @@ class StoreFile(NamedTuple):
     published: datetime.datetime
     info: ZipInfo
     store: Store  # without products
+    # Numeric ROBA sequence of the new-format file name (None for legacy
+    # files, which carry no ROBA marker): orders same-minute editions of a
+    # store, the higher sequence being the newer edition.
+    sequence: Optional[int] = None
 
 
 # Wrong postcodes in Plodine's file names: (store_id, published) -> correct.
@@ -37,15 +41,38 @@ class PlodineCrawler(BaseCrawler):
     Since 2026-10-02 the daily ZIP also carries the previous day's CSVs,
     including intra-day updates, so a store can have several files in one ZIP.
     Only files published on the requested date are used: per store, the
-    newest one that parses.
+    newest one (by publication timestamp, then ROBA sequence) that parses.
     """
 
     CHAIN = "plodine"
     BASE_URL = "https://www.plodine.hr"
     INDEX_URL = f"{BASE_URL}/info-o-cijenama"
     ZIP_DATE_PATTERN = re.compile(r".*/cjenici/cjenici_(\d{2})_(\d{2})_(\d{4})_.*\.zip")
-    # Publication timestamp (ddmmyyyyHHMMSS) at the end of a CSV filename
-    FILE_TIMESTAMP_PATTERN = re.compile(r"_(\d{14})\.csv$")
+    # Publication timestamp at the end of a CSV filename: ddmmyyyyHHMMSS
+    # until 2026-12-17, yyyymmdd_HHMM from 2026-12-18 on.
+    FILE_TIMESTAMP_PATTERN = re.compile(r"_(\d{14}|\d{8}_\d{4})\.csv$")
+    # Numeric ROBA sequence of the new-format file name
+    # (_ROBA_584_20261220_0335.csv): the new-format timestamp has minute
+    # resolution only, so same-minute editions of a store are ordered by
+    # this sequence instead of by ZIP order.
+    ROBA_SEQUENCE_PATTERN = re.compile(r"_ROBA_(\d+)_\d{8}_\d{4}\.csv$")
+    # From 2026-12-18 the file names carry a numeric prefix, a ROBA marker
+    # and a yyyymmdd_HHMM timestamp, and the ZIP also carries KAFIC (cafe)
+    # files, which are skipped by name:
+    #   92510683607_SUPERMARKET_ALOJZIJA_STEPINCA_201_32100_VINKOVCI_152_ROBA_584_20261220_0335.csv
+    STORE_FILENAME_NEW = re.compile(
+        r"^(?:\d+_)?(SUPERMARKET|HIPERMARKET)_(.+)_ROBA_\d+_(\d{8}_\d{4})\.csv$"
+    )
+    STORE_FILENAME_NEW_BODY = re.compile(r"^(.+?)_(\d{5})_(.+?)_(\d+)$")
+    # Cafe (KAFIC) price lists, from 2026-12-18 on, are not imported: the
+    # file name is recognised before any store-id parsing (their ids, e.g.
+    # K128, collide with supermarket ids, e.g. 128 Prelog).
+    KAFIC_FILENAME = re.compile(r"^(?:\d+_)?KAFIC_.+\.csv$")
+    # Legacy format until 2026-12-17, still matched for ZIPs that carry
+    # previous-day files under the old names.
+    STORE_FILENAME_OLD = re.compile(
+        r"^(SUPERMARKET|HIPERMARKET)_(.+?)_(\d{5})_(.+)_(\d+)_\d+_\d{14}\.csv$"
+    )
     VERIFY_TLS_CERT = False  # Plodine uses a root CA unsupported by httpx on Debian 12
 
     PRICE_MAP = {
@@ -124,17 +151,30 @@ class PlodineCrawler(BaseCrawler):
         """
         logger.debug(f"Parsing store information from filename: {filename}")
 
-        try:
-            pattern = (
-                r"^(SUPERMARKET|HIPERMARKET)_(.+?)_(\d{5})_(.+)_(\d+)_\d+_\d+.*\.csv$"
+        if self.KAFIC_FILENAME.match(filename):
+            logger.info(
+                f"Skipping KAFIC file {filename}: cafe price lists are not imported"
             )
-            match = re.match(pattern, filename)
+            return None
 
-            if not match:
-                logger.warning(f"Failed to match filename pattern: {filename}")
-                return None
-
-            store_type, street_address, zipcode, city, store_id = match.groups()
+        try:
+            match = self.STORE_FILENAME_NEW.match(filename)
+            if match:
+                store_type, body, _timestamp = match.groups()
+                body_match = self.STORE_FILENAME_NEW_BODY.match(body)
+                if not body_match:
+                    logger.warning(f"Failed to parse address from {filename}")
+                    return None
+                store_type, street_address, zipcode, city, store_id = (
+                    store_type,
+                    *body_match.groups(),
+                )
+            else:
+                match = self.STORE_FILENAME_OLD.match(filename)
+                if not match:
+                    logger.warning(f"Failed to match filename pattern: {filename}")
+                    return None
+                store_type, street_address, zipcode, city, store_id = match.groups()
 
             city = city.replace("_", " ").title()
             zipcode = ZIPCODE_FIXES.get((store_id, zipcode), zipcode)
@@ -163,7 +203,9 @@ class PlodineCrawler(BaseCrawler):
         """
         Extract the publication timestamp from a CSV filename.
 
-        Example: ..._VISKOVO_001_509_02102026035529.csv -> 2026-10-02 03:55:29
+        Examples: ..._VISKOVO_001_509_02102026035529.csv -> 2026-10-02 03:55:29
+        (until 2026-12-17); ..._VISKOVO_001_ROBA_586_20261220_0330.csv ->
+        2026-12-20 03:30 (from 2026-12-18 on).
 
         Args:
             filename: Name of the CSV file
@@ -174,10 +216,13 @@ class PlodineCrawler(BaseCrawler):
         match = self.FILE_TIMESTAMP_PATTERN.search(filename)
         if not match:
             return None
-        try:
-            return datetime.datetime.strptime(match.group(1), "%d%m%Y%H%M%S")
-        except ValueError:
-            return None
+        stamp = match.group(1)
+        for fmt in ("%d%m%Y%H%M%S", "%Y%m%d_%H%M"):
+            try:
+                return datetime.datetime.strptime(stamp, fmt)
+            except ValueError:
+                continue
+        return None
 
     def iter_stores(self, date: datetime.date) -> Generator[Store, None, None]:
         """
@@ -215,9 +260,13 @@ class PlodineCrawler(BaseCrawler):
             date: Only files published on this date are used
 
         Returns:
-            The files of each store, newest first. Files with the same
-            timestamp keep their order in the ZIP. Stores are in the order of
-            their first file in the ZIP.
+            The files of each store, newest first by (published, sequence):
+            the new-format timestamp has minute resolution only, so the ROBA
+            sequence orders same-minute editions. Legacy files (no ROBA
+            marker) carry no sequence and sort below any sequenced file of
+            the same minute; a full tie (same minute and sequence) keeps the
+            ZIP order and is logged. Stores are in the order of their first
+            file in the ZIP.
         """
         groups: dict[str, list[StoreFile]] = {}
 
@@ -240,15 +289,39 @@ class PlodineCrawler(BaseCrawler):
 
             store = self.parse_store_from_filename(filename)
             if not store:
-                logger.warning(f"Skipping CSV {filename} due to store parsing failure")
+                if not self.KAFIC_FILENAME.match(filename):
+                    # KAFIC files are skipped by name, already logged at INFO.
+                    logger.warning(
+                        f"Skipping CSV {filename} due to store parsing failure"
+                    )
                 continue
 
+            seq_match = self.ROBA_SEQUENCE_PATTERN.search(filename)
             groups.setdefault(store.store_id, []).append(
-                StoreFile(published, info, store)
+                StoreFile(
+                    published,
+                    info,
+                    store,
+                    int(seq_match.group(1)) if seq_match else None,
+                )
             )
 
         for files in groups.values():
-            files.sort(key=lambda f: f.published, reverse=True)  # stable
+            # Stable: a full tie on (published, sequence) keeps ZIP order.
+            files.sort(
+                key=lambda f: (
+                    f.published,
+                    f.sequence if f.sequence is not None else -1,
+                ),
+                reverse=True,
+            )
+            keys = [(f.published, f.sequence) for f in files]
+            if len(set(keys)) != len(keys):
+                names = [f.info.filename for f in files]
+                logger.warning(
+                    f"Ambiguous same-minute editions for one store: {names}; "
+                    "keeping ZIP order for the tie"
+                )
 
         return groups
 

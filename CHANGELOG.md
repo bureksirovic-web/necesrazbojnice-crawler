@@ -1,5 +1,11 @@
 ## [Unreleased]
 
+### Fixed
+- Plodine prices are read again. The chain changed the names of its daily CSV files on
+  2026-12-18, so every file was skipped and the crawl returned no data. Backport of #736
+  onto v0.1.9; no other chain and no shared module changes. Cafe (KAFIC) lists stay out.
+  Rollback: v0.1.9.
+
 ## [0.1.9] - 2026-12-17
 
 Staging candidate for the scanner release train (#1791/#1911). It is not deployed to production; prod stays on v0.1.6. The tags v0.1.7 and v0.1.8 (11.12) had no changelog section of their own, so the entries below cover everything since 0.1.6.
