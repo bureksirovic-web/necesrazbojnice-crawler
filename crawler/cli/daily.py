@@ -262,6 +262,7 @@ EXPECTED: dict[str, tuple[int, int, int]] = {
     # census lists 10 pharmacy rows but the page publishes 9 branches (the
     # two "Brodska ljekarna" mobile lists share the Centar address); all 9
     # are crawled. Hand-update after the first full run (#23, #643 pattern).
+    # re-verified 2026-12-20: fresh full staging run, all nine branches match their published Stavaka counts (evidence/zadar-465/counts.txt).
     "zadar": (9, 7_350, 26_345),
     # Ljekarne Jagatić (bureksirovic-web/necesrazbojnice-crawler#434).
     # Full-chain counts measured on the live site 2026-12-12

@@ -1,0 +1,32 @@
+INFO httpx: HTTP Request: GET https://ljekarna-zadar.hr/robots.txt "HTTP/1.1 200 OK"
+INFO httpx: HTTP Request: GET https://ljekarna-zadar.hr/robots.txt "HTTP/1.1 200 OK"
+INFO httpx: HTTP Request: GET https://ljekarna-zadar.hr/cjenik/ "HTTP/1.1 200 OK"
+INFO httpx: HTTP Request: GET https://ljekarna-zadar.hr/robots.txt "HTTP/1.1 200 OK"
+INFO httpx: HTTP Request: GET https://ljekarna-zadar.hr/cjenik/ "HTTP/1.1 200 OK"
+INFO httpx: HTTP Request: GET https://ljekarna-zadar.hr/cjenik/feed/proizvodi-019-latest.csv "HTTP/1.1 200 OK"
+INFO crawler.store.zadar: Ljekarna Centar: 3845 products
+INFO httpx: HTTP Request: GET https://ljekarna-zadar.hr/cjenik/feed/proizvodi-027-latest.csv "HTTP/1.1 200 OK"
+INFO crawler.store.zadar: Ljekarna Donat: 2968 products
+INFO httpx: HTTP Request: GET https://ljekarna-zadar.hr/cjenik/feed/proizvodi-035-latest.csv "HTTP/1.1 200 OK"
+INFO crawler.store.zadar: Ljekarna Jadran: 3456 products
+INFO httpx: HTTP Request: GET https://ljekarna-zadar.hr/cjenik/feed/proizvodi-051-latest.csv "HTTP/1.1 200 OK"
+INFO crawler.store.zadar: Ljekarna Varoš: 2801 products
+INFO httpx: HTTP Request: GET https://ljekarna-zadar.hr/cjenik/feed/proizvodi-060-latest.csv "HTTP/1.1 200 OK"
+INFO crawler.store.zadar: Ljekarna Preko: 1685 products
+INFO httpx: HTTP Request: GET https://ljekarna-zadar.hr/cjenik/feed/proizvodi-078-latest.csv "HTTP/1.1 200 OK"
+INFO crawler.store.zadar: Ljekarna Bokanjac: 2127 products
+INFO httpx: HTTP Request: GET https://ljekarna-zadar.hr/cjenik/feed/proizvodi-094-latest.csv "HTTP/1.1 200 OK"
+INFO crawler.store.zadar: Ljekarna Dr. E. Andrović: 2974 products
+INFO httpx: HTTP Request: GET https://ljekarna-zadar.hr/cjenik/feed/proizvodi-011-latest.csv "HTTP/1.1 200 OK"
+INFO crawler.store.zadar: Brodska ljekarna 1: 3784 products
+INFO httpx: HTTP Request: GET https://ljekarna-zadar.hr/cjenik/feed/proizvodi-021-latest.csv "HTTP/1.1 200 OK"
+INFO crawler.store.zadar: Brodska ljekarna 2: 2705 products
+INFO httpx: HTTP Request: GET https://ljekarna-zadar.hr/cjenik/feed/proizvodi-011-latest.csv "HTTP/1.1 200 OK"
+INFO httpx: HTTP Request: GET https://ljekarna-zadar.hr/cjenik/feed/proizvodi-019-latest.csv "HTTP/1.1 200 OK"
+INFO httpx: HTTP Request: GET https://ljekarna-zadar.hr/cjenik/feed/proizvodi-021-latest.csv "HTTP/1.1 200 OK"
+INFO httpx: HTTP Request: GET https://ljekarna-zadar.hr/cjenik/feed/proizvodi-027-latest.csv "HTTP/1.1 200 OK"
+INFO httpx: HTTP Request: GET https://ljekarna-zadar.hr/cjenik/feed/proizvodi-035-latest.csv "HTTP/1.1 200 OK"
+INFO httpx: HTTP Request: GET https://ljekarna-zadar.hr/cjenik/feed/proizvodi-051-latest.csv "HTTP/1.1 200 OK"
+INFO httpx: HTTP Request: GET https://ljekarna-zadar.hr/cjenik/feed/proizvodi-060-latest.csv "HTTP/1.1 200 OK"
+INFO httpx: HTTP Request: GET https://ljekarna-zadar.hr/cjenik/feed/proizvodi-078-latest.csv "HTTP/1.1 200 OK"
+INFO httpx: HTTP Request: GET https://ljekarna-zadar.hr/cjenik/feed/proizvodi-094-latest.csv "HTTP/1.1 200 OK"
