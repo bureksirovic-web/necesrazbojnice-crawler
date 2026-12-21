@@ -7,13 +7,14 @@ crawler/store/konzum.py), while enrichment/stores.csv still keys its Konzum
 rows by the bare number. service/db/enrich.py matches on (chain_code, code),
 so the shops under the new codes get no coordinates, address or phone.
 
-A crawl code matches an enrichment row iff its number part (the text after
-the last "-" of the crawl store_id) equals the row's code number AND the
-crawl row's zipcode equals the enrichment row's zipcode (stripped). Exactly
-one match -> the row's code becomes the full crawl code (prefix preserved,
-leading zeros kept). Two or more distinct crawl codes sharing the number ->
-refused (left unchanged, listed). Zero matches or a zipcode mismatch -> left
-unchanged and listed. Only the third comma-separated field of matched
+ A crawl code matches an enrichment row iff its number part (the text after
+ the last "-" of the crawl store_id) equals the row's code number AND the
+ crawl row's zipcode equals the enrichment row's zipcode (stripped). Exactly
+ one match -> the row's code becomes the full crawl code (prefix preserved,
+ leading zeros kept). Two or more distinct crawl codes sharing the number ->
+ refused (left unchanged, listed). Zero matches (zipcode mismatch) or two or
+ more crawl rows matching the same full code (duplicate matches) -> left
+ unchanged and listed. Only the third comma-separated field of matched
 konzum rows is rewritten; every other line (header, non-konzum chains,
 quoted rows) stays byte-identical. Idempotent: an already-prefixed code maps
 to itself, so a second run changes nothing (same guarantee as
@@ -133,7 +134,12 @@ def remap(
             else:
                 out_lines.append(line)  # already in current form
             continue
-        reason = "zipcode mismatch" if candidates else "no crawl counterpart"
+        if len(matches) >= 2:
+            reason = "duplicate crawl matches"
+        elif candidates:
+            reason = "zipcode mismatch"
+        else:
+            reason = "no crawl counterpart"
         unchanged.append(f"{code} ({reason})")
         out_lines.append(line)
     if not dry_run:
