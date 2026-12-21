@@ -21,8 +21,12 @@
   EAN wins; empty barcode still synthesizes `bipa:<code>`, the bjelovar pattern), and the
   BEELINE and anchored test-article `keep_row` branches fail closed on missing
   availability instead of keeping NULL rows that survive the default shopper query.
+  Review round 5: the `ean_barcode` fold and the both-valid conflict count require a real
+  GTIN (`_is_gtin`: ASCII digits, length 8/12/13/14, GS1 check digit) instead of bare
+  `is_valid_ean`, which also passes 9-11 digit numbers (e.g. 100000009) and would put two
+  distinct products on one global barcode key.
   Fixture: trimmed live capture `tests/fixtures/bipa/beli_manastir_20261220.csv` (2026-12-20).
-  Prove: `tests/test_bipa_nodata_1220.py` (12 passed; 5 fail without the round-3 fix).
+  Prove: `tests/test_bipa_nodata_1220.py` (16 passed; 5 fail without the round-3 fix).
   Rollback: `git revert`.
 - #683 part 2 (PR #717): the akcija own-history read in `_build_products_response` catches `QueryCanceledError` and degrades to the honest `insufficient-history` verdict instead of a 500 when the 2 s statement_timeout fires on a cold cache (prod 2026-12-17 Dukat 3850102230044; same degradation the search handlers use, cjena-hr#1210); part 1 is the index-led read + shape/plan/equivalence tests in `tests/test_history_prices_query_683.py` (0.1.10/PR #717), part 3 (post-restart warm-up probe) is deferred to #719. Prove: `CJENA_V2_TEST_DSN=<scratch> pytest tests/test_history_prices_query_683.py tests/test_v2_akcija_wiring.py` -> 14 passed. Rollback: `git revert`.
 

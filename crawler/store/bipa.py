@@ -16,6 +16,26 @@ from .base import BaseCrawler, CrawlerBlocked
 logger = logging.getLogger(__name__)
 
 
+# Real GTIN lengths. is_valid_ean (common/barcodes.py) also passes 9-11 digit
+# numbers whose check digit validates on the zero-extended form (e.g.
+# 100000009 -> 00000100000009, payload sum 1, required check digit 9), which
+# are not GTINs; folding them would put two distinct products on one global
+# barcode key (parent ruling, round 5 of #721).
+GTIN_LENGTHS = (8, 12, 13, 14)
+
+
+def _is_gtin(value: str) -> bool:
+    """Whether ``value`` is ASCII digits of a real GTIN length with a valid
+    GS1 check digit (stricter than is_valid_ean, which also accepts 9-11
+    digit numbers)."""
+    return (
+        len(value) in GTIN_LENGTHS
+        and value.isascii()
+        and value.isdigit()
+        and is_valid_ean(value)
+    )
+
+
 class BipaCrawler(BaseCrawler):
     """
     Crawler for Bipa (drugstores).
@@ -68,8 +88,9 @@ class BipaCrawler(BaseCrawler):
         "unit": ("unit_of_measure", False),
         "barcode": ("barcode", False),
         # Not a Product field; folded into the barcode in fix_product_data
-        # only when the barcode is empty or not a valid GTIN, and the
-        # ean_barcode itself is a valid GTIN. Published since 2026-12-12.
+        # only when the barcode is empty or not a real GTIN, and the
+        # ean_barcode itself is a real GTIN (_is_gtin). Published since
+        # 2026-12-12.
         "ean_barcode": ("ean_barcode", False),
         "category": ("", False),
         "special_sale_type": ("promo_name", False),
@@ -213,20 +234,21 @@ class BipaCrawler(BaseCrawler):
         on_special = data.pop("on_special", None)
 
         # Fold ean_barcode into barcode only when the barcode is empty or
-        # not a valid GTIN (short/internal code), and the ean_barcode itself
-        # is a valid GTIN; an invalid ean_barcode is ignored. When both are
-        # valid GTINs and differ, the row's own barcode wins (the importer
+        # not a real GTIN (short/internal code), and the ean_barcode itself
+        # is a real GTIN (_is_gtin: GTIN length, ASCII digits, check digit);
+        # a non-GTIN ean_barcode is ignored. When both are real GTINs and
+        # differ, the row's own barcode wins (the importer
         # keys products by bare EAN globally, so overwriting would make two
         # products share one scanner identity) and the row is counted in
         # _ean_barcode_conflicts. An empty barcode falls through to the
         # synthesized chain code (base contract). The chain publishes
         # ean_barcode since 2026-12-12.
         ean = data.pop("ean_barcode", "")
-        if ean and is_valid_ean(ean):
+        if ean and _is_gtin(ean):
             barcode = data["barcode"]
             if not barcode:
                 data["barcode"] = ean
-            elif not is_valid_ean(barcode):
+            elif not _is_gtin(barcode):
                 data["barcode"] = ean
             elif barcode != ean:
                 self._ean_barcode_conflicts += 1

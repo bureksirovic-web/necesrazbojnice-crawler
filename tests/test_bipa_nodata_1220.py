@@ -143,6 +143,35 @@ def test_empty_barcode_and_ean_synthesize_chain_code():
     assert product.barcode == "bipa:100699"
 
 
+def test_short_number_in_ean_column_is_not_folded():
+    # is_valid_ean also passes 9-digit numbers whose check digit validates
+    # (100000009 zero-extends to 00000100000009: payload sum 1, required
+    # check digit 9), but 9 is not a GTIN length. Two distinct products with
+    # the same value in ean_barcode must not fold onto one global key: each
+    # keeps its own chain-local synthesized id (parent ruling, round 5).
+    crawler = BipaCrawler()
+    products = crawler.parse_csv(
+        NEW_HEADER
+        + "\n"
+        + "DUREX EXTRA SAFE 3 KOM;100628;DUREX;3;ST;4,10;NE;1,37;;100000009;4,10\n"
+        + "DUREX GOSSAMER/CLASSIC 3 KOM;100631;DUREX;3;ST;4,10;NE;1,37;;100000009;4,10",
+        delimiter=";",
+    )
+    assert products[0].barcode == "bipa:100628"
+    assert products[1].barcode == "bipa:100631"
+    assert crawler._ean_barcode_conflicts == 0
+
+
+def test_invalid_nonempty_barcode_with_empty_ean_stays_published():
+    # Ruling (parent, round 5): a non-GTIN value Bipa publishes in the
+    # barcode column itself stays exactly as published; only the ean_barcode
+    # fold is GTIN-gated (clearing published barcodes is #746, not this PR).
+    product = _parse_single_row(
+        "DUREX BEZ BARKODA;100699;DUREX;3;ST;4,10;NE;1,37;12345;;4,10"
+    )
+    assert product.barcode == "12345"
+
+
 def test_net_quantity_and_unit_are_mapped():
     # net_quantity was published since 2026-12-12; pin the fixture values.
     # The per-unit prices (1,37 and 16,80) are pinned in
