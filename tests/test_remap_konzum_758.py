@@ -61,8 +61,6 @@ ENRICH_SEED = (
     "6,links,1,prodavaonica,Glamocka 1,Zagreb,,,\n"
 )
 
-SEED_LINES = ENRICH_SEED.splitlines()
-
 
 @pytest.fixture
 def crawl_path(tmp_path):
@@ -116,25 +114,16 @@ def test_remapped_codes_take_current_form(crawl_path, enrichment, capsys):
     assert by_id["52"]["code"] == "SUPER-0463"
     assert by_id["84"]["code"] == "MAXI-1435"
     assert "rewrote 3" in out
-    # Every other line is byte-identical: header and the untouched rows.
-    written = enrichment.read_text(encoding="utf-8").splitlines()
-    assert len(written) == len(SEED_LINES)
-    assert written[0] == SEED_LINES[0]  # header byte-identical
-    for idx, line in zip(range(1, len(SEED_LINES)), SEED_LINES[1:]):
-        if line.split(",")[0] in ("30", "62", "5", "90", "6"):
-            assert written[idx] == line
-    assert written[1] == (
-        "70,konzum,MALI-3222,supermarket,Trg Kralja Tomislava 17,"
-        "Daruvar,43500,45.5923704,17.2244228,+385800400000"
+    # Byte-exact identity of the whole file: ENRICH_SEED with only the three
+    # intended code-field replacements, line endings included (a fixed "\r\n"
+    # ending on the rewritten rows would change the bytes while splitlines()-
+    # based content checks stayed green).
+    expected = (
+        ENRICH_SEED.replace("70,konzum,3222,", "70,konzum,MALI-3222,", 1)
+        .replace("52,konzum,0463,", "52,konzum,SUPER-0463,", 1)
+        .replace("84,konzum,1435,", "84,konzum,MAXI-1435,", 1)
     )
-    assert written[2] == (
-        "52,konzum,SUPER-0463,supermarket,Rubeši 78 A,Rubeši,"
-        "51215,45.363545,14.342454,+385800400000"
-    )
-    assert written[3] == (
-        "84,konzum,MAXI-1435,supermarket,Ulica Kralja Tomislava 56A,"
-        "Križevci,48260,46.0168671,16.544098,+385800400000"
-    )
+    assert enrichment.read_bytes() == expected.encode("utf-8")
 
 
 def test_row_without_counterpart_unchanged_and_listed(crawl_path, enrichment, capsys):
