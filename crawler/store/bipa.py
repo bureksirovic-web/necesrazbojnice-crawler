@@ -7,12 +7,33 @@ from urllib.parse import unquote, urljoin
 
 from bs4 import BeautifulSoup
 
+from common.barcodes import is_valid_ean
 from common.test_articles import BIPA_TEST_ARTICLE_RE
 from crawler.store.models import Store
 
 from .base import BaseCrawler, CrawlerBlocked
 
 logger = logging.getLogger(__name__)
+
+
+# Real GTIN lengths. is_valid_ean (common/barcodes.py) also passes 9-11 digit
+# numbers whose check digit validates on the zero-extended form (e.g.
+# 100000009 -> 00000100000009, payload sum 1, required check digit 9), which
+# are not GTINs; folding them would put two distinct products on one global
+# barcode key (parent ruling, round 5 of #721).
+GTIN_LENGTHS = (8, 12, 13, 14)
+
+
+def _is_gtin(value: str) -> bool:
+    """Whether ``value`` is ASCII digits of a real GTIN length with a valid
+    GS1 check digit (stricter than is_valid_ean, which also accepts 9-11
+    digit numbers)."""
+    return (
+        len(value) in GTIN_LENGTHS
+        and value.isascii()
+        and value.isdigit()
+        and is_valid_ean(value)
+    )
 
 
 class BipaCrawler(BaseCrawler):
@@ -25,10 +46,16 @@ class BipaCrawler(BaseCrawler):
     enrichment/stores.csv, keyed by the store code in the file name.
 
     Each CSV has a Croatian header line, then an English one. The Croatian
-    header is UTF-8 and the data rows are ISO-8859-2, so UTF-8 decoding fails
-    and the file is decoded as ISO-8859-2. UTF-8 is tried first because
+    header is ISO-8859-2 and the data rows are ISO-8859-2, so UTF-8 decoding
+    fails and the file is decoded as ISO-8859-2. UTF-8 is tried first because
     rulebook 1584 (NN 132/2026) requires it. Rows are read from the English
     header, which is ASCII and so the same in both encodings.
+
+    Since 2026-12-12 the English header starts with "article_name;" instead
+    of "filiale;" (the store column was dropped; the store code lives only in
+    the file name), "anchor_price" became "base_price", promo_name,
+    anchor_date and availability were dropped, and net_quantity and
+    ean_barcode were added. The pre-2026-12-12 header is still accepted.
     """
 
     CHAIN = "bipa"
@@ -40,21 +67,31 @@ class BipaCrawler(BaseCrawler):
     # "ROBA" is the goods list; a services list ("USLUGE") would not match.
     FILE_PATTERN = re.compile(r"_(P-\d+)_ROBA_(\d+)_\d{8}_(\d{4})\.csv$")
 
-    ENGLISH_HEADER = "filiale;"
+    ENGLISH_HEADER = "article_name;"
+    # Pre-2026-12-12 format: the English header started with the store column.
+    LEGACY_ENGLISH_HEADER = "filiale;"
 
     PRICE_MAP = {
         "price": ("retail_price", False),
         "unit_price": ("price_per_uom", False),
-        "anchor_price": ("anchor_price", False),
+        # "Bazna cijena" (base price) is the reference price; it is
+        # published as "base_price" since 2026-12-12 and as "anchor_price"
+        # before. Both names map to the same field.
+        "anchor_price": (["base_price", "anchor_price"], False),
     }
 
     FIELD_MAP = {
         "product": ("article_name", True),
         "product_id": ("code", True),
         "brand": ("brand", False),
-        "quantity": ("", False),  # not published, part of the name
+        "quantity": ("net_quantity", False),  # published since 2026-12-12
         "unit": ("unit_of_measure", False),
         "barcode": ("barcode", False),
+        # Not a Product field; folded into the barcode in fix_product_data
+        # only when the barcode is empty or not a real GTIN, and the
+        # ean_barcode itself is a real GTIN (_is_gtin). Published since
+        # 2026-12-12.
+        "ean_barcode": ("ean_barcode", False),
         "category": ("", False),
         "special_sale_type": ("promo_name", False),
         "anchor_price_date": ("anchor_date", False),
@@ -74,7 +111,8 @@ class BipaCrawler(BaseCrawler):
         "unit_of_measure",
         "retail_price",
         "promo_active",
-        "anchor_price",
+        # "anchor_price" before 2026-12-12, "base_price" since
+        ["base_price", "anchor_price"],
         "barcode",
     ]
 
@@ -107,6 +145,7 @@ class BipaCrawler(BaseCrawler):
         self._skipped_never_available = 0
         self._kept_never_available = 0
         self._skipped_test_article = 0
+        self._ean_barcode_conflicts = 0
 
     def get_store_urls(self, date: datetime.date) -> dict[str, str]:
         """
@@ -151,7 +190,11 @@ class BipaCrawler(BaseCrawler):
         # parse_csv reports the missing columns.
         lines = text.splitlines()
         start = next(
-            (i for i, line in enumerate(lines) if line.startswith(self.ENGLISH_HEADER)),
+            (
+                i
+                for i, line in enumerate(lines)
+                if line.startswith((self.ENGLISH_HEADER, self.LEGACY_ENGLISH_HEADER))
+            ),
             0,
         )
         return DictReader(lines[start:], delimiter=delimiter)
@@ -164,19 +207,23 @@ class BipaCrawler(BaseCrawler):
 
         # cjena-hr#845: Bipa's internal POS test articles (see TEST_ARTICLE_RE).
         # Both conditions must hold: the name matches an anchored test-article
-        # family AND the row is explicitly not available. Real products with
-        # test-sounding names that Bipa marks available are kept.
+        # family AND the row is not explicitly marked available. Since
+        # 2026-12-12 the file has no availability column, and missing
+        # availability fails closed for these known-junk rows (NULL rows
+        # survive the default shopper query, service/db/psql.py). Real
+        # products with test-sounding names that Bipa marks dostupno are kept.
         name = (row.get("article_name") or "").strip()
         if (
             name
             and self.TEST_ARTICLE_RE.match(name)
-            and self.parse_bool(row.get("availability")) is False
+            and self.parse_bool(row.get("availability")) is not True
         ):
             self._skipped_test_article += 1
             return False
 
         if (row.get("brand") or "").strip() == self.NEVER_AVAILABLE_BRAND:
-            if self.parse_bool(row.get("availability")) is False:
+            # Fail closed on missing availability, for the same reason.
+            if self.parse_bool(row.get("availability")) is not True:
                 self._skipped_never_available += 1
                 return False
             self._kept_never_available += 1
@@ -185,6 +232,27 @@ class BipaCrawler(BaseCrawler):
 
     def fix_product_data(self, data: dict) -> dict:
         on_special = data.pop("on_special", None)
+
+        # Fold ean_barcode into barcode only when the barcode is empty or
+        # not a real GTIN (short/internal code), and the ean_barcode itself
+        # is a real GTIN (_is_gtin: GTIN length, ASCII digits, check digit);
+        # a non-GTIN ean_barcode is ignored. When both are real GTINs and
+        # differ, the row's own barcode wins (the importer
+        # keys products by bare EAN globally, so overwriting would make two
+        # products share one scanner identity) and the row is counted in
+        # _ean_barcode_conflicts. An empty barcode falls through to the
+        # synthesized chain code (base contract). The chain publishes
+        # ean_barcode since 2026-12-12.
+        ean = data.pop("ean_barcode", "")
+        if ean and _is_gtin(ean):
+            barcode = data["barcode"]
+            if not barcode:
+                data["barcode"] = ean
+            elif not _is_gtin(barcode):
+                data["barcode"] = ean
+            elif barcode != ean:
+                self._ean_barcode_conflicts += 1
+
         data = super().fix_product_data(data)
 
         # One price column plus a DA/NE flag: on sale rows the published price
@@ -224,14 +292,17 @@ class BipaCrawler(BaseCrawler):
             f"(testers, coupons, free items), {self._skipped_test_article} "
             f"internal test articles (cjena-hr#845) and "
             f"{self._skipped_never_available} unavailable "
-            f"{self.NEVER_AVAILABLE_BRAND} rows"
+            f"{self.NEVER_AVAILABLE_BRAND} rows; {self._ean_barcode_conflicts} "
+            f"row(s) had a valid barcode and a different valid ean_barcode "
+            f"(barcode kept)"
         )
         if self._kept_never_available:
             logger.warning(
                 f"Bipa: {self._kept_never_available} {self.NEVER_AVAILABLE_BRAND} "
-                f"row(s) in {stores_never_available} store(s) are not marked "
-                f"unavailable and were kept. The crawler skips unavailable "
-                f"{self.NEVER_AVAILABLE_BRAND} rows because the brand was never "
+                f"row(s) in {stores_never_available} store(s) are explicitly "
+                f"marked available and were kept. The crawler keeps only "
+                f"available {self.NEVER_AVAILABLE_BRAND} rows (fail closed on "
+                "missing availability) because the brand was never "
                 "available; check whether that still holds."
             )
 
