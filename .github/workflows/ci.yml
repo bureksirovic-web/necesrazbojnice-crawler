@@ -104,7 +104,9 @@ jobs:
       # not hold on the 2026-12-20 runners, run 50664233836). The connect
       # window is now exposed (issue #739, V2_DB_CONNECT_TIMEOUT_S ->
       # ReadOnlyDatabase connect_timeout_s -> create_pool timeout kw); CI
-      # doubles it so the storm has headroom. Prod default stays 60 s.
+      # doubles it so the storm has headroom. Prod default stays 60 s. (The
+      # "180 s CI connect window" survives only in the test-side raw
+      # asyncpg.connect probes, e.g. tests/test_search_trgm.py — not here.)
       V2_DB_CONNECTION_BUDGET: "40"
       V2_DB_CONNECT_TIMEOUT_S: "120"
 

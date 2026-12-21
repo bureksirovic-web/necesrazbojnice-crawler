@@ -156,11 +156,27 @@ def test_connect_timeout_window_is_exposed_on_v2_pool(monkeypatch):
     _, kw_override = captured[-1]
     assert kw_override["timeout"] == 120, kw_override
 
-    # 3. Config passthrough: V2_DB_CONNECT_TIMEOUT_S -> Settings field.
+    # 3. Config passthrough: V2_DB_CONNECT_TIMEOUT_S -> Settings field ->
+    #    the ACTUAL v2 pool (reviewer #743: checking only the Settings
+    #    field left the pool argument untested — reverting the
+    #    connect_timeout_s= kwarg in Settings.get_v2_db kept this green
+    #    while the override was ignored). Fresh Settings objects with the
+    #    cached pool cleared, connect() under the same fake create_pool.
     monkeypatch.delenv("V2_DB_CONNECT_TIMEOUT_S", raising=False)
-    assert Settings().v2_db_connect_timeout_s == 60
+    s_default = Settings()
+    s_default.v2_db_dsn = dsn
+    s_default._v2_db = None
+    asyncio.run(s_default.get_v2_db().connect())
+    _, kw_default = captured[-1]
+    assert kw_default["timeout"] == 60, kw_default
+
     monkeypatch.setenv("V2_DB_CONNECT_TIMEOUT_S", "90")
-    assert Settings().v2_db_connect_timeout_s == 90
+    s_override = Settings()
+    s_override.v2_db_dsn = dsn
+    s_override._v2_db = None
+    asyncio.run(s_override.get_v2_db().connect())
+    _, kw_cfg = captured[-1]
+    assert kw_cfg["timeout"] == 90, kw_cfg
 
 
 # --------------------------------------------------------------------------
