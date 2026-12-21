@@ -24,6 +24,13 @@ def test_budget_setting_defaults_to_5000ms():
 
 def test_budget_is_configurable_and_derives_the_module_budget(monkeypatch):
     """The setting drives the module constant basket_lines_response uses."""
+    orig = bl._BASKET_LINES_BUDGET_S
+    # Round 4 (parent ruling): the reloads below clobber the module constant.
+    # Register the session value with monkeypatch FIRST (so its undo restores
+    # `orig`, not the post-reload 5.0) and restore it again after the last
+    # reload, so every test that runs after this one sees the session budget
+    # (600.0 when conftest's client fixture ran, 5.0 otherwise).
+    monkeypatch.setattr(bl, "_BASKET_LINES_BUDGET_S", orig)
     monkeypatch.setenv("V2_BASKET_LINES_READ_BUDGET_MS", "9000")
     s = Settings()
     assert s.v2_basket_lines_read_budget_ms == 9000
@@ -39,3 +46,13 @@ def test_budget_is_configurable_and_derives_the_module_budget(monkeypatch):
     monkeypatch.delenv("V2_BASKET_LINES_READ_BUDGET_MS")
     importlib.reload(bl)
     assert bl._BASKET_LINES_BUDGET_S == 5.0
+    # Restore the session value for every test that runs after this one.
+    monkeypatch.setattr(bl, "_BASKET_LINES_BUDGET_S", orig)
+
+
+def test_module_budget_is_the_session_value_after_the_reload_test(client):
+    """Round-4 ordering pin: conftest's session ``client`` fixture raises the
+    module budget to 600.0 s; the reload test above must not leave its 5.0 s
+    default behind for tests that run after it — tests/test_stage2_exact_carts.py
+    (60+ real reads via the session client) would otherwise run under 5 s."""
+    assert bl._BASKET_LINES_BUDGET_S == 600.0
