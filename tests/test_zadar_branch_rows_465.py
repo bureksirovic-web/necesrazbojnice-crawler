@@ -376,6 +376,58 @@ def test_staging_replay_dropped_feed_row_blocks(tmp_path, monkeypatch):
     assert not (out / "counts.txt").exists(), "counts reported despite the blocked run"
 
 
+def test_staging_replay_dropped_export_row_blocks(tmp_path, monkeypatch):
+    """Negative case (review round 3, export-only gate-8 regression): the
+    019 feed keeps its full 3,845 rows, so the published Stavaka still
+    equals the raw feed rows and the OLD inline gate-7 check
+    (raw_rows != published) passes; one exported 019 price row is dropped
+    from prices.csv and CrawlResult.n_prices is decremented so gate 5
+    agrees. Only the current branch_row_gates wiring (kept == raw feed
+    rows) blocks this run: with the old inline checks the replay would
+    stay green (3845 == 3845, kept > 0, positive > 0)."""
+    real_crawl_chain = scratch.crawl_chain
+
+    def crawl_with_dropped_export_row(chain, date, path):
+        result = real_crawl_chain(chain, date, path)
+        prices_csv = path / "prices.csv"
+        with open(prices_csv, newline="", encoding="utf-8") as f:
+            rows = list(csv.reader(f))
+        header = rows[0]
+        store_col = header.index("store_id")
+        product_col = header.index("product_id")
+        kept_rows = [header]
+        dropped = 0
+        for row in rows[1:]:
+            if (
+                dropped == 0
+                and row[store_col] == "019"
+                and row[product_col] == "C024672"
+            ):
+                dropped = 1  # also referenced by the 011/021/... feeds' rows
+                continue
+            kept_rows.append(row)
+        assert dropped == 1, "no 019/C024672 price row in the export"
+        with open(prices_csv, "w", newline="", encoding="utf-8") as f:
+            csv.writer(f).writerows(kept_rows)
+        result.n_prices -= 1  # gate 5 must agree for gate 8 to be the failure
+        return result
+
+    monkeypatch.setattr(scratch, "crawl_chain", crawl_with_dropped_export_row)
+    monkeypatch.setattr(ZadarCrawler, "fetch_text", _fake_fetch(_offline_pages()))
+    monkeypatch.setattr(ZadarCrawler, "REQUEST_DELAY", 0.0)
+    scratch_dir = tmp_path / "scratch"
+    out = tmp_path / "out"
+    rc = scratch.main(
+        ["--date", STAGING_DATE, "--scratch", str(scratch_dir), "--out", str(out)]
+    )
+    assert rc == 1, "a dropped exported price row must block the run"
+    blocked = (out / "BLOCKED.txt").read_text(encoding="utf-8")
+    assert "019" in blocked and "kept rows 3844 != raw feed rows 3845" in blocked, (
+        blocked
+    )
+    assert not (out / "counts.txt").exists(), "counts reported despite the blocked run"
+
+
 def test_staging_replay_unused_product_blocks(tmp_path, monkeypatch):
     """Negative case (finding 1): an exported products.csv row that no
     prices.csv row references (an unused product) must fail gate 10 even
