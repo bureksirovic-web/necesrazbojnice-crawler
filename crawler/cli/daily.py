@@ -25,14 +25,14 @@ import shutil
 import signal
 import subprocess
 import sys
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import date, datetime, timedelta
 from pathlib import Path
 from time import sleep, time
 from typing import IO, NamedTuple
 from zipfile import ZipFile
 
-from crawler.crawl import get_chains
+from crawler.crawl import CRAWLERS, get_chains
 from crawler.store.output import copy_archive_info, create_archive
 
 logger = logging.getLogger("crawler.daily")
@@ -548,6 +548,31 @@ class Paths:
         return self.archive_dir / f"{self.day:%Y-%m-%d}.zip"
 
 
+def date_paths(paths: Paths, day: date) -> Paths:
+    """The same state layout for a different date."""
+    return replace(paths, day=day)
+
+
+def list_date_for(chain: str, day: date) -> date | None:
+    """
+    The date whose data `chain` should crawl for the run date `day`.
+
+    Chains without a fallback window crawl `day`. A chain with one (dm)
+    crawls the date of the newest list published on or before `day` within
+    its window, so its data is stored under the list's own date (issue
+    #722); None when no list is recent enough or when resolution fails,
+    so a failure never publishes a stale fallback under the run date.
+    """
+    crawler_cls = CRAWLERS[chain]
+    if not getattr(crawler_cls, "FALLBACK_WINDOW_DAYS", 0):
+        return day
+    try:
+        return crawler_cls().resolve_list_date(day)
+    except Exception as e:
+        logger.warning(f"{chain}: list resolution failed, skipping import: {e}")
+        return None
+
+
 def count_lines(path: Path) -> int:
     with open(path, "rb") as f:
         return sum(chunk.count(b"\n") for chunk in iter(lambda: f.read(1 << 20), b""))
@@ -627,11 +652,13 @@ def prepare(paths: Paths) -> None:
     recover_swaps(paths)
 
 
-def swap(paths: Paths, chain: str) -> None:
+def swap(paths: Paths, chain: str, chain_day: date | None = None) -> None:
     """Replace the chain's data with the new attempt from staging."""
-    live = paths.data / chain
-    new = paths.staging / chain
-    old = paths.staging / f"{chain}.old"
+    chain_day = chain_day or paths.day
+    day_dir = paths.staging_root / f"{chain_day:%Y-%m-%d}"
+    live = date_paths(paths, chain_day).data / chain
+    new = day_dir / chain
+    old = day_dir / f"{chain}.old"
     if old.exists():
         shutil.rmtree(old)
     if live.exists():
@@ -722,33 +749,38 @@ def kill(proc: subprocess.Popen) -> None:
 
 
 def crawl_chains(
-    paths: Paths, chains: list[str], force: set[str]
+    paths: Paths, chains: list[str], force: set[str], dates: dict[str, date | None]
 ) -> dict[str, Attempt]:
     """
     Start one crawler process per chain and decide each chain when it exits.
+
+    `dates` maps a chain to the date whose data it crawls; a chain missing
+    from it, or mapped to None, crawls the run date.
     """
     paths.logs.mkdir(parents=True, exist_ok=True)
     paths.staging.mkdir(parents=True, exist_ok=True)
 
-    running: dict[str, tuple[subprocess.Popen, float, IO[str]]] = {}
+    running: dict[str, tuple[subprocess.Popen, float, IO[str], date]] = {}
     for chain in chains:
-        shutil.rmtree(paths.staging / chain, ignore_errors=True)
+        chain_day = dates.get(chain) or paths.day
+        staging_chain = paths.staging_root / f"{chain_day:%Y-%m-%d}" / chain
+        shutil.rmtree(staging_chain, ignore_errors=True)
         log = open(paths.logs / f"{chain}.log", "a")
-        log.write(f"=== {now()} start {chain}, date {paths.day:%Y-%m-%d}\n")
+        log.write(f"=== {now()} start {chain}, date {chain_day:%Y-%m-%d}\n")
         log.flush()
         proc = subprocess.Popen(
-            crawler_command(chain, paths.day, paths.staging_root),
+            crawler_command(chain, chain_day, paths.staging_root),
             cwd=PROJECT_DIR,
             stdin=subprocess.DEVNULL,
             stdout=log,
             stderr=subprocess.STDOUT,
         )
-        running[chain] = (proc, time(), log)
+        running[chain] = (proc, time(), log, chain_day)
 
     attempts: dict[str, Attempt] = {}
     killed: set[str] = set()
     while running:
-        for chain, (proc, started, log) in list(running.items()):
+        for chain, (proc, started, log, chain_day) in list(running.items()):
             result = reap(proc)
             if result is None:
                 if chain not in killed and time() - started > CHAIN_TIMEOUT:
@@ -764,15 +796,16 @@ def crawl_chains(
             del running[chain]
             exit_code, max_rss_kb = result
 
+            staging_chain = paths.staging_root / f"{chain_day:%Y-%m-%d}" / chain
             # A non-zero exit means a crash or a kill, so the output can be
             # partial.
-            new = count_rows(paths.staging / chain) if exit_code == 0 else None
-            current = count_rows(paths.data / chain)
+            new = count_rows(staging_chain) if exit_code == 0 else None
+            current = count_rows(date_paths(paths, chain_day).data / chain)
             replaced = should_replace(new, current, chain in force)
             if replaced:
-                swap(paths, chain)
+                swap(paths, chain, chain_day)
             else:
-                shutil.rmtree(paths.staging / chain, ignore_errors=True)
+                shutil.rmtree(staging_chain, ignore_errors=True)
 
             outcome = "replaced" if replaced else "discarded"
             log.write(f"=== {now()} exit {exit_code}: {new or 'no data'}, {outcome}\n")
@@ -793,16 +826,43 @@ def crawl_chains(
     return attempts
 
 
-def run(paths: Paths, chains: list[str], force: list[str]) -> dict[str, Attempt]:
+def run(
+    paths: Paths,
+    chains: list[str],
+    force: list[str],
+    resolved: dict[str, date | None] | None = None,
+) -> dict[str, Attempt]:
     """Crawl the incomplete and the forced chains, then publish if needed."""
     prepare(paths)
 
-    selected = [
-        chain
-        for chain in chains
-        if chain in force or not is_complete(chain, count_rows(paths.data / chain))
-    ]
-    selected += [chain for chain in force if chain not in selected]
+    considered = list(dict.fromkeys([*chains, *force]))
+    dates = {chain: list_date_for(chain, paths.day) for chain in considered}
+    if resolved is not None:
+        resolved.update(dates)
+    for chain_day in set(dates.values()):
+        if chain_day is not None and chain_day != paths.day:
+            # A chain crawling another date needs that date's data directory,
+            # seeded from its published ZIP when there is one.
+            prepare(date_paths(paths, chain_day))
+
+    selected = []
+    for chain in considered:
+        chain_day = dates[chain]
+        if chain_day is None:
+            logger.info(
+                f"{chain}: no list within "
+                f"{CRAWLERS[chain].FALLBACK_WINDOW_DAYS} days of "
+                f"{paths.day:%Y-%m-%d}, nothing to import"
+            )
+        elif chain in force or not is_complete(
+            chain, count_rows(date_paths(paths, chain_day).data / chain)
+        ):
+            selected.append(chain)
+        elif chain_day != paths.day:
+            logger.info(
+                f"{chain}: no newer list, the list dated "
+                f"{chain_day:%Y-%m-%d} is already imported"
+            )
 
     attempts: dict[str, Attempt] = {}
     if selected:
@@ -810,12 +870,16 @@ def run(paths: Paths, chains: list[str], force: list[str]) -> dict[str, Attempt]
             f"Crawling {len(selected)} chain(s) for {paths.day:%Y-%m-%d}: "
             f"{', '.join(selected)}"
         )
-        attempts = crawl_chains(paths, selected, set(force))
+        attempts = crawl_chains(paths, selected, set(force), dates)
     else:
         logger.info(f"All chains are complete for {paths.day:%Y-%m-%d}")
 
-    if needs_publish(paths):
-        publish(paths)
+    for day_to_publish in dict.fromkeys(
+        [paths.day, *(d for d in dates.values() if d is not None)]
+    ):
+        day_paths = date_paths(paths, day_to_publish)
+        if needs_publish(day_paths):
+            publish(day_paths)
 
     return attempts
 
@@ -984,11 +1048,21 @@ def main() -> int:
     chains = parse_chains(parser, args.chain) or all_chains
     force = parse_chains(parser, args.force)
 
-    attempts = run(paths, chains, force)
+    resolved: dict[str, date | None] = {}
+    attempts = run(paths, chains, force, resolved)
     print(format_table(day, chain_status(paths, all_chains), attempts), flush=True)
-    if not paths.archive.exists():
-        # Fail, so that the import of an empty directory does not run.
-        logger.error(f"No chain has data for {day:%Y-%m-%d}, no ZIP published")
+    if any(d == day for d in resolved.values()):
+        # at least one chain was due for the run day: unchanged rule
+        if not paths.archive.exists():
+            # Fail, so that the import of an empty directory does not run.
+            logger.error(f"No chain has data for {day:%Y-%m-%d}, no ZIP published")
+            return 1
+        return 0
+    own_days = sorted({d for d in resolved.values() if d is not None})
+    if own_days and not any(date_paths(paths, d).archive.exists() for d in own_days):
+        logger.error(
+            "No ZIP published for " + ", ".join(f"{d:%Y-%m-%d}" for d in own_days)
+        )
         return 1
     return 0
 

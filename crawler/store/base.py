@@ -103,6 +103,22 @@ class BaseCrawler:
     BLOCKED_STATUS = frozenset({403})
     """Statuses that mean we are banned; see CrawlerBlocked."""
 
+    FALLBACK_WINDOW_DAYS = 0
+    """
+    When non-zero, a run without a list dated exactly the target day imports
+    the newest list dated on or before it and within this many days, under
+    that list's own date (issue #722). Chains without one carry 0; see
+    DmCrawler. The daily runner reads this off every crawler class as one
+    union, so it belongs on the base.
+    """
+
+    def resolve_list_date(self, target_date: datetime.date) -> datetime.date | None:
+        """
+        The date whose data this chain should crawl for `target_date`.
+        Chains without a fallback window crawl `target_date` itself.
+        """
+        return None
+
     PERMANENT_ERRORS: tuple[type[httpx.HTTPError], ...] = (
         httpx.UnsupportedProtocol,
         httpx.LocalProtocolError,
