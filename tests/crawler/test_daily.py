@@ -414,6 +414,82 @@ def test_dm_resolution_failure_skips_the_import(
     assert not dm_daily.archive.exists()
 
 
+def test_main_dm_only_fallback_exits_zero(
+    dm_daily: Paths, monkeypatch: pytest.MonkeyPatch
+):
+    """
+    The Sunday run with only dm publishes the Friday ZIP and no Sunday ZIP;
+    main() must exit 0 because the run did what it should (review of #724).
+    """
+    monkeypatch.setattr(daily, "get_chains", lambda: ["dm"])
+    argv = [
+        "daily",
+        "run",
+        str(dm_daily.root),
+        "-d",
+        f"{DM_RUN_DAY}",
+        "-c",
+        "dm",
+        "--archive-dir",
+        str(dm_daily.archive_dir),
+    ]
+    monkeypatch.setattr(sys, "argv", argv)
+
+    assert daily.main() == 0
+    assert zip_counts(dm_daily.archive_dir / "2026-12-18.zip") == {"dm": 10}
+    assert not (dm_daily.archive_dir / "2026-12-20.zip").exists()
+
+
+def test_main_dm_only_no_recent_list_exits_zero(
+    dm_daily: Paths, monkeypatch: pytest.MonkeyPatch
+):
+    """
+    No dm list within the window: the intentional skip is not a failure,
+    main() exits 0 and publishes nothing (review of #724).
+    """
+    monkeypatch.setattr(daily, "get_chains", lambda: ["dm"])
+    FakeDmCrawler.resolved = None
+    argv = [
+        "daily",
+        "run",
+        str(dm_daily.root),
+        "-d",
+        f"{DM_RUN_DAY}",
+        "-c",
+        "dm",
+        "--archive-dir",
+        str(dm_daily.archive_dir),
+    ]
+    monkeypatch.setattr(sys, "argv", argv)
+
+    assert daily.main() == 0
+    assert not (dm_daily.archive_dir / "2026-12-18.zip").exists()
+    assert not (dm_daily.archive_dir / "2026-12-20.zip").exists()
+
+
+def test_main_run_day_without_data_still_fails(
+    paths: Paths, fake_crawler, monkeypatch: pytest.MonkeyPatch
+):
+    """
+    The ordinary rule is unchanged: a chain without a fallback window and
+    no data means no ZIP of the run day, so main() exits 1.
+    """
+    monkeypatch.setattr(daily, "get_chains", lambda: ["konzum"])
+    argv = [
+        "daily",
+        "run",
+        str(paths.root),
+        "-d",
+        f"{DAY}",
+        "--archive-dir",
+        str(paths.archive_dir),
+    ]
+    monkeypatch.setattr(sys, "argv", argv)
+
+    fake_crawler["konzum"] = (0, 0)
+    assert daily.main() == 1
+
+
 def test_every_crawler_offers_the_fallback_interface():
     """
     The runner reads FALLBACK_WINDOW_DAYS and calls resolve_list_date on

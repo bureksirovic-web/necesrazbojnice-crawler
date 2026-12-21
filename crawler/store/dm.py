@@ -447,9 +447,9 @@ class DmCrawler(BaseCrawler):
         # the caller must store the data under (issue #722).
         url, list_date = self.find_price_list(content, date)
         if list_date != date:
-            logger.info(
-                f"Storing the data of the list dated {list_date:%Y-%m-%d} "
-                f"under {list_date:%Y-%m-%d}, not under {date:%Y-%m-%d}"
+            raise ValueError(
+                f"dm: asked for the list of {date:%Y-%m-%d} but the index now offers "
+                f"{list_date:%Y-%m-%d}; refusing to store it under another date"
             )
 
         with TemporaryFile(mode="w+b") as temp_file:

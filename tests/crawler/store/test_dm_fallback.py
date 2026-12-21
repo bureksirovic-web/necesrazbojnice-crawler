@@ -185,3 +185,76 @@ def test_direct_crawl_resolution_failure_skips_dm(
     assert "list resolution failed" in caplog.text
     assert not (tmp_path / "2026-12-20" / "dm").exists()
     assert not (tmp_path / "2026-12-18" / "dm").exists()
+
+
+def test_direct_crawl_no_recent_list_skips_dm(tmp_path, fake_dm, monkeypatch):
+    """
+    resolve_list_date returning None (no list within the window) skips dm
+    before any second fetch: no crawl_chain call, no Sunday directory, no
+    Sunday ZIP (review of #724: `or date` used to fall back to the run
+    date and store the Friday list under Sunday).
+    """
+    fake_dm.resolved = None
+    calls: list[tuple[str, datetime.date]] = []
+    monkeypatch.setattr(
+        crawler_crawl,
+        "crawl_chain",
+        lambda chain, day, path: calls.append((chain, day))
+        or crawler_crawl.CrawlResult(),
+    )
+
+    crawl(tmp_path, TARGET_DAY, chains=["dm"], createzip=True)
+
+    assert calls == []
+    assert not (tmp_path / "2026-12-20").exists()
+    assert not (tmp_path / "2026-12-20.zip").exists()
+    assert not (tmp_path / "2026-12-18.zip").exists()
+
+
+def test_get_all_products_refuses_a_list_dated_other_than_target(
+    index_json: str, monkeypatch: pytest.MonkeyPatch
+):
+    """
+    The two index GETs of get_all_products can disagree when the index
+    changes between them: the Sunday caller asks for 2026-12-20, the
+    second GET offers the Friday 2026-12-18 list. The adapter must refuse
+    to hand it over instead of letting the caller store it under Sunday.
+    """
+    crawler = DmCrawler()
+    monkeypatch.setattr(crawler, "fetch_text", lambda url, **kwargs: index_json)
+    binary_calls: list[str] = []
+    monkeypatch.setattr(
+        crawler, "fetch_binary", lambda url, fp, **kwargs: binary_calls.append(url)
+    )
+
+    with pytest.raises(ValueError, match="refusing to store it under another date"):
+        crawler.get_all_products(datetime.date(2026, 12, 20))
+
+    assert binary_calls == []
+
+
+def test_window_edge_is_three_days(index_json: str, monkeypatch: pytest.MonkeyPatch):
+    """
+    Exactly three days is inside the window, four days is outside.
+    """
+    crawler = DmCrawler()
+    # Target 2026-12-07: the newest list on or before it is 2026-12-04,
+    # exactly 3 days earlier -> selected.
+    url, list_date = crawler.find_price_list(index_json, datetime.date(2026, 12, 7))
+    assert list_date == datetime.date(2026, 12, 4)
+    assert url == list_url(index_json, "20261204")
+
+    # An index whose newest list is 4 days before the target resolves to
+    # None: keep only the 2026-12-04 entry, ask for 2026-12-08.
+    data = json.loads(index_json)
+    trimmed = json.dumps(
+        {
+            "mainData": [
+                item
+                for item in data["mainData"]
+                if "20261204" in item["data"]["headline"]
+            ]
+        }
+    )
+    monkeypatch.setattr(crawler, "fetch_text", lambda url, **kwargs: trimmed)
+    assert crawler.resolve_list_date(datetime.date(2026, 12, 8)) is None

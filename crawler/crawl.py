@@ -207,7 +207,7 @@ def crawl(
             chain_days[chain] = date
             continue
         try:
-            chain_days[chain] = crawler_cls().resolve_list_date(date) or date
+            chain_days[chain] = crawler_cls().resolve_list_date(date)
         except Exception as e:
             logger.warning(f"{chain}: list resolution failed, skipping: {e}")
             chain_days[chain] = None

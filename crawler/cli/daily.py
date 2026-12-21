@@ -424,12 +424,19 @@ def crawl_chains(
     return attempts
 
 
-def run(paths: Paths, chains: list[str], force: list[str]) -> dict[str, Attempt]:
+def run(
+    paths: Paths,
+    chains: list[str],
+    force: list[str],
+    resolved: dict[str, date | None] | None = None,
+) -> dict[str, Attempt]:
     """Crawl the incomplete and the forced chains, then publish if needed."""
     prepare(paths)
 
     considered = list(dict.fromkeys([*chains, *force]))
     dates = {chain: list_date_for(chain, paths.day) for chain in considered}
+    if resolved is not None:
+        resolved.update(dates)
     for chain_day in set(dates.values()):
         if chain_day is not None and chain_day != paths.day:
             # A chain crawling another date needs that date's data directory,
@@ -639,11 +646,21 @@ def main() -> int:
     chains = parse_chains(parser, args.chain) or all_chains
     force = parse_chains(parser, args.force)
 
-    attempts = run(paths, chains, force)
+    resolved: dict[str, date | None] = {}
+    attempts = run(paths, chains, force, resolved)
     print(format_table(day, chain_status(paths, all_chains), attempts), flush=True)
-    if not paths.archive.exists():
-        # Fail, so that the import of an empty directory does not run.
-        logger.error(f"No chain has data for {day:%Y-%m-%d}, no ZIP published")
+    if any(d == day for d in resolved.values()):
+        # at least one chain was due for the run day: unchanged rule
+        if not paths.archive.exists():
+            # Fail, so that the import of an empty directory does not run.
+            logger.error(f"No chain has data for {day:%Y-%m-%d}, no ZIP published")
+            return 1
+        return 0
+    own_days = sorted({d for d in resolved.values() if d is not None})
+    if own_days and not any(date_paths(paths, d).archive.exists() for d in own_days):
+        logger.error(
+            "No ZIP published for " + ", ".join(f"{d:%Y-%m-%d}" for d in own_days)
+        )
         return 1
     return 0
 
