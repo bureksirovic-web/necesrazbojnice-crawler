@@ -102,7 +102,7 @@ def _price(cp: int, sid: int, eff: float) -> dict[str, Any]:
     return {
         "chain_product_id": cp,
         "store_id": sid,
-        "price_date": dt.date(2026, 12, 5),
+        "price_date": dt.date.today(),
         "eff_price": Decimal(str(eff)),
         "regular_price": Decimal(str(eff)),
         "special_price": None,

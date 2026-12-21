@@ -130,7 +130,7 @@ def _price_row(cp_id: int, store_id: int, eff: str) -> dict[str, Any]:
     return {
         "chain_product_id": cp_id,
         "store_id": store_id,
-        "price_date": dt.date(2026, 12, 5),
+        "price_date": dt.date.today(),
         "eff_price": d,
         "regular_price": d,
         "special_price": None,

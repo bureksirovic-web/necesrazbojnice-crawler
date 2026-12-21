@@ -1,6 +1,7 @@
 """Owner category-intent cases through the public search route on scratch PG."""
 
 from contextlib import asynccontextmanager
+from datetime import date, timedelta
 from hashlib import sha256
 
 import pytest
@@ -12,6 +13,14 @@ from service.db.ro import ReadOnlyDatabase
 from service.ratelimit import SlidingWindowRateLimiter
 from service.routers import v2
 from tests._db_provision import _pg, deprovision, provision_scratch, reload_cjena_schema
+
+# #679: the basket path checks eligibility against an as_of=today window
+# (quotes older than 7 days are stale), so the fixture also carries a
+# recent-dated price row per listing/store: the search tests keep their
+# pinned 2026-12-11 snapshot (latest row ON OR BEFORE the request date,
+# and the golden-bytes hash stays run-day independent), while the basket
+# test sees a quote inside the eligibility window on any run day.
+_PRICE_DATE = date.today() - timedelta(days=1)
 
 
 @pytest.fixture(scope="module")
@@ -102,9 +111,14 @@ def category_db():
             FROM fixture f JOIN chains c ON c.code = f.chain
             JOIN chain_products cp ON cp.code = f.id::text AND cp.chain_id = c.id
             JOIN stores s ON s.chain_id = c.id;
+            INSERT INTO prices(chain_product_id, store_id, price_date, regular_price)
+            SELECT cp.id, s.id, DATE '{price_date}', f.price
+            FROM fixture f JOIN chains c ON c.code = f.chain
+            JOIN chain_products cp ON cp.code = f.id::text AND cp.chain_id = c.id
+            JOIN stores s ON s.chain_id = c.id;
             GRANT USAGE ON SCHEMA public, cjena TO {role};
             GRANT SELECT ON ALL TABLES IN SCHEMA public, cjena TO {role};
-            """.format(role=provision.role),
+            """.format(role=provision.role, price_date=_PRICE_DATE.isoformat()),
             database=provision.database,
         )
         yield provision.dsn

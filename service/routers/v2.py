@@ -90,6 +90,7 @@ from service.content_display import DisplayPolicy, is_family_authenticated
 from service.basket_lines import (
     BasketLinesRequest,
     BasketLinesResponse,
+    RetailEligibility,
     basket_lines_response,
     is_payable_retail,
 )
@@ -1654,11 +1655,8 @@ def _aggregate_chains(
         # cr#597: a published OfferPack row for the quoted listing is the
         # canonical pack input (the reviewed fact wins); unknown/stale/
         # quarantined (no row) keeps today's listing-name parse unchanged.
-        reviewed = (
-            _reviewed_pack_inputs(packs_by_cp[quoted_cp_id], head)
-            if packs_by_cp is not None and quoted_cp_id in packs_by_cp
-            else None
-        )
+        pack = packs_by_cp.get(quoted_cp_id) if packs_by_cp else None
+        reviewed = _reviewed_pack_inputs(pack, head) if pack else None
         if reviewed is not None:
             canonical = canonicalise_pack(
                 name=None,
@@ -1688,7 +1686,12 @@ def _aggregate_chains(
                 else parse_base_unit(head["unit"])[0] or head["unit"]
             )
         unit_price_value = None
-        if base_quantity is not None and min_price is not None:
+        if (
+            base_quantity is not None
+            and min_price is not None
+            and cheapest is not None
+            and not cheapest.get("_unit_price_unproven")
+        ):
             # cjena-hr #801: the division asserts the headline price is the
             # WHOLE pack's price. When the row's own data does not prove that
             # scale (no independent unit price AND a contradicted
@@ -1721,12 +1724,13 @@ def _aggregate_chains(
                 )
             else:
                 unit_price_value = min_price / base_quantity
+        wholesale_case = pack.wholesale_case if pack else canonical.wholesale_case
         has_outer_pack = canonical.pack_count > 1
         raw_name = head["name"]
         name = raw_name
         if (
             name
-            and canonical.wholesale_case
+            and wholesale_case
             and has_outer_pack
             and canonical.source == "quantity"
             and canonical.inner_quantity is not None
@@ -1759,7 +1763,7 @@ def _aggregate_chains(
             if canonical.trusted
             else None,
             "pack_quantity_conflict": canonical.disagreement,
-            "wholesale_case": canonical.wholesale_case,
+            "wholesale_case": wholesale_case,
             # crawler#608 (GOAL F3): additive per-row key — the row is an
             # ordinary payable retail offer (priced, not a wholesale-case
             # pack, no loyalty/conditional marker in the listing's own
@@ -1767,7 +1771,10 @@ def _aggregate_chains(
             # are unchanged; the "cheapest" selection ships in the hr
             # companion (web/lib/scan-prices.ts).
             "payable": is_payable_retail(
-                raw_name, canonical.wholesale_case, min_price is not None
+                raw_name,
+                wholesale_case,
+                min_price is not None,
+                reviewed=pack is not None,
             ),
             "inner_pack_quantity": _f(canonical.inner_quantity)
             if has_outer_pack
@@ -2044,7 +2051,9 @@ async def _latest_prices(
 
 
 def _cheapest_price_rows(
-    price_rows: list[dict[str, Any]], ean_by_cp: dict[int, str | None]
+    price_rows: list[dict[str, Any]],
+    ean_by_cp: Mapping[int, str | None],
+    eligible: RetailEligibility | None = None,
 ) -> dict[tuple[int, str], dict[str, Any]]:
     """(store_id, ean) → the CHEAPEST price row for that key. cjena-crawler#36.
 
@@ -2055,22 +2064,28 @@ def _cheapest_price_rows(
     internal code ordering of the price rows, and search could advertise one
     price while the basket charged another.
 
-    Rows with a NULL effective price are missing. Among priced rows, the
+    Ineligible observations are missing. Among eligible rows, the
     lowest effective price wins, with ties broken by lowest chain_product_id.
     """
 
     def _rank(row: dict[str, Any]) -> tuple[Any, int]:
         return row["eff_price"], row["chain_product_id"]
 
+    eligible = eligible or RetailEligibility(dt.date.today())
     index: dict[tuple[int, str], dict[str, Any]] = {}
     for row in price_rows:
         ean = ean_by_cp.get(row["chain_product_id"])
-        if not ean or row["eff_price"] is None:
+        if not ean or (quote := eligible.quote(row)) is None:
+            continue
+        # #680: a conditional quote repriced to regular WITHOUT independent
+        # unit evidence is not payable headline evidence — it stays an
+        # ineligible labelled sibling instead of winning the index.
+        if quote.get("_unit_price_unproven"):
             continue
         key = (row["store_id"], ean)
         current = index.get(key)
-        if current is None or _rank(row) < _rank(current):
-            index[key] = row
+        if current is None or _rank(quote) < _rank(current):
+            index[key] = quote
     return index
 
 
@@ -2163,7 +2178,11 @@ def _pack_parity_fields(
     # multi-store end-to-end case Luna FIX asked for).
     eff = price_row["eff_price"]
     unit_price_min = (
-        eff / base_quantity if base_quantity is not None and eff is not None else None
+        eff / base_quantity
+        if base_quantity is not None
+        and eff is not None
+        and not price_row.get("_unit_price_unproven")
+        else None
     )
     return {
         "unit_price_min": _f(unit_price_min),
@@ -2493,8 +2512,17 @@ _SEARCH_PRICE_SCOPE_SQL = """
         WHERE p.chain_product_id = cp.id
           AND p.store_id = ANY({stores}::int[])
           AND ({unavailable}::bool OR offer.available IS DISTINCT FROM FALSE)
-          AND offer.eff_price IS NOT NULL
+          AND offer.price_date >= {date}::date - 7
+          AND offer.eff_price > 0
+          {retail}
 """
+_REVIEWED_WHOLESALE_SQL = (
+    "(SELECT CASE WHEN wholesale_case THEN TRUE "
+    "WHEN (size IS NOT NULL OR inner_qty IS NOT NULL) "
+    "AND (family IS NOT NULL OR cp.unit IS NOT NULL) THEN FALSE "
+    "ELSE NULL END "
+    "FROM cjena.offer_pack_active WHERE chain_product_id = cp.id)"
+)
 
 
 def _escape_like(s: str) -> str:
@@ -2558,6 +2586,7 @@ def _search_match_sql(
     fuzzy: bool,
     *,
     price_scope: str | None = None,
+    reviewed_wholesale: str = "NULL",
     scoped: bool,
     basket_patterns: tuple[str, str] | None,
     ranked: bool,
@@ -2799,6 +2828,7 @@ def _search_match_sql(
             )
         price_scope = _SEARCH_PRICE_SCOPE_SQL.format(
             offer=_offer_as_of(date),
+            retail=RetailEligibility.search_sql("offer", reviewed_wholesale),
             stores=eligible_stores,
             date=date,
             eff=_EFF.format(a="p"),
@@ -2894,6 +2924,7 @@ async def _search_matched_product_ids(
         chain_ids,
         fuzzy,
         scoped=store_ids is not None,
+        reviewed_wholesale=_REVIEWED_WHOLESALE_SQL,
         basket_patterns=basket_patterns,
         ranked=relevance is not None,
         exclude_products=bool(exclude_product_ids),
@@ -2909,7 +2940,17 @@ async def _search_matched_product_ids(
     if store_ids is not None:
         # JIT compilation can dominate these short index-driven lookups.
         set_config += (("jit", "off"),)
-    if set_config:
+        try:
+            rows = await _v2db().fetch(sql, *args, set_config=set_config)
+        except (UndefinedTableError, InsufficientPrivilegeError):
+            # Like _reviewed_packs, fall back to listing names on databases
+            # without a readable facts view.
+            rows = await _v2db().fetch(
+                sql.replace(_REVIEWED_WHOLESALE_SQL, "NULL"),
+                *args,
+                set_config=set_config,
+            )
+    elif set_config:
         rows = await _v2db().fetch(sql, *args, set_config=set_config)
     else:
         rows = await _v2db().fetch(sql, *args)
@@ -3420,6 +3461,7 @@ async def _scan_missing_price_batches(
     date: dt.date,
     include_unavailable: bool,
     stores: dict[int, dict[str, Any]],
+    eligible: RetailEligibility | None = None,
 ) -> list[dict[str, Any]]:
     """The nearest-first batching price scan (cjena-crawler#272).
 
@@ -3467,7 +3509,10 @@ async def _scan_missing_price_batches(
             batch_store_ids,
             include_unavailable,
         )
-        for row in rows:
+        for observation in rows:
+            row = eligible.quote(observation) if eligible else observation
+            if row is None:
+                continue
             key = key_by_listing[row["chain_product_id"]]
             current = nearest.get(key)
             if current is None or rank(row) < rank(current):
@@ -3483,6 +3528,7 @@ async def _nearby_prices_for_missing(
     latest: list[dict[str, Any]],
     date: dt.date,
     include_unavailable: bool,
+    eligible: RetailEligibility | None = None,
 ) -> list[dict[str, Any]]:
     priced = {
         key_by_listing.get(row["chain_product_id"])
@@ -3504,7 +3550,13 @@ async def _nearby_prices_for_missing(
         key=lambda row: (row["distance_m"], row["store_id"]),
     )[:NEARBY_STORE_CEILING]
     nearest = await _scan_missing_price_batches(
-        candidates, list(missing), key_by_listing, date, include_unavailable, stores
+        candidates,
+        list(missing),
+        key_by_listing,
+        date,
+        include_unavailable,
+        stores,
+        eligible,
     )
     # cjena-crawler#313 part 2 (Luna FIX, PR #371): ALSO consider stores in
     # polygon-adjacent municipalities. Additive and fail-open. The widened
@@ -3554,6 +3606,7 @@ async def _nearby_prices_for_missing(
             date,
             include_unavailable,
             stores,
+            eligible,
         )
         if widened_hits:
             # Merge under the endpoint's price-selection rule
@@ -3644,6 +3697,7 @@ async def _build_products_response(
     search_offer_identity: bool = False,
     search_store_id: int | None = None,
     search_chain_id: int | None = None,
+    rejected: set[int] | None = None,
     national_store_ids: list[int] | None = None,
     national_locations: dict[int, dict[str, Any]] | None = None,
     national_product_ids: frozenset[int] = frozenset(),
@@ -3721,6 +3775,37 @@ async def _build_products_response(
         include_unavailable,
         validate_store_chain=True,
     )
+    chain_id_to_code = await _chain_id_to_code()
+    eligible = None
+    # #679 AC2: ineligible observations are LISTED (not vanished) with a
+    # label, alongside the eligible winners assembled below.
+    ineligible: list[tuple[dict[str, Any], str]] = []
+    if with_akcija or town_slug is not None:
+        # Scan detail and town search share the basket's eligible minimum.
+        # Filter before a local price can suppress an eligible nearby offer.
+        listings = {cp["id"]: cp for cp in cp_rows}
+        eligible = RetailEligibility(
+            date, listings, await _reviewed_packs(sorted(listings)), chain_id_to_code
+        )
+        quotes: list[dict[str, Any]] = []
+        for row in latest:
+            quote = eligible.quote(row)
+            if quote is None:
+                ineligible.append((row, eligible.label(row)))
+            else:
+                quotes.append(quote)
+        if rejected is not None and len(quotes) < len(latest):
+            # Preserve catalogue-only matches. Refill only when filtering
+            # removed every quote for a previously priced product.
+            def priced_ids(rows):
+                return {
+                    listings[r["chain_product_id"]]["product_id"]
+                    for r in rows
+                    if r["chain_product_id"] in listings
+                }
+
+            rejected.update(priced_ids(latest) - priced_ids(quotes))
+        latest = quotes
     locations = scope.stores if scope is not None else None
     if scope is not None and search_store_id is None:
         ean_by_id = {p["id"]: global_ean_key(p["ean"]) or p["id"] for p in products}
@@ -3730,6 +3815,7 @@ async def _build_products_response(
             latest,
             date,
             include_unavailable,
+            eligible,
         )
         if nearby_prices:
             # Drop unpriced local rows for products now carrying a nearby offer.
@@ -3805,13 +3891,11 @@ async def _build_products_response(
                     HistoryRow(price_date=r["price_date"], price=r["eff_price"]),
                 )
             )
-    chain_id_to_code = await _chain_id_to_code()
-    # cr#597: ONE request-scoped reviewed-pack read keyed by the listings
-    # that can actually be QUOTED — the chain_product_ids of the price rows
-    # (Luna FIX: not every cp_row candidate; unpriced listings never reach
-    # the assembled response). The cr#579 basket-lines pattern; listings
-    # without a published pack row keep today's listing-name parse.
-    packs_by_cp = await _reviewed_packs(sorted({r["chain_product_id"] for r in latest}))
+    packs_by_cp = (
+        eligible.packs
+        if eligible
+        else await _reviewed_packs(sorted({r["chain_product_id"] for r in latest}))
+    )
 
     return _assemble_products(
         product_ids,
@@ -3829,7 +3913,62 @@ async def _build_products_response(
         canonical_names=canonical_names,
         national_product_ids=national_product_ids,
         packs_by_cp=packs_by_cp,
+        ineligible_rows=ineligible,
     )
+
+
+def _ineligible_chain_rows(
+    cps: list[dict[str, Any]],
+    ineligible_rows: list[tuple[dict[str, Any], str]],
+    chain_id_to_code: dict[int, str],
+    ean: str | None,
+) -> list[dict[str, Any]]:
+    """#679 AC2: one listed row per (store_id, ean) for ineligible rows.
+
+    Additive sibling of the eligible chain rows: the LOSING observation's
+    raw price and price_date plus the dominant ``eligibility`` label
+    (stale/wholesale/conditional), so a client can see why an offer lost.
+    The cheapest ineligible observation per key wins, mirroring
+    ``_cheapest_price_rows``' ranking. The eligible headline rows never
+    change — these entries are extra.
+    """
+    cp_by_id = {cp["id"]: cp for cp in cps}
+    best: dict[tuple[int, Any], tuple[dict[str, Any], str, dict[str, Any]]] = {}
+    for row, label in ineligible_rows:
+        cp = cp_by_id.get(row["chain_product_id"])
+        if cp is None:
+            continue
+        key = (row["store_id"], ean if ean else cp["code"])
+        rank = (row.get("eff_price") or 0, row["chain_product_id"])
+        current = best.get(key)
+        if current is None or rank < (
+            current[0].get("eff_price") or 0,
+            current[0]["chain_product_id"],
+        ):
+            best[key] = (row, label, cp)
+    out: list[dict[str, Any]] = []
+    for row, label, cp in best.values():
+        code = chain_id_to_code.get(cp["chain_id"], "unknown")
+        out.append(
+            {
+                "chain": code,
+                "chain_name": chain_display_name(code),
+                "code": cp["code"],
+                "name": cp["name"],
+                "store_id": row["store_id"],
+                "eligibility": label,
+                "min_price": _f(row.get("eff_price")),
+                "price_date": (
+                    row["price_date"].isoformat() if row.get("price_date") else None
+                ),
+                # #680: the price rows never carry a wholesale_case key; the
+                # sibling's wholesale flag is the rejection itself, otherwise
+                # eligibility="wholesale" shipped with wholesale_case=false.
+                "wholesale_case": label == "wholesale",
+            }
+        )
+    out.sort(key=lambda r: (r["chain"], r["store_id"], r["code"]))
+    return out
 
 
 def _assemble_products(
@@ -3849,6 +3988,7 @@ def _assemble_products(
     canonical_names: dict[str, tuple[str, str | None]] | None = None,
     national_product_ids: frozenset[int] = frozenset(),
     packs_by_cp: dict[int, OfferPack] | None = None,
+    ineligible_rows: list[tuple[dict[str, Any], str]] | None = None,
 ) -> list[dict[str, Any]]:
     listings_by_product: dict[int, list[dict[str, Any]]] = {}
     for cp in cp_rows:
@@ -3889,6 +4029,13 @@ def _assemble_products(
         )
         chains_rows = [row for code in sorted(grouped) for row in grouped[code]]
         payload = _product_payload(product, chains_rows)
+        # #679 AC2: additive sibling list — ineligible observations stay
+        # visible with their label and raw price/date; absent when every
+        # observation of the group was eligible (shape unchanged then).
+        if ineligible_rows:
+            listed = _ineligible_chain_rows(cps, ineligible_rows, chain_id_to_code, ean)
+            if listed:
+                payload["ineligible"] = listed
         # cr#578: the private product id survives EAN grouping so the facts
         # ranker can look the group up in product_facts; stripped before
         # serialization together with the other private search fields.
@@ -3984,6 +4131,8 @@ _MIN_SEARCH_CHARS = 3
 # Compare canonical prices before applying the caller's limit. The wide
 # candidate window keeps price assembly bounded by the largest search page.
 _CATEGORY_CANDIDATE_LIMIT = 100
+# Share two full pages across match modes, scopes and eligibility refills.
+_SEARCH_CANDIDATE_LIMIT = 2 * _CATEGORY_CANDIDATE_LIMIT
 
 
 # --------------------------------------------------------------------------
@@ -4567,7 +4716,6 @@ async def search_products(
         chain_codes = [selected_store["chain_code"]]
         chain_ids = [selected_store["chain_id"]]
     fuzzy_match = False
-    matched: list[tuple[int, float]] = []
     # Anchored intents require a lexical match.
     relevance: dict[int, int] = {}
     match_modes = (False,)
@@ -4579,168 +4727,215 @@ async def search_products(
     # Price assembled from current town offers breaks relevance ties. Give
     # small staple searches room to compare several equally relevant offers.
     ranked_staple = town is not None and staple_name_patterns(query) is not None
-    local_ids: set[int] = set()
+
+    remaining = _SEARCH_CANDIDATE_LIMIT
+
+    async def match_page(
+        stores: list[int] | None, size: int, exclude: set[int] | None = None
+    ) -> list[tuple[int, float]]:
+        nonlocal remaining, degraded
+        if remaining == 0:
+            degraded = True
+            return []
+        page = await _search_matched_product_ids(
+            query,
+            min(size, remaining),
+            chain_ids,
+            use_fuzzy,
+            store_ids=stores,
+            price_date=effective_date,
+            include_unavailable=include_unavailable,
+            exclude_product_ids=list(exclude) if exclude else None,
+            relevance=relevance,
+            lemma_lookup=lemma_lookup,
+            listing_lemmas=listing_lemmas,
+            **intent_options,
+        )
+        remaining -= len(page)
+        if remaining == 0 and len(page) < size:
+            degraded = True
+        return page
+
+    products: list[dict[str, Any]] = []
     for use_fuzzy in match_modes:
         match_limit = max(limit, 12) if ranked_staple and not use_fuzzy else limit
         if intent is not None:
             match_limit = _CATEGORY_CANDIDATE_LIMIT
+        # A completed fuzzy lookup can recover from a lexical timeout.
+        degraded = False
         try:
-            matched = await _search_matched_product_ids(
-                query,
-                match_limit,
-                chain_ids,
-                use_fuzzy,
-                store_ids=store_ids,
-                price_date=effective_date,
-                include_unavailable=include_unavailable,
-                relevance=relevance,
-                lemma_lookup=lemma_lookup,
-                listing_lemmas=listing_lemmas,
-                **intent_options,
-            )
+            matched = await match_page(store_ids, match_limit)
         except QueryCanceledError:
             degraded = True
             continue
-        # A completed fuzzy lookup can recover from a lexical timeout.
-        degraded = False
         local_ids = {pid for pid, _ in matched}
         if scope is not None and store_id is None and len(matched) < limit:
             try:
                 nearby = await scope.nearby_stores()
                 nearby_ids = [sid for sid in nearby if sid not in scope.stores]
                 if nearby_ids:
-                    matched += await _search_matched_product_ids(
-                        query,
+                    matched += await match_page(
+                        nearby_ids,
                         (match_limit if intent else limit) - len(matched),
-                        chain_ids,
-                        use_fuzzy,
-                        store_ids=nearby_ids,
-                        price_date=effective_date,
-                        include_unavailable=include_unavailable,
-                        exclude_product_ids=list(local_ids),
-                        relevance=relevance,
-                        lemma_lookup=lemma_lookup,
-                        listing_lemmas=listing_lemmas,
-                        **intent_options,
+                        local_ids,
                     )
             except QueryCanceledError:
                 degraded = True
-        if matched:
+        if not matched and use_fuzzy != match_modes[-1]:
+            continue
+
+        # #544 (hr#1691 S1): national fallback for non-grocery chains. When a
+        # town scope cannot cover the query from the eligible non-grocery chains
+        # (grocery and unknown "other" excluded), add national candidates from
+        # those chains' stores OUTSIDE the town scope. Local and nearby matches
+        # keep priority — they were matched first and are excluded here; the
+        # national pass runs before truncation so the existing tiering (device
+        # class, accessory demotion, price) decides the order. Fail-open: a
+        # cancelled national probe degrades honestly, never a 500.
+        national_store_ids: list[int] = []
+        national_locations: dict[int, dict[str, Any]] = {}
+        national_product_ids: frozenset[int] = frozenset()
+        if town is not None and store_id is None and scope is not None:
+            try:
+                chain_rows = await _v2db().fetch("SELECT id, code FROM public.chains")
+                national_chain_ids = [
+                    r["id"]
+                    for r in chain_rows
+                    if get_chain_category(r["code"])
+                    not in _NATIONAL_EXCLUDED_CATEGORIES
+                    and (
+                        category_mapped is None
+                        or _chain_matches_search_category(r["code"], category_mapped)
+                    )
+                    and (chain_ids is None or r["id"] in chain_ids)
+                ]
+                if national_chain_ids:
+                    store_rows = await _v2db().fetch(
+                        "SELECT s.id AS store_id FROM public.stores s"
+                        " WHERE s.chain_id = ANY($1::int[])",
+                        national_chain_ids,
+                    )
+                    known = set(scope.stores)
+                    national_store_ids = [
+                        r["store_id"] for r in store_rows if r["store_id"] not in known
+                    ]
+                if national_store_ids:
+                    national = await match_page(
+                        national_store_ids, max(limit - len(matched), 1), local_ids
+                    )
+                    national_matches = [m for m in national if m[0] not in local_ids]
+                    matched += national_matches
+                    if national_matches:
+                        try:
+                            details = await _search_store_details(national_store_ids)
+                        except QueryCanceledError:
+                            # #544 S3a: without the source branches' metadata the
+                            # national rows cannot be labelled honestly (an empty
+                            # locations map would read as a town offer). Drop the
+                            # national matches — local results stay, degraded=True
+                            # (#1210 convention).
+                            degraded = True
+                            matched = [m for m in matched if m[0] in local_ids]
+                            national_store_ids = []
+                        else:
+                            national_locations = {
+                                sid: {
+                                    "store_id": sid,
+                                    "nearby": True,
+                                    "outside_town_scope": True,
+                                    "town_name": d.get("town_name"),
+                                    "store_code": d.get("store_code"),
+                                }
+                                for sid, d in details.items()
+                            }
+                            national_product_ids = frozenset(
+                                pid for pid, _ in national_matches
+                            )
+            except QueryCanceledError:
+                degraded = True
+
+        rejected: set[int] = set()
+
+        async def assemble(ids: list[int]) -> list[dict[str, Any]]:
+            return await _build_products_response(
+                ids,
+                effective_date,
+                town,
+                chain_codes,
+                include_unavailable,
+                store_ids=store_ids,
+                scope=scope,
+                listing_filter=rules
+                if rules.required_name or rules.excluded_category
+                else None,
+                relevance=relevance,
+                search_offer_identity=with_store_identity,
+                search_store_id=store_id,
+                search_chain_id=selected_store["chain_id"]
+                if selected_store is not None
+                else None,
+                rejected=rejected,
+                national_store_ids=national_store_ids,
+                national_locations=national_locations,
+                national_product_ids=national_product_ids,
+            )
+
+        seen = {pid for pid, _ in matched}
+
+        async def refill(sources: list[int], slots: int, *, local: bool) -> None:
+            # Page past rejected rows in SQL order, in batches even for limit=1.
+            while sources and slots > 0:
+                page = await match_page(sources, _CATEGORY_CANDIDATE_LIMIT, seen)
+                ids = [pid for pid, _ in page if pid not in seen]
+                if not ids:
+                    break
+                seen.update(ids)
+                for product in await assemble(ids):
+                    if not product["chains"] or product.get("_outside_town_scope"):
+                        continue
+                    if local and not product["has_town_offer"]:
+                        continue
+                    products.append(product)
+                    slots -= 1
+                    if not slots:
+                        return
+                if len(page) < _CATEGORY_CANDIDATE_LIMIT:
+                    break
+
+        try:
+            products = await assemble([pid for pid, _ in matched])
+            # Pack reviews and sale conditions are checked during assembly. A
+            # rejected match must not consume a slot or suppress the next scope.
+            if scope is not None and rejected:
+                products = [
+                    p
+                    for p in products
+                    if p["_product_id"] not in rejected or p["chains"]
+                ]
+                if len(local_ids) == match_limit:
+                    await refill(
+                        list(scope.stores), len(local_ids & rejected), local=True
+                    )
+                slots = limit - sum(not p.get("_outside_town_scope") for p in products)
+                if store_id is None and slots > 0:
+                    nearby = await scope.nearby_stores()
+                    await refill(
+                        [sid for sid in nearby if sid not in scope.stores],
+                        slots,
+                        local=False,
+                    )
+        except QueryCanceledError:
+            # cjena-hr#1210 (S2): statement_timeout can cancel the
+            # price-assembly pass (_build_products_response -> _latest_prices)
+            # under pool saturation (prod 2026-12-10 14:15:31:
+            # q=mlijeko&town=zagreb&limit=100 -> 500). Same degradation
+            # convention as the trigram step above: an honest degraded 200 with
+            # no products (the UI shows the partial-results notice), never an
+            # unhandled cancellation escaping as HTTP 500.
+            degraded = True
+        if products or degraded:
             fuzzy_match = use_fuzzy
             break
-
-    # #544 (hr#1691 S1): national fallback for non-grocery chains. When a
-    # town scope cannot cover the query from the eligible non-grocery chains
-    # (grocery and unknown "other" excluded), add national candidates from
-    # those chains' stores OUTSIDE the town scope. Local and nearby matches
-    # keep priority — they were matched first and are excluded here; the
-    # national pass runs before truncation so the existing tiering (device
-    # class, accessory demotion, price) decides the order. Fail-open: a
-    # cancelled national probe degrades honestly, never a 500.
-    national_store_ids: list[int] = []
-    national_locations: dict[int, dict[str, Any]] = {}
-    national_product_ids: frozenset[int] = frozenset()
-    if town is not None and store_id is None and scope is not None:
-        try:
-            chain_rows = await _v2db().fetch("SELECT id, code FROM public.chains")
-            national_chain_ids = [
-                r["id"]
-                for r in chain_rows
-                if get_chain_category(r["code"]) not in _NATIONAL_EXCLUDED_CATEGORIES
-                and (
-                    category_mapped is None
-                    or _chain_matches_search_category(r["code"], category_mapped)
-                )
-                and (chain_ids is None or r["id"] in chain_ids)
-            ]
-            if national_chain_ids:
-                store_rows = await _v2db().fetch(
-                    "SELECT s.id AS store_id FROM public.stores s"
-                    " WHERE s.chain_id = ANY($1::int[])",
-                    national_chain_ids,
-                )
-                known = set(scope.stores)
-                national_store_ids = [
-                    r["store_id"] for r in store_rows if r["store_id"] not in known
-                ]
-            if national_store_ids:
-                national = await _search_matched_product_ids(
-                    query,
-                    max(limit - len(matched), 1),
-                    chain_ids,
-                    use_fuzzy,
-                    store_ids=national_store_ids,
-                    price_date=effective_date,
-                    include_unavailable=include_unavailable,
-                    exclude_product_ids=list(local_ids),
-                    relevance=relevance,
-                    lemma_lookup=lemma_lookup,
-                    listing_lemmas=listing_lemmas,
-                    **intent_options,
-                )
-                national_matches = [m for m in national if m[0] not in local_ids]
-                matched += national_matches
-                if national_matches:
-                    try:
-                        details = await _search_store_details(national_store_ids)
-                    except QueryCanceledError:
-                        # #544 S3a: without the source branches' metadata the
-                        # national rows cannot be labelled honestly (an empty
-                        # locations map would read as a town offer). Drop the
-                        # national matches — local results stay, degraded=True
-                        # (#1210 convention).
-                        degraded = True
-                        matched = [m for m in matched if m[0] in local_ids]
-                        national_store_ids = []
-                    else:
-                        national_locations = {
-                            sid: {
-                                "store_id": sid,
-                                "nearby": True,
-                                "outside_town_scope": True,
-                                "town_name": d.get("town_name"),
-                                "store_code": d.get("store_code"),
-                            }
-                            for sid, d in details.items()
-                        }
-                        national_product_ids = frozenset(
-                            pid for pid, _ in national_matches
-                        )
-        except QueryCanceledError:
-            degraded = True
-
-    try:
-        products = await _build_products_response(
-            [pid for pid, _ in matched],
-            effective_date,
-            town,
-            chain_codes,
-            include_unavailable,
-            store_ids=store_ids,
-            scope=scope,
-            listing_filter=rules
-            if rules.required_name or rules.excluded_category
-            else None,
-            relevance=relevance,
-            search_offer_identity=with_store_identity,
-            search_store_id=store_id,
-            search_chain_id=selected_store["chain_id"]
-            if selected_store is not None
-            else None,
-            national_store_ids=national_store_ids,
-            national_locations=national_locations,
-            national_product_ids=national_product_ids,
-        )
-    except QueryCanceledError:
-        # cjena-hr#1210 (S2): statement_timeout can cancel the
-        # price-assembly pass (_build_products_response -> _latest_prices)
-        # under pool saturation (prod 2026-12-10 14:15:31:
-        # q=mlijeko&town=zagreb&limit=100 -> 500). Same degradation
-        # convention as the trigram step above: an honest degraded 200 with
-        # no products (the UI shows the partial-results notice), never an
-        # unhandled cancellation escaping as HTTP 500.
-        degraded = True
-        products = []
     if intent is not None:
         products.sort(
             key=lambda product: (
@@ -4922,11 +5117,9 @@ _STAPLE_PRICE_FIELDS = (
 )
 
 
-# The batch plans with a store array produced by SQL, so PostgreSQL cannot
-# estimate its size from a bound parameter. Use the same latest-row probes as
-# hydration; a broad scan by date can otherwise read every historical row for
-# each candidate before checking availability or moving to the next listing.
-# The leading probe skips store lookups for listings that have no price history.
+# The planner cannot estimate the size of the batch's SQL-built store array.
+# Skip listings without history, then probe only the newest row per scoped
+# store, as in hydration. Apply eligibility after that probe, before tile LIMIT.
 _STAPLE_LATEST_ROW_SQL = _LATEST_LISTING_STORE_SQL.format(
     listing_id="priced_listing.chain_product_id",
     store_id="store.id",
@@ -4940,7 +5133,10 @@ _STAPLE_PRICE_SCOPE_SQL = f"""
     ) priced_listing
     CROSS JOIN unnest(scope.store_ids) AS store(id)
     CROSS JOIN LATERAL ({_STAPLE_LATEST_ROW_SQL}) p
-    WHERE p.available IS DISTINCT FROM FALSE AND {_EFF.format(a="p")} IS NOT NULL
+    WHERE p.available IS DISTINCT FROM FALSE
+      AND p.price_date >= scope.price_date::date - 7
+      AND {_EFF.format(a="p")} > 0
+      {RetailEligibility.search_sql("p", _REVIEWED_WHOLESALE_SQL)}
 """
 
 
@@ -5066,7 +5262,8 @@ async def staples(
     town = town.strip()
     if not town:
         raise HTTPException(status_code=422, detail="Town is required")
-    sql, args = _staple_batch_sql(town, dt.date.today())
+    today = dt.date.today()
+    sql, args = _staple_batch_sql(town, today)
     try:
         # Reuse the fixed statement's generic plan across towns. The
         # transaction-local matching settings mirror the individual searches.
@@ -5085,6 +5282,21 @@ async def staples(
         raise HTTPException(
             status_code=503, detail="Staple price search timed out"
         ) from exc
+    except (UndefinedTableError, InsufficientPrivilegeError):
+        # Databases without the product-facts view (CI test DBs): keep the
+        # name-based pre-filter and let the Python reviewed-pack check below
+        # stay authoritative, mirroring the search path's fallback.
+        row = (
+            await _v2db().fetch(
+                sql.replace(_REVIEWED_WHOLESALE_SQL, "NULL"),
+                *args,
+                set_config=(
+                    *_SEARCH_FUZZY_CONFIG,
+                    ("jit", "off"),
+                    ("plan_cache_mode", "force_generic_plan"),
+                ),
+            )
+        )[0]
 
     products = [
         dict(zip(_STAPLE_PRODUCT_FIELDS, product, strict=True))
@@ -5098,6 +5310,17 @@ async def staples(
     offers = [
         dict(zip(_STAPLE_PRICE_FIELDS, offer, strict=True)) for offer in row["offers"]
     ]
+    # A fresh candidate can still have stale or conditional prices at other stores.
+    # #716: the reviewed packs must reach BOTH the eligibility filter and
+    # the tile assembly — a reviewed wholesale case is filtered out here and
+    # must not silently reappear as the tile's headline price.
+    packs_by_cp = await _reviewed_packs([cp["id"] for cp in listings])
+    offers = RetailEligibility(
+        today,
+        {cp["id"]: cp for cp in listings},
+        packs_by_cp,
+        chain_by_id=chain_codes,
+    ).quotes(offers)
     matches: list[dict[int, int]] = [{} for _ in _HOME_STAPLES]
     for index, product_id, tier in row["matches"]:
         matches[index][product_id] = tier
@@ -5126,6 +5349,7 @@ async def staples(
             scoped_search=True,
             listing_filter=listing_filter,
             relevance=relevance,
+            packs_by_cp=packs_by_cp,
         )
         ranked = _apply_town_relevance_tiering(assembled, query)[:_STAPLE_SEARCH_LIMIT]
         tiles.append(_first_priced_staple(ranked))
@@ -5235,74 +5459,70 @@ async def _product_price_fallback(
     if not listings:
         return fallback
     town = await _resolve_town(town_slug)
-    if town is not None and town["lat"] is not None and town["lon"] is not None:
-        latest_row = _LATEST_LISTING_STORE_SQL.format(
-            listing_id="cp.id", store_id="s.id", date="$2"
-        )
-        price = _EFF.format(a="p")
-        nearby = await _v2db().fetchrow(
-            f"""
-            SELECT cp.product_id, c.code AS chain, s.city, s.address, {price} AS price,
-                   p.price_date, earth_distance(s.earth_point, center.point) AS distance_m
-            FROM public.stores s
-            JOIN public.chains c ON c.id = s.chain_id
-            JOIN public.chain_products cp ON cp.chain_id = s.chain_id AND cp.id = ANY($1::int[])
-            CROSS JOIN LATERAL (SELECT ll_to_earth($3, $4) AS point) center
-            CROSS JOIN LATERAL ({latest_row}) p
-            WHERE s.earth_point IS NOT NULL
-              AND s.earth_point && earth_box(center.point, $5)
-              AND earth_distance(s.earth_point, center.point) <= $5
-              AND ($6::bool OR p.available IS DISTINCT FROM FALSE)
-              AND {price} > 0
-            ORDER BY distance_m, price, s.id, cp.id
-            LIMIT 1
-            """,
-            listings,
-            date,
-            town["lat"],
-            town["lon"],
-            radius_km * 1000,
-            include_unavailable,
-        )
-        if nearby is not None:
-            offer = dict(nearby)
-            source = aliases.get(offer.pop("product_id"))
-            fallback["nearby_offer"] = {
-                **offer,
-                **({"alias_ean": source["ean"]} if source else {}),
-                "price": _f(nearby["price"]),
-                "price_date": nearby["price_date"].isoformat(),
-            }
-    # Reuse the national product pricing rule (latest observation per
-    # listing/branch) while returning only the two bounds from PostgreSQL.
+    # Fetch each listing/store's latest observation once. A SQL LIMIT or
+    # min/max here could discard the eligible runner-up before the pack
+    # and promotion are checked. Non-geocoded stores count nationally.
     latest = _LATEST_PRICES_SQL.format(eff=_EFF.format(a="p"))
-    bounds = await _v2db().fetchrow(
+    rows = await _v2db().fetch(
         f"""
-        WITH national AS (
-            SELECT cp.product_id, min(eff_price) AS low, max(eff_price) AS high
-            FROM ({latest}) prices
-            JOIN public.chain_products cp ON cp.id = prices.chain_product_id
-            WHERE eff_price > 0
-            GROUP BY cp.product_id
-        )
-        SELECT lo.low AS min, lo.product_id AS min_id,
-               hi.high AS max, hi.product_id AS max_id
-        FROM (SELECT * FROM national ORDER BY low, product_id LIMIT 1) lo
-        CROSS JOIN (SELECT * FROM national ORDER BY high DESC, product_id LIMIT 1) hi
+        SELECT p.*, cp.product_id, cp.name, cp.quantity, cp.unit,
+               c.code AS chain, s.city, s.address,
+               CASE WHEN s.earth_point IS NOT NULL
+                      AND s.earth_point && earth_box(center.point, $7)
+                    THEN earth_distance(s.earth_point, center.point) END AS distance_m
+        FROM ({latest}) p
+        JOIN public.chain_products cp ON cp.id = p.chain_product_id
+        JOIN public.stores s ON s.id = p.store_id AND s.chain_id = cp.chain_id
+        JOIN public.chains c ON c.id = s.chain_id
+        CROSS JOIN LATERAL (SELECT ll_to_earth($5, $6) AS point) center
+        WHERE p.eff_price > 0
         """,
         listings,
         date,
         None,
         include_unavailable,
+        town["lat"] if town else None,
+        town["lon"] if town else None,
+        radius_km * 1000,
     )
-    if bounds is not None and bounds["min"] is not None:
-        fallback["national_price_range"] = {
-            "min": _f(bounds["min"]),
-            "max": _f(bounds["max"]),
+    eligible = RetailEligibility(
+        date,
+        {r["chain_product_id"]: dict(r) for r in rows},
+        await _reviewed_packs(listings),
+        chain_by_store={r["store_id"]: r["chain"] for r in rows},
+    )
+    prices = eligible.quotes(rows)
+    if not prices:
+        return fallback
+    bounds = {}
+    for bound, sign in (("min", 1), ("max", -1)):
+        winner = min(prices, key=lambda r: (sign * r["eff_price"], r["product_id"]))
+        bounds[bound] = _f(winner["eff_price"])
+        if source := aliases.get(winner["product_id"]):
+            bounds[f"{bound}_alias_ean"] = source["ean"]
+    fallback["national_price_range"] = bounds
+    nearby = min(
+        (
+            r
+            for r in prices
+            if r["distance_m"] is not None and r["distance_m"] <= radius_km * 1000
+        ),
+        key=lambda r: (
+            r["distance_m"],
+            r["eff_price"],
+            r["store_id"],
+            r["chain_product_id"],
+        ),
+        default=None,
+    )
+    if nearby is not None:
+        source = aliases.get(nearby["product_id"])
+        fallback["nearby_offer"] = {
+            **{key: nearby[key] for key in ("chain", "city", "address", "distance_m")},
+            **({"alias_ean": source["ean"]} if source else {}),
+            "price": _f(nearby["eff_price"]),
+            "price_date": nearby["price_date"].isoformat(),
         }
-        for bound in ("min", "max"):
-            if source := aliases.get(bounds[f"{bound}_id"]):
-                fallback["national_price_range"][f"{bound}_alias_ean"] = source["ean"]
     return fallback
 
 
@@ -5536,6 +5756,8 @@ async def product_detail(
 ) -> dict[str, Any]:
     """Product by EAN (leading zeros stripped, `chain:code` pseudo-EANs as-is).
 
+    Compare retail offers at most seven days old as of the requested date.
+    Wholesale cases and conditional discounts are omitted.
     Per chain: min/max/avg effective price across the town's stores (or all
     stores when no town), newest price date, `unit`/`base_quantity` for €/kg
     and €/l rendering, and `reference_price`/`reference_price_date` — the
@@ -6369,7 +6591,7 @@ async def _basket_prices(
     ean_by_cp: dict[int, str | None] = (
         {cp_id: ean_list[0] for cp_id in source_by_cp} if aliases else source_by_cp
     )
-    cp_by_id = {r["id"]: r for r in cp_rows}
+    cp_by_id = {r["id"]: dict(r) for r in cp_rows}
 
     today = dt.date.today()
     store_ids = [r["store_id"] for r in store_rows]
@@ -6379,8 +6601,12 @@ async def _basket_prices(
             list(ean_by_cp.keys()), today, store_ids, include_unavailable
         )
 
+    code_by_chain_id = await _chain_id_to_code() if ean_by_cp else {}
+    packs_by_cp = await _reviewed_packs(sorted(ean_by_cp))
+    eligible = RetailEligibility(today, cp_by_id, packs_by_cp, code_by_chain_id)
+    price_rows = eligible.quotes(price_rows)
     nearby_prices = await _nearby_prices_for_missing(
-        scope, ean_by_cp, price_rows, today, include_unavailable
+        scope, ean_by_cp, price_rows, today, include_unavailable, eligible
     )
     # cjena-crawler#285 (RC3-T3a) + Luna FIX #7 (PR #383): the parity pool
     # is the SAME row set a town-scoped /v2/search aggregates for this town
@@ -6429,19 +6655,7 @@ async def _basket_prices(
     # once; the CHEAPEST row wins deterministically (see _cheapest_price_rows)
     # instead of the old last-row-wins overwrite.
     price_index: dict[tuple[int, str], dict[str, Any]] = _cheapest_price_rows(
-        price_rows, ean_by_cp
-    )
-    # cr#597: ONE request-scoped reviewed-pack read keyed by the listings
-    # that can actually be QUOTED for an item — the chain_product_ids of
-    # the parity pool and of the item price rows (Luna FIX: not every cp
-    # candidate). The cr#579 basket-lines pattern; the quoted row's pack is
-    # looked up here, listings without a published pack row keep today's
-    # listing-name parse.
-    packs_by_cp = await _reviewed_packs(
-        sorted(
-            {r["chain_product_id"] for r in parity_pool}
-            | {r["chain_product_id"] for r in price_rows}
-        )
+        price_rows, ean_by_cp, eligible
     )
 
     # cjena-crawler#285 (RC3-T3a) + Luna FIX #7 (PR #383): the basket's
@@ -6452,7 +6666,6 @@ async def _basket_prices(
     # eff_price wins, ties by chain_product_id then store_id.
     chain_min_by_key: dict[tuple[str, str], dict[str, Any]] = {}
     if ean_by_cp:
-        code_by_chain_id = await _chain_id_to_code()
         for grow in parity_pool:
             eff = grow["eff_price"]
             if eff is None or eff <= 0:
@@ -7270,7 +7483,7 @@ async def basket_plan(payload: BasketPlanRequest) -> dict[str, Any]:
 
     cp_rows = await _v2db().fetch(
         """
-        SELECT id, chain_id, product_id FROM public.chain_products
+        SELECT id, chain_id, product_id, name, quantity, unit FROM public.chain_products
         WHERE product_id = ANY($1::int[])
         """,
         list(ean_by_product.keys()),
@@ -7287,9 +7500,15 @@ async def basket_plan(payload: BasketPlanRequest) -> dict[str, Any]:
     # "not carried". cjena-crawler#36: duplicate keys (several retailer codes
     # mapping to one global product) are resolved deterministically by
     # _cheapest_price_rows instead of the old last-row-wins overwrite.
+    eligible = RetailEligibility(
+        today,
+        {r["id"]: dict(r) for r in cp_rows},
+        await _reviewed_packs(sorted(ean_by_cp)),
+        chain_by_store={s["store_id"]: s["chain_code"] for s in store_rows},
+    )
     price_index: dict[tuple[int, str], Any] = {
         key: _f(row["eff_price"])
-        for key, row in _cheapest_price_rows(price_rows, ean_by_cp).items()
+        for key, row in _cheapest_price_rows(price_rows, ean_by_cp, eligible).items()
     }
 
     if over_cap:
@@ -8090,7 +8309,7 @@ async def basket_compare_trip(
 
     cp_rows = await _v2db().fetch(
         """
-        SELECT id, chain_id, product_id FROM public.chain_products
+        SELECT id, chain_id, product_id, name, quantity, unit FROM public.chain_products
         WHERE product_id = ANY($1::int[])
         """,
         list(ean_by_product.keys()),
@@ -8101,9 +8320,19 @@ async def basket_compare_trip(
     price_rows: list[dict[str, Any]] = []
     if ean_by_cp and all_store_ids:
         price_rows = await _latest_prices(list(ean_by_cp.keys()), today, all_store_ids)
+    eligible = RetailEligibility(
+        today,
+        {r["id"]: dict(r) for r in cp_rows},
+        await _reviewed_packs(sorted(ean_by_cp)),
+        chain_by_store={
+            s["store_id"]: s["chain_code"]
+            for rows in town_store_rows.values()
+            for s in rows
+        },
+    )
     price_index: dict[tuple[int, str], float | None] = {
         key: _f(row["eff_price"])
-        for key, row in _cheapest_price_rows(price_rows, ean_by_cp).items()
+        for key, row in _cheapest_price_rows(price_rows, ean_by_cp, eligible).items()
     }
 
     def _missing_items(slug: str) -> list[dict[str, Any]]:

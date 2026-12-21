@@ -93,7 +93,7 @@ STOCK_POOL_KW = dict(
         {
             "chain_product_id": 1001,
             "store_id": 1,
-            "price_date": dt.date(2026, 12, 5),
+            "price_date": dt.date.today(),
             "eff_price": Decimal("1.00"),
             "regular_price": Decimal("1.00"),
             "special_price": None,
