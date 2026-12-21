@@ -96,11 +96,15 @@ jobs:
       CJENA_REQUIRE_DB: "1"
       CJENA_CODEXFIX_REQUIRE_DB: "1"
       # Loaded runners exhaust the default 10-connection v2 pool: pool
-      # acquire then opens NEW connections whose 180 s CI connect window
-      # expires under load (TimeoutError in test_search_trgm /
-      # test_stage2_exact_carts / test_v2_nobrand_785, measured 2026-12-17
-      # runs 49960021498/49961815764/49966476653). A bigger pool keeps
-      # acquires served from idle holders instead of a connect storm.
+      # acquire then opens NEW connections. Those connects used to hang on
+      # asyncpg's 60 s default connect timeout — there is no "180 s CI
+      # connect window" for this pool (#748) — and fail the session
+      # (TimeoutError in test_search_trgm / test_stage2_exact_carts /
+      # test_v2_nobrand_785, measured 2026-12-17 runs
+      # 49960021498/49961815764/49966476653). #748 bounds each connect to
+      # 10 s with one retry and stops the pool closing idle connections.
+      # A bigger pool still keeps acquires served from idle holders
+      # instead of a connect storm.
       V2_DB_CONNECTION_BUDGET: "40"
 
     steps:
@@ -286,6 +290,21 @@ jobs:
         # The require flags in the job env make this fail-closed: any
         # DB-availability skip fails the session via the conftest guard.
         run: uv run pytest
+
+      - name: Dump PostgreSQL service container log on failure (#748)
+        # The service container's log is not part of the job log; without
+        # it a red TimeoutError run cannot say why the TCP handshake to
+        # the service container stalled (#748 evidence).
+        if: failure()
+        run: |
+          set -x
+          docker ps -a --format '{{.ID}} {{.Names}} {{.Image}} {{.Status}}'
+          cids=$(docker ps -aq --filter "ancestor=postgres:16-alpine")
+          [ -n "$cids" ] || cids=$(docker ps -aq --filter "name=postgres")
+          for cid in $cids; do
+            docker logs "$cid" 2>&1 | tail -n 300
+          done
+          psql "$CJENA_CI_DSN" -tAc "SELECT count(*) AS pg_connections FROM pg_stat_activity" || true
 
   # ---------------------------------------------------------------------------
   # ISSUE #42 — the two required security checks, mirroring cjena-hr's CI

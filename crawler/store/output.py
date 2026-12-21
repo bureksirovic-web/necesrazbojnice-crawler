@@ -1,11 +1,13 @@
 import csv
+import os
 import re
 import shutil
+import tempfile
 from contextlib import suppress
 from csv import DictWriter
 from logging import getLogger
 from pathlib import Path
-from zipfile import ZipFile, ZIP_DEFLATED
+from zipfile import ZipFile, ZIP_DEFLATED, ZipInfo
 
 from common.barcodes import normalize_barcode, synthesize_chain_code
 
@@ -341,14 +343,39 @@ def copy_archive_info(path: Path):
     )
 
 
-def create_archive(path: Path, output: Path):
+def create_archive(path: Path, output: Path, replaced=()):
     """
     Create a ZIP archive of price files for a given date.
+
+    An existing archive of that date is never truncated: entries whose
+    top-level directory is not in `replaced` (the chains crawled in this
+    run) are kept byte for byte. The result is written to a temp file in
+    the same directory and moved into place, so a crash cannot leave a
+    half-written archive.
 
     Args:
         path: Path to the directory to archive.
         output: Path to the output ZIP file.
+        replaced: Top-level names (chain directories) whose existing
+            entries this run replaces.
     """
-    with ZipFile(output, "w", compression=ZIP_DEFLATED, compresslevel=9) as zf:
-        for file in path.rglob("*"):
-            zf.write(file, arcname=file.relative_to(path))
+    replaced_names = set(replaced)
+    kept: list[tuple[ZipInfo, bytes]] = []
+    if output.exists():
+        with ZipFile(output) as zf:
+            for info in zf.infolist():
+                if info.filename.split("/", 1)[0] not in replaced_names:
+                    kept.append((info, zf.read(info.filename)))
+
+    output.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp_name = tempfile.mkstemp(dir=output.parent, prefix=f"{output.name}.tmp-")
+    try:
+        with os.fdopen(fd, "wb") as raw:
+            with ZipFile(raw, "w", compression=ZIP_DEFLATED, compresslevel=9) as zf:
+                for info, data in kept:
+                    zf.writestr(info, data)
+                for file in path.rglob("*"):
+                    zf.write(file, arcname=file.relative_to(path))
+        os.replace(tmp_name, output)
+    finally:
+        Path(tmp_name).unlink(missing_ok=True)
