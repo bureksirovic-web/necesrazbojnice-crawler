@@ -93,12 +93,14 @@ class ReadOnlyDatabase:
         min_size: int = 1,
         max_size: int = 10,
         application_name: str = "cjena-v2-read",
+        connect_timeout: float = 10.0,
     ) -> None:
         self.dsn = dsn
         self.statement_timeout_ms = statement_timeout_ms
         self.min_size = min_size
         self.max_size = max_size
         self.application_name = application_name
+        self.connect_timeout = connect_timeout
         self._pool: asyncpg.Pool | None = None
         self._pinned = ContextVar[asyncpg.Connection | None](
             "v2_snapshot", default=None
@@ -128,6 +130,11 @@ class ReadOnlyDatabase:
             # cache. Its shared search predicates exceed the 15 KiB default.
             max_cacheable_statement_size=64 * 1024,
             server_settings=self._server_settings(),
+            # Bound the TCP connect (#748): asyncpg's default is 60 s.
+            timeout=self.connect_timeout,
+            # Never close idle connections mid-session (#748): asyncpg's
+            # default closes one idle for 300 s and re-opens it on the next request.
+            max_inactive_connection_lifetime=0,
         )
 
     async def close(self) -> None:
@@ -144,14 +151,35 @@ class ReadOnlyDatabase:
             raise RuntimeError("ReadOnlyDatabase.connect() was not called")
         return self._pool
 
+    @asynccontextmanager
+    async def _acquired(self):
+        """One pooled connection. Opening a connection that times out is retried once (#748)."""
+        pool = self._require_pool()
+        # asyncpg 0.30: pool.acquire() is a sync method returning an async
+        # context manager; __aenter__ is where the (bounded) connect happens.
+        cm = pool.acquire()
+        try:
+            conn = await cm.__aenter__()
+        except TimeoutError:
+            logger.warning(
+                "v2 pool: opening a connection timed out after %.1f s; retrying once",
+                self.connect_timeout,
+            )
+            cm = pool.acquire()
+            conn = await cm.__aenter__()
+        try:
+            yield conn
+        finally:
+            await cm.__aexit__(None, None, None)
+
     def _connection(self):
         conn = self._pinned.get()
-        return nullcontext(conn) if conn is not None else self._require_pool().acquire()
+        return nullcontext(conn) if conn is not None else self._acquired()
 
     @asynccontextmanager
     async def snapshot(self):
         """Pin this task's sequential reads, including nested helpers, to one snapshot."""
-        async with self._require_pool().acquire() as conn:
+        async with self._acquired() as conn:
             async with conn.transaction(isolation="repeatable_read", readonly=True):
                 token = self._pinned.set(conn)
                 try:

@@ -1,4 +1,5 @@
 ## [Unreleased]
+- #748 (PR #748): the read-only v2 pool (`ReadOnlyDatabase`) bounds its PostgreSQL connect to 10 s (asyncpg's default 60 s hung the CI Build job in about half of all runs) and retries a timed-out `acquire()` once with one WARNING before the second `TimeoutError` reaches the caller; `create_pool` now also sets `max_inactive_connection_lifetime=0` so the pool never closes an idle connection and re-opens it mid-session. CI: the build job gains a failure-only step dumping the PostgreSQL service container's log and connection count, and the stale "180 s CI connect window" comment is corrected. Tests: `tests/test_ro_connect_retry_748.py` (4, fakes only). Prove: `uv run pytest tests/test_ro_connect_retry_748.py -q` -> 4 passed; ruff + ty clean. Rollback: `git revert`.
 
 - Gavranović: read the file names the chain uses since 2026-12-11 (#734).
 
