@@ -145,6 +145,15 @@ class Settings:
         self.v2_statement_timeout_ms: int = int(
             os.getenv("V2_STATEMENT_TIMEOUT_MS", "2000")
         )
+        # Overall per-request read budget for POST /v2/basket/lines
+        # (RC4-T7 #288; PR #742 round 3, reviewer ruling 21.12): the whole
+        # basket-lines read phase runs under ONE asyncio.timeout; expiry
+        # answers 503 + Retry-After. Production default 5000 ms unchanged.
+        # The test session raises this (tests/conftest.py client fixture) so
+        # the heavy cart oracles measure correctness, not machine speed.
+        self.v2_basket_lines_read_budget_ms: int = int(
+            os.getenv("V2_BASKET_LINES_READ_BUDGET_MS", "5000")
+        )
         self.search_category_intent: bool = os.getenv("SEARCH_CATEGORY_INTENT") == "1"
         # Per-IP sliding-window budget for /v2 (plan-v2 §11 "rate limits").
         self.v2_rate_limit_per_min: int = int(os.getenv("V2_RATE_LIMIT_PER_MIN", "120"))

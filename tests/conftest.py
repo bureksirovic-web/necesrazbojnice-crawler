@@ -113,6 +113,13 @@ def client(v2_dsn):
     # Shape tests issue many requests; the threat tests build their own tiny
     # limiter when they need 429s.
     settings.v2_rate_limit_per_min = 100_000
+    # PR #742 round 3 (reviewer ruling 21.12): raise the basket-lines
+    # per-request read budget for the whole test session so the heavy cart
+    # oracles (e.g. tests/test_stage2_exact_carts.py) measure correctness,
+    # not machine speed. The production default (5000 ms) and the 503 +
+    # Retry-After behaviour are unchanged; the dedicated tiny-budget proof
+    # stays in tests/test_basket_lines_timeout.py.
+    settings.v2_basket_lines_read_budget_ms = 600_000
 
     # Any module imported during collection (e.g. tests/service/db imports
     # service.db.import, whose module level calls settings.get_db()) may have
@@ -125,6 +132,15 @@ def client(v2_dsn):
     from fastapi.testclient import TestClient
 
     import service.main as main
+
+    # Collection may have imported service.basket_lines before this fixture
+    # patched the settings; rebind the module constant from the patched
+    # value (same reset pattern as the limiter in the stage2 cart test).
+    import service.basket_lines as _basket_lines
+
+    _basket_lines._BASKET_LINES_BUDGET_S = (
+        settings.v2_basket_lines_read_budget_ms / 1000.0
+    )
 
     main.db = settings.get_db()
     main.v2_db = settings.get_v2_db()

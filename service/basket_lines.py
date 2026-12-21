@@ -25,6 +25,7 @@ from pydantic import BaseModel, Field, model_validator
 from common.barcodes import global_ean_key, normalize_barcode
 from service import lemma_lookup as _lemma_lookup
 from service.chain_names import chain_display_name
+from service.config import settings
 from service.leaf_units import leaf_default_unit
 from service.listing_queries import PRODUCE_TERMS
 from service.listing_queries import fold_name as _fold
@@ -55,7 +56,12 @@ MAX_LINE_MATCHES = 48
 #: basket-lines read phase (sized by RC4-T0, hr#1338: 5000 ms), the
 #: matching per-statement statement_timeout override on the direct
 #: fetches, and the Retry-After hint carried by the timeout 503.
-_BASKET_LINES_BUDGET_S = 5.0
+#: PR #742 round 3 (reviewer ruling 21.12): the budget is ONE setting,
+#: V2_BASKET_LINES_READ_BUDGET_MS (service/config.py, next to the other
+#: read limits); the production default stays 5000 ms. The test session
+#: raises it in tests/conftest.py so the heavy cart tests measure
+#: correctness, not machine speed.
+_BASKET_LINES_BUDGET_S = settings.v2_basket_lines_read_budget_ms / 1000.0
 _BASKET_LINES_STATEMENT_TIMEOUT_MS = "5000"
 _BASKET_LINES_RETRY_AFTER_SECONDS = "2"
 #: At most 3 suggestions per ambiguous line (contract).
