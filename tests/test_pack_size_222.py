@@ -79,6 +79,11 @@ class _AgragoldDB:
     async def fetchval(self, sql, *args):
         return None
 
+    async def fetch_in_savepoint(self, sql, *args, **kwargs):
+        # #735: the router's history read runs in a savepoint; the fake has
+        # no transaction to protect, so it is the same read.
+        return await self.fetch(sql, *args, **kwargs)
+
     async def fetch(self, sql, *args):
         if "FROM public.products" in sql:
             return [self.product]

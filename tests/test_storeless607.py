@@ -108,6 +108,11 @@ class FakePool:
             return None
         return min(a, b)
 
+    async def fetch_in_savepoint(self, sql: str, *args: Any, set_config=()):
+        # #735: the router's history read runs in a savepoint; the fake has
+        # no transaction to protect, so it is the same read.
+        return await self.fetch(sql, *args, set_config=set_config)
+
     async def fetchrow(self, sql: str, *args: Any):
         self.seen_sql.append(sql)
         if "town_has_mapping" in sql:
