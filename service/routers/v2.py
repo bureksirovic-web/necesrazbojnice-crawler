@@ -3768,7 +3768,16 @@ async def _build_products_response(
     if with_akcija:
         history_by_cp = {}
         try:
-            hist_rows = await _v2db().fetch(
+            # #735 (PR #723 review, nano r1): the read runs in a SAVEPOINT
+            # (one helper, ``ReadOnlyDatabase.fetch_in_savepoint``). Under
+            # SCAN_ALIAS=1 this request pins one connection inside a
+            # repeatable-read transaction; a cancellation ON that pinned
+            # connection would otherwise abort the whole transaction and
+            # the reads after the degrade (chain codes, packs) would
+            # answer InFailedSQLTransactionError -> 500. The savepoint
+            # rollback keeps the pinned transaction usable; with SCAN_ALIAS
+            # off this is an ordinary transaction, same rows and semantics.
+            hist_rows = await _v2db().fetch_in_savepoint(
                 _HISTORY_PRICES_SQL.format(eff=_EFF.format(a="p")),
                 [cp["id"] for cp in cp_rows],
                 date - dt.timedelta(days=2 * HISTORY_WINDOW_DAYS),
@@ -3777,13 +3786,22 @@ async def _build_products_response(
                 include_unavailable,
             )
         except QueryCanceledError:
-            # #683 part 2 (S3, prod 2026-12-17): a cold-cache 60-day history
-            # read can exceed the ro pool's 2 s statement_timeout; letting
-            # the cancellation escape turned /v2/products/<ean>/?town=...
-            # into a 500. Degrade like the search endpoint's handler
-            # (cjena-hr#1210): keep the honest empty history, so
-            # classify_akcija's depth gate answers insufficient-history
-            # instead of failing the whole product page.
+            # #683 part 2 / #720 (prod 2026-12-17 Dukat cold cache;
+            # 2026-12-20 18:16-18:19: 5/5 scanner probes -> 500 on the main
+            # product-detail read): the ro pool's 2 s statement_timeout can
+            # cancel this history read. The read only feeds the akcija /
+            # 30-day-low annotations, and the current-price rows above were
+            # already fetched: degrade like the search endpoint's handler
+            # (cjena-hr#1210) to the honest empty history — empty
+            # history_by_cp, so classify_akcija's depth gate answers
+            # insufficient-history and the annotations are as if no history
+            # exists (never a fabricated discount or 30-day low). A
+            # cancellation on the current-price read is NOT caught here — it
+            # still fails (never serve a guessed price).
+            logger.warning(
+                "history_read_timeout eans=%s",
+                [p["ean"] for p in products][:5],
+            )
             hist_rows = []
         for r in hist_rows:
             # #38 (F07): keep the store attribution — the verdict must be

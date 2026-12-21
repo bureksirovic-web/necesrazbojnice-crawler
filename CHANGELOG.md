@@ -1,5 +1,31 @@
 ## [Unreleased]
 
+- `/v2/products/{ean}/` no longer answers 500 when the 2 s statement timeout cancels the
+  history-prices read (`_HISTORY_PRICES_SQL` under `with_akcija` in `_build_products_response`):
+  that read only feeds the akcija / 30-day-low annotations, so a `QueryCanceledError` there
+  degrades to the exact no-history shape — same price rows, annotations absent (never a
+  fabricated discount or 30-day low), one WARNING `history_read_timeout` (≤5 EANs, no SQL).
+  A cancellation on the current-price read still fails (never a guessed price); a genuine
+  non-cancellation DB error still 500s. Prod evidence: 2026-12-20 18:16–18:19 v0.1.10,
+  5/5 probes for two widely sold EANs → 500 (#683 comment). Prove:
+  `uv run pytest tests/test_history_timeout_degrades.py -q` → 5 passed; existing
+  product-detail tests and ruff green. Rollback: `git revert`. (Fixes #720. Refs #683.)
+- #735 (PR #723 review, nano r1): the history-read timeout fallback now runs in a
+  SAVEPOINT (`ReadOnlyDatabase.fetch_in_savepoint`, one helper, used at the
+  `_build_products_response` history read). Under `SCAN_ALIAS=1` the product-detail
+  request pins one connection inside a repeatable-read transaction
+  (`ReadOnlyDatabase.snapshot()`); a statement cancelled ON that pinned connection
+  aborted the whole transaction, so the reads after the degrade (`_chain_id_to_code`,
+  `_reviewed_packs`) answered `InFailedSQLTransactionError` and the request 500ed
+  instead of degrading. The savepoint rollback keeps the pinned transaction usable;
+  with `SCAN_ALIAS=0` it is an ordinary transaction with the same rows and
+  cancellation semantics. Regression
+  `tests/test_history_timeout_degrades.py::test_scan_alias_pinned_history_timeout_degrades`
+  (cancellation injected on the pinned connection itself; red at the pre-fix head
+  with 500 `InFailedSQLTransactionError`, green after). Prove:
+  `uv run pytest tests/test_history_timeout_degrades.py -q` → 5 passed. Rollback:
+  `git revert`. (Refs #720, #683.)
+
 - #683 part 2 (PR #717): the akcija own-history read in `_build_products_response` catches `QueryCanceledError` and degrades to the honest `insufficient-history` verdict instead of a 500 when the 2 s statement_timeout fires on a cold cache (prod 2026-12-17 Dukat 3850102230044; same degradation the search handlers use, cjena-hr#1210); part 1 is the index-led read + shape/plan/equivalence tests in `tests/test_history_prices_query_683.py` (0.1.10/PR #717), part 3 (post-restart warm-up probe) is deferred to #719. Prove: `CJENA_V2_TEST_DSN=<scratch> pytest tests/test_history_prices_query_683.py tests/test_v2_akcija_wiring.py` -> 14 passed. Rollback: `git revert`.
 
 ## [0.1.10] - 2026-12-17
