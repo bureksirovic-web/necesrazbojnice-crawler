@@ -485,14 +485,10 @@ def test_search_sibling_wholesale_flag_matches_label():
         "price_date": None,
         "wholesale_case": None,
     }
-    (out,) = v2._ineligible_chain_rows(
-        cps, [(row, "wholesale")], {1: "lidl"}, None
-    )
+    (out,) = v2._ineligible_chain_rows(cps, [(row, "wholesale")], {1: "lidl"}, None)
     assert out["eligibility"] == "wholesale"
     assert out["wholesale_case"] is True
-    (stale,) = v2._ineligible_chain_rows(
-        cps, [(row, "stale")], {1: "lidl"}, None
-    )
+    (stale,) = v2._ineligible_chain_rows(cps, [(row, "stale")], {1: "lidl"}, None)
     assert stale["eligibility"] == "stale"
     assert stale["wholesale_case"] is False
 
