@@ -109,6 +109,61 @@ def test_statement_timeout_is_enforced_on_v2_pool(client):
 
 
 # --------------------------------------------------------------------------
+# Issue #739: the pool connect window is exposed and configurable
+# --------------------------------------------------------------------------
+
+
+def test_connect_timeout_window_is_exposed_on_v2_pool(monkeypatch):
+    """The v2 pool passes an explicit per-connection connect timeout (#739).
+
+    Under full-suite CI load a pool acquire opens a NEW connection while
+    asyncpg's default 60 s connect window expires under the fill storm
+    (bare TimeoutError -> endpoint 500). ReadOnlyDatabase now accepts a
+    keyword-only connect_timeout_s (default 60 = prod unchanged) and hands
+    it to create_pool as the per-connection `timeout` kw — NOT as a
+    `connect=` partial (the pool already passes the DSN positionally; a
+    partial that binds it again fails every connection with a TypeError).
+    No-DB unit probe: fake create_pool, capture kwargs, assert.
+    """
+    import service.db.ro as ro_mod
+    from service.config import Settings
+    from service.db.ro import ReadOnlyDatabase
+
+    dsn = "postgresql://cjena_ro:pw@127.0.0.1:5432/cjena"
+    captured: list[tuple[str, dict]] = []
+
+    class _FakePool:
+        async def close(self):
+            pass
+
+    async def fake(dsn_arg, **kw):
+        captured.append((dsn_arg, kw))
+        return _FakePool()
+
+    monkeypatch.setattr(ro_mod.asyncpg, "create_pool", fake)
+
+    # 1. Default window: prod default stays 60 s, passed as `timeout`.
+    db = ReadOnlyDatabase(dsn)
+    asyncio.run(db.connect())
+    got_dsn, kw = captured[-1]
+    assert got_dsn == dsn
+    assert kw["timeout"] == 60, kw
+    assert "connect" not in kw, kw
+
+    # 2. Override: the knob reaches create_pool verbatim.
+    db_override = ReadOnlyDatabase(dsn, connect_timeout_s=120)
+    asyncio.run(db_override.connect())
+    _, kw_override = captured[-1]
+    assert kw_override["timeout"] == 120, kw_override
+
+    # 3. Config passthrough: V2_DB_CONNECT_TIMEOUT_S -> Settings field.
+    monkeypatch.delenv("V2_DB_CONNECT_TIMEOUT_S", raising=False)
+    assert Settings().v2_db_connect_timeout_s == 60
+    monkeypatch.setenv("V2_DB_CONNECT_TIMEOUT_S", "90")
+    assert Settings().v2_db_connect_timeout_s == 90
+
+
+# --------------------------------------------------------------------------
 # SQL injection: every user string is a bound parameter
 # --------------------------------------------------------------------------
 

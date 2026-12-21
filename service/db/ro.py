@@ -93,12 +93,20 @@ class ReadOnlyDatabase:
         min_size: int = 1,
         max_size: int = 10,
         application_name: str = "cjena-v2-read",
+        connect_timeout_s: int = 60,
     ) -> None:
         self.dsn = dsn
         self.statement_timeout_ms = statement_timeout_ms
         self.min_size = min_size
         self.max_size = max_size
         self.application_name = application_name
+        # Per-connection connect window (issue #739). create_pool hands every
+        # extra keyword to asyncpg.connect for each NEW connection, so this
+        # bounds the TCP/handshake window, not a server GUC. Under a CI fill
+        # storm the default 60 s window expires and asyncpg raises a bare
+        # TimeoutError (run 50664233836: fetch -> pool._acquire ->
+        # _get_new_connection -> compat.timeout). Prod default stays 60 s.
+        self.connect_timeout_s = connect_timeout_s
         self._pool: asyncpg.Pool | None = None
         self._pinned = ContextVar[asyncpg.Connection | None](
             "v2_snapshot", default=None
@@ -128,6 +136,10 @@ class ReadOnlyDatabase:
             # cache. Its shared search predicates exceed the 15 KiB default.
             max_cacheable_statement_size=64 * 1024,
             server_settings=self._server_settings(),
+            # Per-connection connect window (issue #739): create_pool passes
+            # this to asyncpg.connect for every new connection. NOT a
+            # connect= partial — the pool already passes the DSN positionally.
+            timeout=self.connect_timeout_s,
         )
 
     async def close(self) -> None:
