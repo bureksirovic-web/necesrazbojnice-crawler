@@ -143,7 +143,7 @@ def test_shared_quotes_preserve_each_winning_store_identity(monkeypatch):
 def test_conditional_and_wholesale_offers_cannot_win_retail(monkeypatch):
     """A loyalty-card listing and a wholesale case lose to the ordinary
     retail listing of the same EAN in the same store — even when cheaper.
-    With only a conditional offer left, it wins and is flagged."""
+    An unopposed conditional offer leaves the store incomplete (#679)."""
     town = {"id": 1, "slug": "fakestown", "name": "Fakestown"}
     stores = [
         {"store_id": 1, "chain_code": "lidl"},
@@ -197,13 +197,10 @@ def test_conditional_and_wholesale_offers_cannot_win_retail(monkeypatch):
     assert chosen["wholesale_case"] is False
     assert by_store[1]["total"] == 1.50
 
-    # Store 2: only the conditional offer exists — it wins, flagged.
-    chosen2 = by_store[2]["lines"][0]["chosen"]
-    assert chosen2["chain_product_id"] == 101
-    assert chosen2["price"] == 1.20
-    assert chosen2["conditional"] is True
-    assert chosen2["wholesale_case"] is False
-    assert by_store[2]["total"] == 1.20
+    assert by_store[2]["lines"][0]["chosen"] is None
+    assert by_store[2]["lines"][0]["missing"]
+    assert by_store[2]["total"] is None
+    assert body["ranking"] == [{"store_id": 1, "total": 1.50}]
 
 
 def test_nearby_suggestion_and_cell_mirror_agree(monkeypatch):
@@ -241,7 +238,9 @@ def test_nearby_suggestion_and_cell_mirror_agree(monkeypatch):
 
     import service.routers.v2 as v2mod
 
-    async def fake_nearby(scope, key_by_listing, latest, date, include_unavailable):
+    async def fake_nearby(
+        scope, key_by_listing, latest, date, include_unavailable, eligible
+    ):
         # One offer 4 km away on a store outside the list's scope.
         return [
             {

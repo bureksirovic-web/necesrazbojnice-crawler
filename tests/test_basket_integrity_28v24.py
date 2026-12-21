@@ -43,7 +43,7 @@ from fastapi.testclient import TestClient
 ROOT = Path(__file__).resolve().parents[1]
 FIXTURE = ROOT / "tests" / "fixtures" / "basket_28v24.json"
 
-PRICE_DATE = dt.date(2026, 12, 5)
+PRICE_DATE = dt.date.today()
 ITEM_COUNT = 28
 
 

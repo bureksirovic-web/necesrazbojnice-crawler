@@ -118,7 +118,7 @@ def _make_client(
         for cp_id in cp_ids:
             for row in prices.get(cp_id, []):
                 if store_ids is None or row["store_id"] in store_ids:
-                    rows.append({"chain_product_id": cp_id, **row})
+                    rows.append({"chain_product_id": cp_id, "price_date": date, **row})
         return rows
 
     async def fake_facts(ids):
@@ -134,7 +134,7 @@ def _make_client(
     monkeypatch.setattr(v2mod, "_search_matched_product_ids", fake_matched)
     monkeypatch.setattr(v2mod, "_latest_prices", fake_latest)
     monkeypatch.setattr(bl, "facts_for", fake_facts)
-    monkeypatch.setattr(bl, "pack_for", fake_packs)
+    monkeypatch.setattr(v2mod, "pack_for", fake_packs)
     monkeypatch.setattr("service.lemma_lookup.ensure_loaded", fake_lemma_lookup)
     monkeypatch.setattr(
         v2mod, "_limiter", SlidingWindowRateLimiter(settings.v2_rate_limit_per_min)
@@ -315,7 +315,7 @@ def test_conditional_and_wholesale_cannot_win(monkeypatch):
                 "special_sale_type": "KARTICA VJERNOSTI",
             },
         ],
-        # Store 2: only a wholesale case — it wins its store carrying the flag.
+        # Store 2: only a wholesale case, so the line is missing.
         200: [{"store_id": 2, "eff_price": Decimal("1.00")}],
     }
     matches = {"krastavci": [(10, 0.9), (20, 0.8)]}
@@ -357,10 +357,9 @@ def test_conditional_and_wholesale_cannot_win(monkeypatch):
     chosen = by_id[1]["lines"][0]["chosen"]
     assert chosen["price"] == 2.0
     assert chosen["conditional"] is False
-    # Store 2: only the wholesale case exists -> it wins carrying its flag.
-    chosen2 = by_id[2]["lines"][0]["chosen"]
-    assert chosen2["price"] == 1.0
-    assert chosen2["wholesale_case"] is True
+    assert by_id[2]["lines"][0]["chosen"] is None
+    assert by_id[2]["total"] is None
+    assert body["ranking"] == [{"store_id": 1, "total": 2.0}]
 
 
 # ---------------------------------------------------------------------------

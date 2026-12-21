@@ -24,7 +24,7 @@ Covered (contract comment 7493017093, FROZEN):
 from __future__ import annotations
 
 from contextlib import asynccontextmanager
-from datetime import date
+from datetime import date, timedelta
 from decimal import Decimal
 from urllib.parse import urlsplit
 
@@ -290,7 +290,14 @@ def _make_client(
             for sid, price in prices.get(cp_id, {}).items():
                 if store_ids is None or sid in store_ids:
                     fields = price if isinstance(price, dict) else {"eff_price": price}
-                    rows.append({"chain_product_id": cp_id, "store_id": sid, **fields})
+                    rows.append(
+                        {
+                            "chain_product_id": cp_id,
+                            "store_id": sid,
+                            "price_date": date,
+                            **fields,
+                        }
+                    )
         return rows
 
     monkeypatch.setattr(v2mod, "_v2db", lambda: FakeV2Db())
@@ -1651,7 +1658,7 @@ def test_multiword_basket_query_uses_unaccented_order_free_match(monkeypatch):
     assert isinstance(line, bl.QueryLine)
     assert asyncio.run(
         bl._query_line_candidates(line, [1], [1], bl.dt.date.today(), {1: "lidl"})
-    ) == ({}, [])
+    ) == ({}, [], {})
 
 
 def test_pivac_eggs_are_priced_per_piece_in_shopping_lists(monkeypatch, pivac_products):
@@ -2153,7 +2160,7 @@ def test_nearby_suggestions_live_in_a_dedicated_per_line_structure(offers_api):
         # strict discount: special < regular -> True
         (
             {
-                "price_date": date(2025, 1, 2),
+                "price_date": date.today() - timedelta(days=1),
                 "regular_price": Decimal("3.00"),
                 "special_price": Decimal("2.40"),
                 "eff_price": Decimal("2.40"),
@@ -2163,7 +2170,7 @@ def test_nearby_suggestions_live_in_a_dedicated_per_line_structure(offers_api):
         # equal -> False
         (
             {
-                "price_date": date(2025, 1, 2),
+                "price_date": date.today() - timedelta(days=1),
                 "regular_price": Decimal("2.40"),
                 "special_price": Decimal("2.40"),
                 "eff_price": Decimal("2.40"),
@@ -2173,7 +2180,7 @@ def test_nearby_suggestions_live_in_a_dedicated_per_line_structure(offers_api):
         # special None -> False
         (
             {
-                "price_date": date(2025, 1, 2),
+                "price_date": date.today() - timedelta(days=1),
                 "regular_price": Decimal("2.40"),
                 "special_price": None,
                 "eff_price": Decimal("2.40"),
@@ -2183,16 +2190,15 @@ def test_nearby_suggestions_live_in_a_dedicated_per_line_structure(offers_api):
         # special higher than regular -> False
         (
             {
-                "price_date": date(2025, 1, 2),
+                "price_date": date.today() - timedelta(days=1),
                 "regular_price": Decimal("2.00"),
                 "special_price": Decimal("2.40"),
                 "eff_price": Decimal("2.40"),
             },
             False,
         ),
-        # Parent DECISION (issue 311): sparse rows without metadata ->
-        # price_date null, is_special false.
-        ({"eff_price": Decimal("2.40")}, False),
+        # An undated quote cannot win either line (#679).
+        ({"eff_price": Decimal("2.40"), "price_date": None}, False),
     ],
 )
 def test_endpoint_query_chosen_price_date_and_is_special(
@@ -2200,8 +2206,7 @@ def test_endpoint_query_chosen_price_date_and_is_special(
 ):
     """crawler#311 (A1-BUCKETS#4): the chosen payload carries the winning
     price row's observation date (ISO) and the strict discount flag
-    (special_price is not None and < regular_price). EAN lines, ranking and
-    nearby payloads are unchanged."""
+    (special_price is not None and < regular_price). Exact EANs also expose the observation date."""
     town = {"id": 1, "slug": "fakestown", "name": "Fakestown", "lat": 45.0, "lon": 18.0}
     stores = [
         {
@@ -2237,7 +2242,7 @@ def test_endpoint_query_chosen_price_date_and_is_special(
             "lines": [
                 {"query": "mlijeko", "amount": 2},
                 {"query": "kruh"},  # no price row anywhere -> missing
-                {"ean": "111", "qty": 1},  # EAN line: keys unchanged
+                {"ean": "111", "qty": 1},  # Same offer through the exact EAN path
             ],
         },
     )
@@ -2247,6 +2252,12 @@ def test_endpoint_query_chosen_price_date_and_is_special(
     assert "Query-line prices include the observation date." in body["rule"]
 
     line0 = body["stores"][0]["lines"][0]
+    if row["price_date"] is None:
+        assert all(
+            line["missing"] and line["chosen"] is None
+            for line in body["stores"][0]["lines"]
+        )
+        return
     assert line0["missing"] is False
     chosen = line0["chosen"]
     assert chosen["price"] == 2.4
@@ -2262,9 +2273,8 @@ def test_endpoint_query_chosen_price_date_and_is_special(
     assert line1["missing"] is True
     assert line1["chosen"] is None
 
-    # EAN line chosen keys are exactly the #596 identity + flags plus the
-    # base offer fields.
     ean_line = body["stores"][0]["lines"][2]
+    assert ean_line["chosen"]["price_date"] == chosen["price_date"]
     assert set(ean_line["chosen"]) == {
         "ean",
         "name",
@@ -2275,6 +2285,7 @@ def test_endpoint_query_chosen_price_date_and_is_special(
         "chain_product_id",
         "conditional",
         "wholesale_case",
+        "price_date",
     }
 
 
@@ -2319,13 +2330,13 @@ def test_endpoint_query_chosen_price_date_is_per_store(monkeypatch):
     prices = {
         100: {
             2: {
-                "price_date": date(2025, 3, 4),
+                "price_date": date.today(),
                 "regular_price": Decimal("3.00"),
                 "special_price": Decimal("2.40"),
                 "eff_price": Decimal("2.40"),
             },
             1: {
-                "price_date": date(2025, 1, 2),
+                "price_date": date.today() - timedelta(days=1),
                 "regular_price": Decimal("2.40"),
                 "special_price": Decimal("2.40"),
                 "eff_price": Decimal("2.40"),
@@ -2346,8 +2357,11 @@ def test_endpoint_query_chosen_price_date_is_per_store(monkeypatch):
     by_id = {s["store_id"]: s for s in body["stores"]}
     s1, s2 = by_id[1], by_id[2]
     # Store 1: regular date, no discount.
-    assert s1["lines"][0]["chosen"]["price_date"] == "2025-01-02"
+    assert (
+        s1["lines"][0]["chosen"]["price_date"]
+        == (date.today() - timedelta(days=1)).isoformat()
+    )
     assert s1["lines"][0]["chosen"]["is_special"] is False
     # Store 2: its own later date and its own discount state.
-    assert s2["lines"][0]["chosen"]["price_date"] == "2025-03-04"
+    assert s2["lines"][0]["chosen"]["price_date"] == date.today().isoformat()
     assert s2["lines"][0]["chosen"]["is_special"] is True
