@@ -96,13 +96,43 @@ def test_ean_barcode_folds_into_empty_barcode():
     assert product.barcode == "5010232968028"
 
 
-def test_ean_barcode_wins_over_different_barcode():
-    # The full EAN wins over the short barcode (the bjelovar fold pattern).
+def test_two_valid_barcodes_differing_keep_barcode_and_count():
+    # Collision regression (parent ruling 21.12): the importer uses bare EANs
+    # as global product keys, so two products sharing one identity collide.
+    # Row 100631 publishes barcode 5038483159941 and ean_barcode
+    # 5010232968028, which is product 100628's barcode (fixture rows 3-4 of
+    # beli_manastir_20261220.csv). Both are valid GTINs and differ: the
+    # row's own barcode wins and the conflict is counted.
+    crawler = BipaCrawler()
+    products = crawler.parse_csv(
+        NEW_HEADER
+        + "\n"
+        + "DUREX GOSSAMER/CLASSIC 3 KOM;100631;DUREX;3;ST;4,10;NE;1,37;"
+        "5038483159941;5010232968028;4,10",
+        delimiter=";",
+    )
+    assert products[0].barcode == "5038483159941"
+    assert crawler._ean_barcode_conflicts == 1
+
+
+def test_ean_barcode_folds_into_invalid_short_barcode():
+    # "12345" is not a valid GTIN (too short), so the valid ean_barcode
+    # folds into it; only proven GTINs block the fold.
     product = _parse_single_row(
         "DUREX GOSSAMER/CLASSIC 3 KOM;100631;DUREX;3;ST;4,10;NE;1,37;"
-        "5038483159941;5010232968028;4,10"
+        "12345;5010232968028;4,10"
     )
     assert product.barcode == "5010232968028"
+
+
+def test_ean_barcode_with_wrong_check_digit_is_ignored():
+    # 5010232968029 fails the GS1 check digit (expected 8): an invalid
+    # ean_barcode is ignored and an empty barcode falls through to the
+    # synthesized chain code.
+    product = _parse_single_row(
+        "DUREX BEZ BARKODA;100699;DUREX;3;ST;4,10;NE;1,37;;5010232968029;4,10"
+    )
+    assert product.barcode == "bipa:100699"
 
 
 def test_empty_barcode_and_ean_synthesize_chain_code():

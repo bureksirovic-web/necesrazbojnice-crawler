@@ -7,6 +7,7 @@ from urllib.parse import unquote, urljoin
 
 from bs4 import BeautifulSoup
 
+from common.barcodes import is_valid_ean
 from common.test_articles import BIPA_TEST_ARTICLE_RE
 from crawler.store.models import Store
 
@@ -67,8 +68,8 @@ class BipaCrawler(BaseCrawler):
         "unit": ("unit_of_measure", False),
         "barcode": ("barcode", False),
         # Not a Product field; folded into the barcode in fix_product_data
-        # (the full EAN wins over the short barcode, the bjelovar pattern).
-        # Published since 2026-12-12.
+        # only when the barcode is empty or not a valid GTIN, and the
+        # ean_barcode itself is a valid GTIN. Published since 2026-12-12.
         "ean_barcode": ("ean_barcode", False),
         "category": ("", False),
         "special_sale_type": ("promo_name", False),
@@ -123,6 +124,7 @@ class BipaCrawler(BaseCrawler):
         self._skipped_never_available = 0
         self._kept_never_available = 0
         self._skipped_test_article = 0
+        self._ean_barcode_conflicts = 0
 
     def get_store_urls(self, date: datetime.date) -> dict[str, str]:
         """
@@ -210,12 +212,24 @@ class BipaCrawler(BaseCrawler):
     def fix_product_data(self, data: dict) -> dict:
         on_special = data.pop("on_special", None)
 
-        # The full EAN wins over the short barcode; an empty barcode falls
-        # through to the synthesized chain code (base contract). The chain
-        # publishes ean_barcode since 2026-12-12 (the bjelovar pattern).
+        # Fold ean_barcode into barcode only when the barcode is empty or
+        # not a valid GTIN (short/internal code), and the ean_barcode itself
+        # is a valid GTIN; an invalid ean_barcode is ignored. When both are
+        # valid GTINs and differ, the row's own barcode wins (the importer
+        # keys products by bare EAN globally, so overwriting would make two
+        # products share one scanner identity) and the row is counted in
+        # _ean_barcode_conflicts. An empty barcode falls through to the
+        # synthesized chain code (base contract). The chain publishes
+        # ean_barcode since 2026-12-12.
         ean = data.pop("ean_barcode", "")
-        if ean and (not data["barcode"] or data["barcode"] != ean):
-            data["barcode"] = ean
+        if ean and is_valid_ean(ean):
+            barcode = data["barcode"]
+            if not barcode:
+                data["barcode"] = ean
+            elif not is_valid_ean(barcode):
+                data["barcode"] = ean
+            elif barcode != ean:
+                self._ean_barcode_conflicts += 1
 
         data = super().fix_product_data(data)
 
@@ -256,7 +270,9 @@ class BipaCrawler(BaseCrawler):
             f"(testers, coupons, free items), {self._skipped_test_article} "
             f"internal test articles (cjena-hr#845) and "
             f"{self._skipped_never_available} unavailable "
-            f"{self.NEVER_AVAILABLE_BRAND} rows"
+            f"{self.NEVER_AVAILABLE_BRAND} rows; {self._ean_barcode_conflicts} "
+            f"row(s) had a valid barcode and a different valid ean_barcode "
+            f"(barcode kept)"
         )
         if self._kept_never_available:
             logger.warning(
