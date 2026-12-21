@@ -16,6 +16,7 @@ inside the TaskGroup) — not just a recorded ``set_config``.
 from __future__ import annotations
 
 import asyncio
+from datetime import date, timedelta
 from decimal import Decimal
 
 from asyncpg import QueryCanceledError
@@ -77,6 +78,9 @@ CHAIN_PRODUCTS = [
 PRICES = {100: {1: Decimal("2.40")}, 400: {2: Decimal("1.20")}}
 MATCHES = {"mlijeko": [(10, 0.9)], "kruh": [(40, 0.8)]}
 LINES = [{"query": "mlijeko", "amount": 2}, {"query": "kruh"}]
+# #679 eligibility window: the fake quote must be recent (<= 7 days old),
+# the same convention as tests/test_basket_lines.py on main.
+RECENT_PRICE_DATE = date.today() - timedelta(days=1)
 
 
 def _make_timeout_client(
@@ -142,12 +146,27 @@ def _make_timeout_client(
             for sid, price in PRICES.get(cp_id, {}).items():
                 if store_ids is None or sid in store_ids:
                     fields = price if isinstance(price, dict) else {"eff_price": price}
-                    rows.append({"chain_product_id": cp_id, "store_id": sid, **fields})
+                    rows.append(
+                        {
+                            "chain_product_id": cp_id,
+                            "store_id": sid,
+                            "price_date": RECENT_PRICE_DATE,
+                            **fields,
+                        }
+                    )
         return rows
 
     monkeypatch.setattr(v2mod, "_v2db", lambda: FakeV2Db())
     monkeypatch.setattr(v2mod, "_search_matched_product_ids", fake_matched)
     monkeypatch.setattr(v2mod, "_latest_prices", fake_latest)
+
+    async def fake_pack_for(ids):
+        # #680 offer-eligibility read: _reviewed_packs -> pack_for reads
+        # through settings.get_v2_db(), NOT the fake pool; keep it offline
+        # with the "no reviewed pack row" answer.
+        return [None] * len(ids)
+
+    monkeypatch.setattr(v2mod, "pack_for", fake_pack_for)
     monkeypatch.setattr(
         v2mod, "_limiter", SlidingWindowRateLimiter(settings.v2_rate_limit_per_min)
     )
@@ -157,10 +176,6 @@ def _make_timeout_client(
 
 
 async def _no_facts(ids):
-    return []
-
-
-async def _no_packs(ids):
     return []
 
 
@@ -245,7 +260,6 @@ def test_facts_on_lemma_fetch_carries_the_statement_timeout(monkeypatch):
     suite green. One lemma read per query line -> two recorded entries."""
     monkeypatch.setenv("BASKET_FACTS", "1")
     monkeypatch.setattr(bl, "facts_for", _no_facts)
-    monkeypatch.setattr(bl, "pack_for", _no_packs)
     monkeypatch.setattr("service.lemma_lookup.ensure_loaded", _no_lemma_lookup)
     client, _, lemma_recorded = _make_timeout_client(monkeypatch)
 
@@ -253,3 +267,28 @@ def test_facts_on_lemma_fetch_carries_the_statement_timeout(monkeypatch):
 
     assert r.status_code == 200, r.text
     assert lemma_recorded == [("statement_timeout", "5000")] * 2
+
+
+def test_budget_exhausted_inside_reviewed_pack_read_returns_503_with_retry_after(
+    monkeypatch,
+):
+    """PR #742 round 5 (reviewer ruling): the #680 offer-eligibility read
+    (``_reviewed_packs`` -> ``pack_for``, after the per-line TaskGroup)
+    sits inside the ONE per-request read budget. A request that exhausts
+    the budget while that read is running answers the SAME bounded error
+    as the other paths: 503, ``Basket comparison timed out``,
+    ``Retry-After: 2`` — never a bare 500 and never a partial price."""
+    monkeypatch.setattr(bl, "_BASKET_LINES_BUDGET_S", 0.2)
+    client, _, _ = _make_timeout_client(monkeypatch)
+
+    async def slow_pack_for(ids):
+        await asyncio.sleep(2.0)
+        return [None] * len(ids)
+
+    monkeypatch.setattr(v2mod, "pack_for", slow_pack_for)
+
+    r = client.post("/v2/basket-lines/?town=fakestown", json={"lines": LINES})
+
+    assert r.status_code == 503, r.text
+    assert r.headers["retry-after"] == "2"
+    assert r.json()["detail"] == "Basket comparison timed out"

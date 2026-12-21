@@ -2074,7 +2074,9 @@ async def basket_lines_response(
 
             async def ean_result(line: EanLine):
                 async with slots:
-                    return await _ean_line_prices(line, store_ids, today, chain_by_store)
+                    return await _ean_line_prices(
+                        line, store_ids, today, chain_by_store
+                    )
 
             try:
                 # TaskGroup cancels pending reads if one statement times out.
@@ -2105,7 +2107,9 @@ async def basket_lines_response(
             cp_ids = {cid for data in data_by_key.values() for cid in data["cp_by_id"]}
             packs_by_cp = await v2mod._reviewed_packs(sorted(cp_ids))
             if facts_on and data_by_key:
-                facts_ctx = await _bulk_facts_context(query_lines, data_by_key, v2mod._v2db())
+                facts_ctx = await _bulk_facts_context(
+                    query_lines, data_by_key, v2mod._v2db()
+                )
                 for data in data_by_key.values():
                     data["facts_ctx"] = facts_ctx
             candidates_by_line: dict[int, dict[int, _Candidate]] = {}
