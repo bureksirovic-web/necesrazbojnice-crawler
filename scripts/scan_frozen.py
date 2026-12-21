@@ -78,6 +78,7 @@ class ScratchDB:
     def __init__(self, process):
         self.process = process
         self.acquired = False
+        self.depth = 0
 
     @asynccontextmanager
     async def acquire(self):
@@ -91,13 +92,22 @@ class ScratchDB:
             self.acquired = False
 
     @asynccontextmanager
-    async def transaction(self, *, isolation, readonly):
+    async def transaction(self, *, isolation="repeatable_read", readonly=True):
         if isolation != "repeatable_read" or not readonly:
             raise ValueError("expected a read-only repeatable-read scan")
+        if self.depth:
+            # asyncpg nests a transaction() inside an open transaction as a
+            # SAVEPOINT (#723 fetch_in_savepoint); these reads are read-only,
+            # so the savepoint needs no backend statement and a nested
+            # BEGIN/ROLLBACK pair must not abort the pinned scan transaction.
+            yield
+            return
+        self.depth += 1
         self.execute("BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY;")
         try:
             yield
         finally:
+            self.depth -= 1
             self.execute("ROLLBACK;")
 
     def execute(self, sql):
