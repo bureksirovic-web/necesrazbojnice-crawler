@@ -160,6 +160,11 @@ class FakePool:
             return [PRODUCT]
         raise AssertionError(f"FakePool got unexpected SQL: {sql}")
 
+    async def fetch_in_savepoint(self, sql: str, *args: Any) -> list[dict[str, Any]]:
+        # #735: the router's history read runs in a savepoint; the fake has
+        # no transaction to protect, so it is the same read.
+        return await self.fetch(sql, *args)
+
     async def fetchrow(self, sql: str, *args: Any) -> dict[str, Any] | None:
         self.seen_sql.append(sql)
         if "WHERE ean = $1" in sql:

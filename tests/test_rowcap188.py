@@ -67,6 +67,11 @@ class FakePool:
         self.fallback_total = fallback_total
         self.queries: list[tuple[str, tuple[Any, ...]]] = []
 
+    async def fetch_in_savepoint(self, sql: str, *args: Any):
+        # #735: the router's history read runs in a savepoint; the fake has
+        # no transaction to protect, so it is the same read.
+        return await self.fetch(sql, *args)
+
     async def fetchrow(self, sql: str, *args: Any):
         self.queries.append((sql, args))
         if "FROM cjena.towns" in sql:
