@@ -131,6 +131,14 @@ class Settings:
                 "V2_DB_MAX_CONNECTIONS * UVICORN_WORKERS must not exceed "
                 "V2_DB_CONNECTION_BUDGET"
             )
+        # Per-connection connect window for the v2 pool (issue #739): a NEW
+        # connection opened under a fill storm gets this many seconds for the
+        # TCP/handshake before asyncpg raises a bare TimeoutError. A timeout,
+        # not a connection count — deliberately outside the budget arithmetic
+        # above. Prod default stays asyncpg's 60 s.
+        self.v2_db_connect_timeout_s: int = self._positive_int(
+            "V2_DB_CONNECT_TIMEOUT_S", "60"
+        )
         self.v2_lookup_cache_ttl_seconds: float = self._positive_float(
             "V2_LOOKUP_CACHE_TTL_SECONDS", "300"
         )
@@ -243,6 +251,7 @@ class Settings:
                 statement_timeout_ms=self.v2_statement_timeout_ms,
                 min_size=self.v2_db_min_connections,
                 max_size=self.v2_db_max_connections,
+                connect_timeout_s=self.v2_db_connect_timeout_s,
             )
 
         return self._v2_db

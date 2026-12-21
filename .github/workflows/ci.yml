@@ -96,12 +96,19 @@ jobs:
       CJENA_REQUIRE_DB: "1"
       CJENA_CODEXFIX_REQUIRE_DB: "1"
       # Loaded runners exhaust the default 10-connection v2 pool: pool
-      # acquire then opens NEW connections whose 180 s CI connect window
-      # expires under load (TimeoutError in test_search_trgm /
-      # test_stage2_exact_carts / test_v2_nobrand_785, measured 2026-12-17
-      # runs 49960021498/49961815764/49966476653). A bigger pool keeps
-      # acquires served from idle holders instead of a connect storm.
+      # acquire then opens NEW connections under a fill storm. asyncpg's
+      # per-connection connect window defaults to 60 s and expired under
+      # load (TimeoutError in test_search_trgm / test_stage2_exact_carts /
+      # test_v2_nobrand_785; the bigger pool below was the first mitigation,
+      # measured 2026-12-17 runs 49960021498/49961815764/49966476653 — it did
+      # not hold on the 2026-12-20 runners, run 50664233836). The connect
+      # window is now exposed (issue #739, V2_DB_CONNECT_TIMEOUT_S ->
+      # ReadOnlyDatabase connect_timeout_s -> create_pool timeout kw); CI
+      # doubles it so the storm has headroom. Prod default stays 60 s. (The
+      # "180 s CI connect window" survives only in the test-side raw
+      # asyncpg.connect probes, e.g. tests/test_search_trgm.py — not here.)
       V2_DB_CONNECTION_BUDGET: "40"
+      V2_DB_CONNECT_TIMEOUT_S: "120"
 
     steps:
       - uses: actions/checkout@v4
