@@ -1,0 +1,68 @@
+{
+ "type": "Page",
+ "mainData": [
+  {
+   "type": "CMDownload",
+   "module": "content",
+   "data": {
+    "headline": "94124811986_ZA_SVA_PRODAJNA_MJESTA_ROBA_32_20261218_0505",
+    "linkTarget": "/resource/blob/3751618/9a8b37bd3fbc821c95675f3a771d40a5/94124811986-za-sva-prodajna-mjesta-roba-32-20261218-0505-data.csv"
+   },
+   "query": {}
+  },
+  {
+   "type": "CMDownload",
+   "module": "content",
+   "data": {
+    "headline": "94124811986_ZA_SVA_PRODAJNA_MJESTA_ROBA_31_20261217_0509",
+    "linkTarget": "/resource/blob/3749952/041ee2988531ff71d59c521e66bf5b2a/94124811986-za-sva-prodajna-mjesta-roba-31-20261217-0509-data.csv"
+   },
+   "query": {}
+  },
+  {
+   "type": "CMDownload",
+   "module": "content",
+   "data": {
+    "headline": "94124811986_ZA_SVA_PRODAJNA_MJESTA_ROBA_30_20261216_0506",
+    "linkTarget": "/resource/blob/3747918/9a75640561746916f6879c941b4b0886/94124811986-za-sva-prodajna-mjesta-roba-30-20261216-0506-data.csv"
+   },
+   "query": {}
+  },
+  {
+   "type": "CMDownload",
+   "module": "content",
+   "data": {
+    "headline": "94124811986_ZA_SVA_PRODAJNA_MJESTA_ROBA_29_20261215_0506",
+    "linkTarget": "/resource/blob/3746052/dc67e81446f4bb28523b281059fc7354/94124811986-za-sva-prodajna-mjesta-roba-29-20261215-0506-data.csv"
+   },
+   "query": {}
+  },
+  {
+   "type": "CMDownload",
+   "module": "content",
+   "data": {
+    "headline": "94124811986_ZA_SVA_PRODAJNA_MJESTA_ROBA_28_20261214_0506",
+    "linkTarget": "/resource/blob/3744636/57beb3853a91d981e3cf477585ebdfe5/94124811986-za-sva-prodajna-mjesta-roba-28-20261214-0506-data.csv"
+   },
+   "query": {}
+  },
+  {
+   "type": "CMDownload",
+   "module": "content",
+   "data": {
+    "headline": "94124811986_ZA_SVA_PRODAJNA_MJESTA_ROBA_25_20261211_0505",
+    "linkTarget": "/resource/blob/3743270/aa5416b875842ad35ec531fcaf0be01c/94124811986-za-sva-prodajna-mjesta-roba-25-20261211-0505-data.csv"
+   },
+   "query": {}
+  },
+  {
+   "type": "CMDownload",
+   "module": "content",
+   "data": {
+    "headline": "94124811986_ZA_SVA_PRODAJNA_MJESTA_ROBA_18_20261204_0505",
+    "linkTarget": "/resource/blob/3736740/ff2c644fb5b4960c2652e87eb3a30918/94124811986-za-sva-prodajna-mjesta-roba-18-20261204-0505-data.csv"
+   },
+   "query": {}
+  }
+ ]
+}
