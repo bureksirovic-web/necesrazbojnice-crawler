@@ -1,0 +1,5 @@
+Naziv;Sifra;Marka;Neto_Kolicina;Jedinica_mjere;Maloprodajna_cijena;Posebni_oblik_prodaje;Cijena_za_jedinicu_mjere;Barkod_artikla;EAN_barkod;Bazna_cijena
+article_name;code;brand;net_quantity;unit_of_measure;retail_price;promo_active;price_per_uom;barcode;ean_barcode;base_price
+DUREX EXTRA SAFE 3 KOM;100628;DUREX;3;ST;4,10;NE;1,37;5010232968028;;4,10
+DUREX GOSSAMER/CLASSIC 3 KOM;100631;DUREX;3;ST;4,10;NE;1,37;5038483159941;;4,10
+ELSEVE ©AMPON COLOR VIVE UV-FILTER250ML;101809;ELSEVE;250;ML;4,20;DA;16,80;3600523327713;;4,55

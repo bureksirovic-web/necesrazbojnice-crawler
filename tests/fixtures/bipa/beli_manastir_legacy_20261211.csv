@@ -1,0 +1,5 @@
+Filijala;Sifra;Marka;Naziv;Jedinica_mjere;Maloprodajna_cijena;Cijena_za_jedinicu_mjere;Sidrena_cijena;Naziv_promocije;Posebni_oblik_prodaje;Datum_sidrene_cijene;Dostupnost;Barkod_artikla
+filiale;code;brand;article_name;unit_of_measure;retail_price;price_per_uom;anchor_price;promo_name;promo_active;anchor_date;availability;barcode
+Beli Manastir;100628;DUREX;DUREX EXTRA SAFE 3 KOM;ST;4,10;1,37;4,10;;NE;2026-12-11;dostupno;5010232968028
+Beli Manastir;100631;DUREX;DUREX GOSSAMER/CLASSIC 3 KOM;ST;4,10;1,37;4,10;;NE;2026-12-11;dostupno;5038483159941
+Beli Manastir;101809;ELSEVE;ELSEVE ©AMPON COLOR VIVE UV-FILTER250ML;ML;4,20;16,80;4,55;Polovica cijene;DA;2026-12-11;dostupno;3600523327713

@@ -1,3 +1,4 @@
+import logging
 import os
 import sys
 from datetime import date
@@ -335,3 +336,183 @@ def test_cleanup_rejects_negative_keep_days(
 
     assert exc.value.code == 2
     assert current.exists()
+
+
+# --- dm fallback (issue #722): the data lands under the list's own date ---
+
+DM_RUN_DAY = date(2026, 12, 20)  # Sunday, no dm list for this date
+DM_LIST_DAY = date(2026, 12, 18)  # Friday list, 2 days old
+
+
+class FakeDmCrawler:
+    CHAIN = "dm"
+    FALLBACK_WINDOW_DAYS = 3
+    resolved: date | None = DM_LIST_DAY
+    error: Exception | None = None
+
+    def resolve_list_date(self, target: date) -> date | None:
+        if FakeDmCrawler.error is not None:
+            raise FakeDmCrawler.error
+        return FakeDmCrawler.resolved
+
+
+@pytest.fixture
+def dm_daily(tmp_path: Path, fake_crawler, monkeypatch: pytest.MonkeyPatch) -> Paths:
+    """daily with only dm expected and its list resolution stubbed."""
+    monkeypatch.setattr(daily, "EXPECTED", {"dm": (1, 10, 10)})
+    monkeypatch.setitem(daily.CRAWLERS, "dm", FakeDmCrawler)
+    FakeDmCrawler.resolved = DM_LIST_DAY
+    FakeDmCrawler.error = None
+    fake_crawler["dm"] = (1, 10)
+    return Paths(tmp_path / "root", DM_RUN_DAY, tmp_path / "public")
+
+
+def test_dm_weekend_fallback_lands_under_the_list_date(dm_daily: Paths):
+    """The Sunday run crawls dm for the Friday list and stores it under Friday."""
+    attempts = daily.run(dm_daily, ["dm"], force=[])
+
+    assert attempts["dm"].replaced
+    assert daily.count_rows(dm_daily.root / "data" / "2026-12-18" / "dm") == Counts(
+        1, 10, 10
+    )
+    assert not (dm_daily.root / "data" / "2026-12-20" / "dm").exists()
+    assert zip_counts(dm_daily.archive_dir / "2026-12-18.zip") == {"dm": 10}
+    assert not (dm_daily.archive_dir / "2026-12-20.zip").exists()
+
+
+def test_dm_already_imported_does_nothing(
+    dm_daily: Paths, caplog: pytest.LogCaptureFixture
+):
+    """The Friday list is already imported under Friday: exit 0, 'no newer list'."""
+    caplog.set_level(logging.INFO, logger="crawler.daily")
+    write_chain(dm_daily.root / "data" / "2026-12-18" / "dm", 1, 10, 10)
+
+    attempts = daily.run(dm_daily, ["dm"], force=[])
+
+    assert attempts == {}
+    assert "no newer list" in caplog.text
+
+
+def test_dm_no_recent_list_does_nothing(
+    dm_daily: Paths, caplog: pytest.LogCaptureFixture
+):
+    """No list within 3 days of the run date: nothing is imported."""
+    caplog.set_level(logging.INFO, logger="crawler.daily")
+    FakeDmCrawler.resolved = None
+
+    attempts = daily.run(dm_daily, ["dm"], force=[])
+
+    assert attempts == {}
+    assert "no list within 3 days" in caplog.text
+    assert not (dm_daily.root / "data" / "2026-12-20" / "dm").exists()
+    assert not dm_daily.archive.exists()
+
+
+def test_dm_resolution_failure_skips_the_import(
+    dm_daily: Paths, caplog: pytest.LogCaptureFixture
+):
+    """
+    A resolver that throws skips dm for the run instead of falling back to
+    the run date: the Sunday run must not publish the Friday fallback list
+    under Sunday (review of #724, daily.py list_date_for).
+    """
+    caplog.set_level(logging.INFO, logger="crawler.daily")
+    FakeDmCrawler.error = RuntimeError("list feed down")
+
+    attempts = daily.run(dm_daily, ["dm"], force=[])
+
+    assert attempts == {}
+    assert "list resolution failed" in caplog.text
+    assert not (dm_daily.root / "data" / "2026-12-20" / "dm").exists()
+    assert not (dm_daily.root / "data" / "2026-12-18" / "dm").exists()
+    assert not dm_daily.archive.exists()
+
+
+def test_main_dm_only_fallback_exits_zero(
+    dm_daily: Paths, monkeypatch: pytest.MonkeyPatch
+):
+    """
+    The Sunday run with only dm publishes the Friday ZIP and no Sunday ZIP;
+    main() must exit 0 because the run did what it should (review of #724).
+    """
+    monkeypatch.setattr(daily, "get_chains", lambda: ["dm"])
+    argv = [
+        "daily",
+        "run",
+        str(dm_daily.root),
+        "-d",
+        f"{DM_RUN_DAY}",
+        "-c",
+        "dm",
+        "--archive-dir",
+        str(dm_daily.archive_dir),
+    ]
+    monkeypatch.setattr(sys, "argv", argv)
+
+    assert daily.main() == 0
+    assert zip_counts(dm_daily.archive_dir / "2026-12-18.zip") == {"dm": 10}
+    assert not (dm_daily.archive_dir / "2026-12-20.zip").exists()
+
+
+def test_main_dm_only_no_recent_list_exits_zero(
+    dm_daily: Paths, monkeypatch: pytest.MonkeyPatch
+):
+    """
+    No dm list within the window: the intentional skip is not a failure,
+    main() exits 0 and publishes nothing (review of #724).
+    """
+    monkeypatch.setattr(daily, "get_chains", lambda: ["dm"])
+    FakeDmCrawler.resolved = None
+    argv = [
+        "daily",
+        "run",
+        str(dm_daily.root),
+        "-d",
+        f"{DM_RUN_DAY}",
+        "-c",
+        "dm",
+        "--archive-dir",
+        str(dm_daily.archive_dir),
+    ]
+    monkeypatch.setattr(sys, "argv", argv)
+
+    assert daily.main() == 0
+    assert not (dm_daily.archive_dir / "2026-12-18.zip").exists()
+    assert not (dm_daily.archive_dir / "2026-12-20.zip").exists()
+
+
+def test_main_run_day_without_data_still_fails(
+    paths: Paths, fake_crawler, monkeypatch: pytest.MonkeyPatch
+):
+    """
+    The ordinary rule is unchanged: a chain without a fallback window and
+    no data means no ZIP of the run day, so main() exits 1.
+    """
+    monkeypatch.setattr(daily, "get_chains", lambda: ["konzum"])
+    argv = [
+        "daily",
+        "run",
+        str(paths.root),
+        "-d",
+        f"{DAY}",
+        "--archive-dir",
+        str(paths.archive_dir),
+    ]
+    monkeypatch.setattr(sys, "argv", argv)
+
+    fake_crawler["konzum"] = (0, 0)
+    assert daily.main() == 1
+
+
+def test_every_crawler_offers_the_fallback_interface():
+    """
+    The runner reads FALLBACK_WINDOW_DAYS and calls resolve_list_date on
+    CRAWLERS values as one union (ty check, review round 1 of #724): every
+    crawler class must declare the interface, chains without a fallback
+    window simply carry 0 and the base resolve_list_date.
+    """
+    for chain, crawler_cls in daily.CRAWLERS.items():
+        assert isinstance(getattr(crawler_cls, "FALLBACK_WINDOW_DAYS", None), int), (
+            chain
+        )
+        assert callable(getattr(crawler_cls, "resolve_list_date", None)), chain
