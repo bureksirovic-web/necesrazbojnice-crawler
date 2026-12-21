@@ -230,6 +230,33 @@ def test_own_date_all_chains_still_one_zip(tmp_path, fake_dm, monkeypatch):
     assert not (tmp_path / "2026-12-20.zip").exists()
 
 
+def test_zero_store_chain_leaves_existing_zip_untouched(tmp_path, monkeypatch):
+    """
+    A zero-store attempt replaces nothing (issue #756): the Friday ZIP
+    already holds dm and lidl; a dm attempt that imports no store leaves
+    that ZIP byte for byte untouched, keeping the old dm entries.
+    """
+    source = tmp_path / "source"
+    lidl_files = _seed_chain(source, "lidl")
+    _seed_chain(source, "dm")
+    create_archive(source, tmp_path / "2026-12-18.zip")
+
+    before = (tmp_path / "2026-12-18.zip").read_bytes()
+
+    class ZeroStoreDm(FakeDmCrawler):
+        def iter_stores(self, target: datetime.date):
+            yield from ()
+
+    monkeypatch.setitem(crawler_crawl.CRAWLERS, "dm", ZeroStoreDm)
+
+    crawl(tmp_path, TARGET_DAY, chains=["dm"], createzip=True)
+
+    assert (tmp_path / "2026-12-18.zip").read_bytes() == before
+    with ZipFile(tmp_path / "2026-12-18.zip") as zf:
+        assert zf.namelist().count("dm/prices.csv") == 1
+        assert zf.read("lidl/prices.csv") == lidl_files["lidl/prices.csv"]
+
+
 def test_direct_crawl_resolution_failure_skips_dm(
     tmp_path, fake_dm, caplog: pytest.LogCaptureFixture
 ):
