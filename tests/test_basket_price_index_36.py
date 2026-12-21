@@ -130,6 +130,10 @@ class _FakeDB:
                 return rows[0] if rows else None
         raise AssertionError(f"unexpected SQL: {sql[:120]!r}")
 
+    async def fetch_in_savepoint(self, sql, *args):
+        # #723/#735: v2 runs the history read in a savepoint; same rows.
+        return await self.fetch(sql, *args)
+
 
 def _scripted_basket_db(price_rows):
     """Fake DB answering exactly the queries GET /v2/basket/ makes, in order:
