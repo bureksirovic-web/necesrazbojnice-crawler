@@ -18,6 +18,7 @@ from __future__ import annotations
 import asyncio
 from decimal import Decimal
 
+from asyncpg import QueryCanceledError
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
@@ -78,16 +79,27 @@ MATCHES = {"mlijeko": [(10, 0.9)], "kruh": [(40, 0.8)]}
 LINES = [{"query": "mlijeko", "amount": 2}, {"query": "kruh"}]
 
 
-def _make_timeout_client(monkeypatch, *, stall_second_products_read=False):
+def _make_timeout_client(
+    monkeypatch, *, stall_second_products_read=False, cancel_products_reads=False
+):
     """A TestClient on the real v2 router with a recording fake pool.
 
     ``fetch`` accepts and records ``set_config`` kwargs; when
     ``stall_second_products_read`` is set, the SECOND ``public.products``
     fetch (line 1 "kruh"'s listing read, inside the TaskGroup) stalls for
-    2 s — far past the test's 0.2 s request budget.
+    2 s — far past the test's 0.2 s request budget. When
+    ``cancel_products_reads`` is set, EVERY per-line ``public.products``
+    listing read raises ``QueryCanceledError`` — the asyncpg pool-
+    cancellation shape (e.g. a DB-side statement_timeout cancel) that
+    reaches the handler as an ExceptionGroup inside the TaskGroup.
+
+    Returns ``(client, set_config_calls, lemma_set_config_calls)``; the
+    last list holds only the ``set_config`` entries recorded on
+    ``public.product_name_lemmas`` fetches.
     """
     products_reads = 0
     set_config_calls: list[tuple[str, str]] = []
+    lemma_set_config_calls: list[tuple[str, str]] = []
 
     class FakeV2Db:
         async def fetchrow(self, sql, *args):
@@ -99,6 +111,8 @@ def _make_timeout_client(monkeypatch, *, stall_second_products_read=False):
             nonlocal products_reads
             if set_config:
                 set_config_calls.extend(set_config)
+                if "public.product_name_lemmas" in sql:
+                    lemma_set_config_calls.extend(set_config)
             if "cjena.store_town" in sql:
                 return STORES
             if "public.products" in sql and "ean = ANY" in sql:
@@ -106,6 +120,10 @@ def _make_timeout_client(monkeypatch, *, stall_second_products_read=False):
                 return [p for p in PRODUCTS if p["ean"] == ean]
             if "public.products" in sql:
                 products_reads += 1
+                if cancel_products_reads:
+                    raise QueryCanceledError(
+                        "canceling statement due to statement timeout"
+                    )
                 if stall_second_products_read and products_reads == 2:
                     await asyncio.sleep(2.0)
                 ids = set(args[0])
@@ -135,7 +153,19 @@ def _make_timeout_client(monkeypatch, *, stall_second_products_read=False):
     )
     app = FastAPI()
     app.include_router(v2mod.router, prefix="/v2")
-    return TestClient(app), set_config_calls
+    return TestClient(app), set_config_calls, lemma_set_config_calls
+
+
+async def _no_facts(ids):
+    return []
+
+
+async def _no_packs(ids):
+    return []
+
+
+async def _no_lemma_lookup(db):
+    return {}
 
 
 def test_stalled_second_read_returns_503_with_retry_after(monkeypatch):
@@ -144,7 +174,7 @@ def test_stalled_second_read_returns_503_with_retry_after(monkeypatch):
     per-request budget (shrunk to 0.2 s for the test) must cancel the whole
     read phase into a 503 carrying Retry-After: 2."""
     monkeypatch.setattr(bl, "_BASKET_LINES_BUDGET_S", 0.2)
-    client, _ = _make_timeout_client(monkeypatch, stall_second_products_read=True)
+    client, _, _ = _make_timeout_client(monkeypatch, stall_second_products_read=True)
 
     r = client.post("/v2/basket-lines/?town=fakestown", json={"lines": LINES})
 
@@ -158,7 +188,7 @@ def test_direct_fetches_carry_the_5000ms_statement_timeout(monkeypatch):
     _line_listing_data; prod_rows/cp_rows in _ean_line_prices) carry the
     transaction-local statement_timeout=5000 override; the v2 helpers and
     the store/date probes keep the pool default."""
-    client, recorded = _make_timeout_client(monkeypatch)
+    client, recorded, _ = _make_timeout_client(monkeypatch)
 
     r = client.post(
         "/v2/basket/lines",
@@ -175,7 +205,7 @@ def test_control_completes_well_under_the_budget(monkeypatch):
     """Successful control: the same fixture without the stall completes
     200 under the shrunk budget, with no Retry-After header."""
     monkeypatch.setattr(bl, "_BASKET_LINES_BUDGET_S", 0.2)
-    client, _ = _make_timeout_client(monkeypatch)
+    client, _, _ = _make_timeout_client(monkeypatch)
 
     r = client.post("/v2/basket-lines/?town=fakestown", json={"lines": LINES})
 
@@ -186,3 +216,40 @@ def test_control_completes_well_under_the_budget(monkeypatch):
     # store 1 priced the milk line (2,40 € x 2 = 4,80 €); bread missing.
     assert by_id[1]["lines"][0]["chosen"]["name"] == "MLIJEKO 2,4 L"
     assert by_id[1]["lines"][0]["price"] == 4.8
+
+
+def test_query_canceled_error_pool_cancellation_returns_503_with_retry_after(
+    monkeypatch,
+):
+    """RC4-T7 guide (cr#288): an asyncpg pool cancellation mid-read shows
+    up as QueryCanceledError inside the per-line TaskGroup — NOT as the
+    outer asyncio.timeout expiry. The handler must collapse that
+    ExceptionGroup into the same 503 carrying Retry-After: 2, never a
+    bare 500. Pins the ``exc.split(QueryCanceledError)[1] is None``
+    branch (service/basket_lines.py) that the stall test above cannot
+    reach (it exercises the outer TimeoutError path)."""
+    client, _, _ = _make_timeout_client(monkeypatch, cancel_products_reads=True)
+
+    r = client.post("/v2/basket-lines/?town=fakestown", json={"lines": LINES})
+
+    assert r.status_code == 503, r.text
+    assert r.headers["retry-after"] == "2"
+    assert r.json()["detail"] == "Basket comparison timed out"
+
+
+def test_facts_on_lemma_fetch_carries_the_statement_timeout(monkeypatch):
+    """The facts-on (BASKET_FACTS=1) per-line ``public.product_name_lemmas``
+    read in ``_line_listing_data`` carries the transaction-local
+    statement_timeout=5000 override. The recording test above runs facts
+    OFF, so this hunk was unpinned: reverting its ``set_config`` left the
+    suite green. One lemma read per query line -> two recorded entries."""
+    monkeypatch.setenv("BASKET_FACTS", "1")
+    monkeypatch.setattr(bl, "facts_for", _no_facts)
+    monkeypatch.setattr(bl, "pack_for", _no_packs)
+    monkeypatch.setattr("service.lemma_lookup.ensure_loaded", _no_lemma_lookup)
+    client, _, lemma_recorded = _make_timeout_client(monkeypatch)
+
+    r = client.post("/v2/basket-lines/?town=fakestown", json={"lines": LINES})
+
+    assert r.status_code == 200, r.text
+    assert lemma_recorded == [("statement_timeout", "5000")] * 2
