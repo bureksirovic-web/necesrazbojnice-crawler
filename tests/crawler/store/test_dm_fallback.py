@@ -20,6 +20,7 @@ import crawler.crawl as crawler_crawl
 from crawler.crawl import crawl
 from crawler.store.dm import DmCrawler
 from crawler.store.models import Product, Store
+from crawler.store.output import create_archive
 
 FIXTURE = Path(__file__).parent / "fixtures" / "dm_index_2026-12.json"
 
@@ -171,6 +172,62 @@ def test_direct_crawl_non_fallback_chain_keeps_the_target_date(tmp_path, monkeyp
 
     assert (tmp_path / "2026-12-20" / "lidl" / "prices.csv").is_file()
     assert (tmp_path / "2026-12-20.zip").is_file()
+
+
+def _seed_chain(directory: Path, chain: str) -> dict[str, bytes]:
+    """Write a chain directory with fixed bytes; return {zip name: bytes}."""
+    chain_dir = directory / chain
+    chain_dir.mkdir(parents=True)
+    files = {
+        f"{chain}/stores.csv": b"store_id,type,address,city,zipcode\r\n1,store,X,str,10000\r\n",
+        f"{chain}/products.csv": b"product_id,barcode,name,brand,category,unit,quantity\r\n1,1234567890123,Old,Old brand,Old,kom,1\r\n",
+        f"{chain}/prices.csv": b"store_id,product_id,price,unit_price,best_price_30\r\n1,1,2.99,2.99,2.99\r\n",
+    }
+    for name, data in files.items():
+        (directory / name).write_bytes(data)
+    return files
+
+
+def test_fallback_crawl_keeps_other_chains_of_existing_zip(tmp_path, fake_dm):
+    """
+    The Friday ZIP holds dm and lidl and there is no 2026-12-18/ directory;
+    a direct Sunday crawl with only dm resolves to Friday and must keep
+    every lidl entry byte for byte while replacing only the dm entries
+    (review of #724, round 4: the date ZIP was reopened with "w" and
+    dropped the chains the run did not crawl).
+    """
+    source = tmp_path / "source"
+    lidl_files = _seed_chain(source, "lidl")
+    _seed_chain(source, "dm")  # old dm content, replaced by this run
+    create_archive(source, tmp_path / "2026-12-18.zip")
+
+    crawl(tmp_path, TARGET_DAY, chains=["dm"], createzip=True)
+
+    assert not (tmp_path / "2026-12-20" / "dm").exists()
+    with ZipFile(tmp_path / "2026-12-18.zip") as zf:
+        for name, data in lidl_files.items():
+            assert zf.read(name) == data
+        assert zf.namelist().count("dm/prices.csv") == 1
+        assert (
+            zf.read("dm/prices.csv")
+            == (tmp_path / "2026-12-18" / "dm" / "prices.csv").read_bytes()
+        )
+    # the archive is written via a temp file in the same directory and
+    # moved into place: no half-written or leftover temp file remains
+    assert list(tmp_path.glob("*.tmp*")) == []
+
+
+def test_own_date_all_chains_still_one_zip(tmp_path, fake_dm, monkeypatch):
+    """A run on the list's own date with all chains behaves as before."""
+    _fake_plain(monkeypatch, "lidl")
+
+    crawl(tmp_path, LIST_DAY, chains=["dm", "lidl"], createzip=True)
+
+    with ZipFile(tmp_path / "2026-12-18.zip") as zf:
+        names = zf.namelist()
+        assert names.count("dm/prices.csv") == 1
+        assert names.count("lidl/prices.csv") == 1
+    assert not (tmp_path / "2026-12-20.zip").exists()
 
 
 def test_direct_crawl_resolution_failure_skips_dm(

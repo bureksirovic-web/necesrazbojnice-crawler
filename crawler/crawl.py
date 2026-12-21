@@ -213,6 +213,7 @@ def crawl(
             chain_days[chain] = None
 
     day_dirs: dict[datetime.date, Path] = {}
+    crawled_chains: dict[datetime.date, set[str]] = {}
 
     results = {}
 
@@ -231,6 +232,7 @@ def crawl(
         logger.info(f"Starting crawl for {chain} on {chain_day:%Y-%m-%d}")
         r = crawl_chain(chain, chain_day, day_dir / chain)
         results[chain] = r
+        crawled_chains.setdefault(chain_day, set()).add(chain)
     t1 = time()
 
     logger.info(f"Crawled {','.join(chains)} for {date:%Y-%m-%d} in {t1 - t0:.2f}s")
@@ -245,7 +247,9 @@ def crawl(
     for chain_day, day_dir in day_dirs.items():
         zip_path = root / f"{chain_day:%Y-%m-%d}.zip"
         copy_archive_info(day_dir)
-        create_archive(day_dir, zip_path)
+        # An existing ZIP of the resolved date keeps the chains this run
+        # did not crawl; only the crawled chains' entries are replaced.
+        create_archive(day_dir, zip_path, crawled_chains[chain_day])
 
         logger.info(f"Created archive {zip_path} with data for {chain_day:%Y-%m-%d}")
         print(f"Archive created: {zip_path}")
