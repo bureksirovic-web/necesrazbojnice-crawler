@@ -217,6 +217,24 @@ class ReadOnlyDatabase:
         async with self._connection() as conn:
             return await conn.fetchrow(query, *args)
 
+    async def fetch_in_savepoint(self, query: str, *args: Any) -> list[asyncpg.Record]:
+        """SELECT rows inside a SAVEPOINT on this task's connection.
+
+        #723/#735: under ``SCAN_ALIAS=1`` the product-detail request pins
+        one connection inside a repeatable-read transaction
+        (``snapshot()``); a statement cancelled there by the pool's
+        statement_timeout aborts the WHOLE transaction, so the reads that
+        follow a degraded history read (chain codes, packs) would answer
+        ``InFailedSQLTransactionError`` instead of degrading honestly. In
+        a savepoint the cancellation rolls back to the savepoint only and
+        the enclosing pinned transaction survives; with no enclosing
+        transaction this is an ordinary transaction with the same rows
+        and cancellation semantics.
+        """
+        async with self._connection() as conn:
+            async with conn.transaction():
+                return await conn.fetch(query, *args)
+
     async def fetchval(self, query: str, *args: Any) -> Any:
         async with self._connection() as conn:
             return await conn.fetchval(query, *args)
