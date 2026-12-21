@@ -1,0 +1,74 @@
+#465 Ljekarna Zadar — staging run report (lane qwen-crawler-465, corrected-script rerun)
+
+This report and the generated evidence beside it come from the fresh rerun with the
+corrected scratch_counts.py (lead findings 1-6 fixed: explicit prices/store-ID join gate,
+adapter _csv_link validation for index links, STAVAKA_RE accepting plain integers,
+products.csv distinct-product_id gate, robots/fetch exceptions -> BLOCKED report,
+ruff-formatted with trailing newline).
+
+Provenance: an earlier rerun at 20:31:02-20:33:10 CET (exit 0, same counts) had its
+evidence in /tmp/zadar-465-rerun, which the rig wiped between commands; the definitive
+run below regenerated everything into the workspace. A subsequent attempt at
+20:33:35 CET correctly tripped Gate 1 (nonempty scratch from that aborted attempt) —
+the fail-closed gate demonstrated live.
+
+Pre-network checks (recorded before any request):
+- date: Sun Dec 20 20:33:42 CET 2026 (run window 20:33:42-20:35:31 CET; evening,
+  not 13:00/19:00)
+- DNS ljekarna-zadar.hr: 116.203.33.242 (getent hosts, exit 0; matches the lead's
+  2026-12-20 20:15 CET check)
+
+Robots/delay behaviour (Zadar adapter used unchanged):
+- robots.txt fetched through the adapter's polite client: HTTP 200, "User-agent: * /
+  Allow: /" (body: evidence/zadar-465/robots-live.txt); fetched 3x (adapter
+  _ensure_robots, the evidence capture, and crawl_chain's own _ensure_robots), all
+  200 (evidence/zadar-465/stderr.log: 23 x "200 OK" total for the run).
+- robots checked before the index request and before every branch feed request
+  (adapter gate); an unavailable robots.txt now fails closed in the utility.
+- REQUEST_DELAY = 1.0 s, per-host pacing via BaseCrawler._throttle/_with_retry.
+
+Requested/measured date: 2026-12-20 (requested; the feeds are "latest" so the date
+selects nothing — measured as-is, no step-back). Per-branch publication provenance
+("Objavljeno"): 2026-11-17 on all nine branches (evidence/zadar-465/per-branch.tsv).
+
+Command (repo root, worktree qwen-crawler-465 at 90693502 + lead's uncommitted #465
+inputs), fresh scratch and fresh output location:
+    UV_CACHE_DIR=/tmp/uv-cache-465 uv run --frozen python -B evidence/zadar-465/scratch_counts.py \
+        --scratch .scratch-465-rerun --out .rerun-465-out
+Exit 0 (2026-12-20 20:35:31 CET). Generated evidence copied from .rerun-465-out into
+evidence/zadar-465/ only after the exit-0 gate pass; .scratch-465-rerun and
+.rerun-465-out removed afterwards; nothing scratch committed. Stderr (crawl's own
+logs): evidence/zadar-465/stderr.log.
+
+Per-branch (published Stavaka == raw feed data rows == kept == positive prices, all nine):
+    011 Brodska ljekarna 1   3784   019 Ljekarna Centar 3845   021 Brodska ljekarna 2 2705
+    027 Ljekarna Donat       2968   035 Ljekarna Jadran 3456   051 Ljekarna Varoš     2801
+    060 Ljekarna Preko       1685   078 Ljekarna Bokanjac 2127 094 Ljekarna Dr. E. Andrović 2974
+Full table: evidence/zadar-465/per-branch.tsv.
+
+Joins (evidence/zadar-465/join-report.txt):
+- enrichment: exactly one zadar row per code (ids 10718-10726); raw stores.csv IDs ==
+  the nine codes; no unknown codes in either direction; all nine lat/lon blank (#93 —
+  no exact Nominatim hit; evidence/zadar-465/unresolved.txt, geocode-decisions.md).
+- prices/store: EVERY prices.csv store ID is one of the nine codes (none unknown, none
+  missing); kept per store 011=3784 ... 094=2974 (recorded explicitly).
+- products/prices: products.csv 7350 rows = 7350 distinct product_ids (one row each —
+  the "distinct sifra" count is proven distinct); prices.csv references 7350 distinct
+  product_ids, 0 unknown.
+- count_rows == CrawlResult: (9, 7350, 26345) == (9, 7350, 26345).
+
+Final counts line (evidence/zadar-465/counts.txt):
+n_stores=9 n_products(distinct sifra)=7350 n_prices(rows kept)=26345
+
+Unchanged vs the 2026-12-12 baseline in EXPECTED["zadar"] (9, 7_350, 26_345): daily.py
+keeps its single re-verified comment and CHANGELOG its single #465 bullet, unchanged.
+Repair round 1 (PR #740, nano-gate findings 1-3): scratch_counts.py re-run at the
+repaired head (branch gates extracted as branch_row_gates/product_join_gates;
+gate 8 now requires kept == raw feed rows and positive == kept; gate 10 now
+checks products/prices set equality in BOTH directions). Exit 0, 23 x "200 OK"
+(same request count as the 2026-12-20 run above), counts unchanged:
+n_stores=9 n_products(distinct sifra)=7350 n_prices(rows kept)=26345; all nine
+branches published Stavaka == raw rows == kept == positive. counts.txt,
+per-branch.tsv, join-report.txt, robots-live.txt and stderr.log regenerated
+from this run (join-report.txt now records "0 unused in products.csv");
+.scratch-465-repair/.rerun-465-out removed afterwards, nothing scratch committed.
