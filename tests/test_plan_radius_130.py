@@ -155,7 +155,7 @@ def _price(cp: int, sid: int, eff: float) -> dict[str, Any]:
     return {
         "chain_product_id": cp,
         "store_id": sid,
-        "price_date": dt.date(2026, 12, 6),
+        "price_date": dt.date.today(),
         "eff_price": Decimal(str(eff)),
         "regular_price": Decimal(str(eff)),
         "special_price": None,
@@ -461,6 +461,7 @@ def test_live_storeless_town_gets_plan(client, dbq, slug):
                 AND earth_distance(s.earth_point, ll_to_earth($2, $3)) <= $1
             )
           AND pr.price_date <= CURRENT_DATE
+          AND pr.price_date >= CURRENT_DATE - 7  -- #679: older offers are never ranked
           AND pr.available IS DISTINCT FROM FALSE
         GROUP BY p.ean
         ORDER BY COUNT(DISTINCT pr.store_id) DESC

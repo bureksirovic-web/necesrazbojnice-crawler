@@ -1,7 +1,9 @@
 """Town availability and lexical/fuzzy precedence through the public v2 routes."""
 
 from contextlib import asynccontextmanager
+from datetime import date, datetime
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 from fastapi import FastAPI
@@ -175,12 +177,22 @@ def test_171_fresh_tomatoes_win_candidate_limit_and_price_sort(api, q):
 
 
 def test_171_basket_line_checks_store_price_before_retailer_cap(api, monkeypatch):
+    # Basket lines have no date parameter. Use the same snapshot as _search.
+    class SnapshotDate(date):
+        @classmethod
+        def today(cls):
+            return cls.fromisoformat(DATE)
+
+    monkeypatch.setattr(
+        basket_lines, "dt", SimpleNamespace(date=SnapshotDate, datetime=datetime)
+    )
     monkeypatch.setattr(basket_lines, "MAX_LINE_MATCHES", 1)
     response = api.post(
         "/v2/basket-lines/?town=drenje-2",
         json={"lines": [{"query": "kruh", "amount": 1, "unit": "kg"}]},
     )
     assert response.status_code == 200, response.text
+    assert response.json()["as_of"] == DATE
     [ranked] = response.json()["ranking"]
     assert ranked["total"] == 2.60  # two 500 g packs for a 1 kg line
 

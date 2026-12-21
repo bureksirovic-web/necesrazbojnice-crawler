@@ -11,9 +11,10 @@ import json
 import os
 import subprocess
 import uuid
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime
 
 from scripts.enrich.nightly import (
+    _psql,
     build_scoreboard,
     classify_arrivals,
     load_catalogue_rows,
@@ -89,11 +90,13 @@ def test_arrival_gets_terminal_outcome_within_24h():
     db = f"off_test_arrival_{uuid.uuid4().hex}"
     dsn = _fresh_db(db)
     try:
+        # decided_at uses PostgreSQL now(), independent of the OFF snapshot.
+        run_date = date.fromisoformat(_psql(dsn, "SELECT CURRENT_DATE").strip())
         rows = [
             ("7613287379306", "matched_off"),
             ("4006381333931", "no_source"),
         ]
-        inserted = write_outcomes(dsn, rows, RUN_DATE)
+        inserted = write_outcomes(dsn, rows, run_date)
         assert inserted == 2
 
         r = subprocess.run(
@@ -117,7 +120,7 @@ def test_arrival_gets_terminal_outcome_within_24h():
         assert lines[1] == "7613287379306|matched_off|true|true"
 
         # Rerun: idempotent, zero new rows, outcome never overwritten.
-        again = write_outcomes(dsn, rows + [("7613287379306", "no_source")], RUN_DATE)
+        again = write_outcomes(dsn, rows + [("7613287379306", "no_source")], run_date)
         assert again == 0
         assert load_outcomes(dsn) == {"7613287379306", "4006381333931"}
         r = subprocess.run(

@@ -49,7 +49,7 @@ def _row(chain_product_id: int, store_id: int, eff, **over):
     row = {
         "chain_product_id": chain_product_id,
         "store_id": store_id,
-        "price_date": dt.date(2026, 12, 7),
+        "price_date": dt.date.today(),
         "eff_price": eff,
         "regular_price": eff,
         "special_price": None,
@@ -129,6 +129,10 @@ class _FakeDB:
             if marker in sql:
                 return rows[0] if rows else None
         raise AssertionError(f"unexpected SQL: {sql[:120]!r}")
+
+    async def fetch_in_savepoint(self, sql, *args):
+        # #723/#735: v2 runs the history read in a savepoint; same rows.
+        return await self.fetch(sql, *args)
 
 
 def _scripted_basket_db(price_rows):
@@ -261,7 +265,7 @@ class TestBasketEndpointShapeUnchanged:
             assert item["canonical_pack"] is None
             assert item["price"] == 3.5
             assert item["special_price"] == 3.5
-            assert item["price_date"] == "2026-12-07"
+            assert item["price_date"] == dt.date.today().isoformat()
             assert out["ranking"] == [
                 {
                     "chain": "stu",
