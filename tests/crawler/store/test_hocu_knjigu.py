@@ -229,24 +229,36 @@ def test_index_details_markup(crawler: HocuKnjiguCrawler, monkeypatch):
     monkeypatch.setattr(crawler, "fetch_text", lambda url, **kw: html)
     entries = crawler.get_index(date(2026, 12, 19))
     assert len(entries) == 12
-    assert {code for code, _, _ in entries} == {
-        "P02",
-        "P04",
-        "P05",
-        "P06",
-        "P07",
-        "P08",
-        "P09",
-        "P10",
-        "P11",
-        "P12",
-        "P13",
-        "P14",
+    # Exact code -> URL pairing for every entry (review #737 follow-up):
+    # the codes alone and a common filename suffix do not pin which store
+    # gets which file. URLs read off the evidence page above.
+    assert {code: url for code, _name, url in entries} == {
+        "P02": "https://hocuknjigu.hr/getmedia/8090757f-23c6-48a6-a00d-f8426b7c791f/"
+        "97838993800_PRODAVAONICA_SVETIDUH6_ZAGREB_P02_ROBA_01_20261219_0730.CSV",
+        "P04": "https://hocuknjigu.hr/getmedia/bc9dc159-ad84-4c72-a2be-b665a4582889/"
+        "97838993800_PRODAVAONICA_JANKOMIR33_ZAGREBSUSEDGRAD_P04_ROBA_01_20261219_0730.CSV",
+        "P05": "https://hocuknjigu.hr/getmedia/7667cee6-2a71-4b61-b467-c2697972fa1b/"
+        "97838993800_PRODAVAONICA_SLAVONSKAAVENIJA11D_ZAGREB_P05_ROBA_01_20261219_0730.CSV",
+        "P06": "https://hocuknjigu.hr/getmedia/83752789-11b2-4944-a343-44ea43fe4af1/"
+        "97838993800_PRODAVAONICA_VICEVUKOVA6_ZAGREB_P06_ROBA_01_20261219_0730.CSV",
+        "P07": "https://hocuknjigu.hr/HocuKnjigu/media/Cjenici/cjenici/2026-12-19/"
+        "97838993800_PRODAVAONICA_AVENIJAVHOLJEVCA62_ZAGREBSLOBO%c5%a0TINA_"
+        "P07_ROBA_01_20261219_0730.CSV",
+        "P08": "https://hocuknjigu.hr/HocuKnjigu/media/Cjenici/cjenici/2026-12-19/"
+        "97838993800_PRODAVAONICA_GAJEVA17_VARA%c5%bdDIN_P08_ROBA_01_20261219_0730.CSV",
+        "P09": "https://hocuknjigu.hr/getmedia/493fb3b1-89ce-4cee-b8c9-6cf179fded99/"
+        "97838993800_PRODAVAONICA_JPKAMOVA81A_RIJEKA_P09_ROBA_01_20261219_0730.CSV",
+        "P10": "https://hocuknjigu.hr/getmedia/43bf3785-bc4d-4911-b4b7-500aba3e27bc/"
+        "97838993800_PRODAVAONICA_ULICAAKCIJEMASLENICA1_ZADAR_P10_ROBA_01_20261219_0730.CSV",
+        "P11": "https://hocuknjigu.hr/getmedia/27d96518-c04f-4b43-9e9b-7ab6aae45978/"
+        "97838993800_PRODAVAONICA_PUTBRODARICE6_SPLIT_P11_ROBA_01_20261219_0730.CSV",
+        "P12": "https://hocuknjigu.hr/getmedia/74781f7b-6910-47fb-ad6a-1f72561b6d34/"
+        "97838993800_PRODAVAONICA_VUKOVARSKAULICA207_SPLIT_P12_ROBA_01_20261219_0730.CSV",
+        "P13": "https://hocuknjigu.hr/getmedia/3c61bc3e-6cd0-4bdf-b7e7-4d70f1416fc8/"
+        "97838993800_PRODAVAONICA_STOJA14A_PULA(POLA)_P13_ROBA_01_20261219_0730.CSV",
+        "P14": "https://hocuknjigu.hr/getmedia/98efa99e-bcfc-4a91-aa73-2b373d574225/"
+        "97838993800_PRODAVAONICA_NOVAVES17_ZAGREB_P14_ROBA_01_20261219_0730.CSV",
     }
-    assert all(
-        url.startswith("https://hocuknjigu.hr/") and url.endswith("_20261219_0730.CSV")
-        for _, _, url in entries
-    )
     # The day before is on the page too and must not leak in.
     assert len(crawler.get_index(date(2026, 12, 18))) == 12
     with pytest.raises(ValueError, match="No Hoću knjigu price lists listed"):
@@ -385,92 +397,14 @@ def test_build_store(crawler: HocuKnjiguCrawler):
 # --- Import proof on a scratch DB (never the live cjena DB) ---
 
 
-# CI-mode dedicated admin roles created by _su, per scratch database:
-# database -> (role name, role DSN). Each role owns its scratch database
-# and every object in it, so the admin SQL runs as the dedicated role and
-# never as the CJENA_CI_DSN superuser (review #737).
-_SU_CI_ADMINS: dict[str, tuple[str, str]] = {}
-
-
 def _su(sql: str, database: str) -> str:
-    """Run SQL against a scratch database (same pattern as the sibling
+    """Run SQL as the postgres superuser (same pattern as the sibling
     adapter lanes' scratch import proofs, e.g. tests/crawler/store/
-    test_bauhaus.py).
-
-    Rig mode: sudo -u postgres. CI mode (CJENA_CI_DSN set, the CI-mode
-    pattern of tests/_db_provision.py): a ONE-SHOT superuser bootstrap
-    (CREATE ROLE, ALTER DATABASE OWNER, per-object OWNER transfer,
-    ALTER SCHEMA OWNER) hands the scratch database to a dedicated
-    least-privilege role ``cjena_testadmin_*`` (NOSUPERUSER NOCREATEDB
-    NOCREATEROLE NOBYPASSRLS) that owns the database and everything in
-    it; every admin statement then runs as that role over its own DSN,
-    never as the superuser DSN (review #737)."""
-    import os
-    import secrets
+    test_bauhaus.py)."""
     import subprocess
 
-    admin = os.environ.get("CJENA_CI_DSN", "").strip()
-    if admin:
-        from urllib.parse import urlsplit, urlunsplit
-
-        cached = _SU_CI_ADMINS.get(database)
-        if cached is None:
-            role = f"cjena_testadmin_{os.getpid()}_{secrets.token_hex(4)}"
-            pw = secrets.token_hex(16)
-            parts = urlsplit(admin)
-            boot_dsn = urlunsplit(parts._replace(path=f"/{database}"))
-            boot = [
-                "psql",
-                boot_dsn,
-                "-v",
-                "ON_ERROR_STOP=1",
-                "-tAc",
-                f"CREATE ROLE {role} LOGIN PASSWORD '{pw}' NOSUPERUSER "
-                f"NOCREATEDB NOCREATEROLE NOBYPASSRLS",
-                "-tAc",
-                f"ALTER DATABASE {database} OWNER TO {role}",
-                "-tAc",
-                # Transfer every public/cjena-schema object (tables,
-                # sequences, views, indexes, types) to the dedicated role
-                # so it can GRANT on them as owner; system catalogs stay
-                # with the bootstrap user (REASSIGN OWNED would choke on
-                # those).
-                f"DO $$ DECLARE r record; BEGIN FOR r IN "
-                f"SELECT c.relname, n.nspname, CASE c.relkind "
-                f"WHEN 'S' THEN 'SEQUENCE' WHEN 'v' THEN 'VIEW' "
-                f"WHEN 'm' THEN 'MATERIALIZED VIEW' WHEN 'i' THEN 'INDEX' "
-                f"WHEN 'f' THEN 'FOREIGN TABLE' WHEN 'C' THEN 'TYPE' "
-                f"ELSE 'TABLE' END AS kind FROM pg_class c "
-                f"JOIN pg_namespace n ON n.oid = c.relnamespace "
-                f"WHERE n.nspname IN ('public', 'cjena') "
-                # Owned (serial) sequences transfer with their table; a
-                # separate ALTER SEQUENCE on them is refused.
-                f"AND (c.relkind <> 'S' OR NOT EXISTS ("
-                f"SELECT 1 FROM pg_depend d WHERE d.objid = c.oid "
-                f"AND d.classid = 'pg_class'::regclass AND d.deptype = 'a'"
-                f")) LOOP EXECUTE format("
-                f"'ALTER %s %I.%I OWNER TO {role}', r.kind, "
-                f"r.nspname, r.relname); "
-                f"END LOOP; END $$; "
-                f"ALTER SCHEMA public OWNER TO {role}; "
-                # psql.sql may already have created the cjena schema
-                # (owned by the bootstrap user); the dedicated role needs
-                # CREATE on it for the fold_runs mirror.
-                f"DO $$ BEGIN IF EXISTS (SELECT 1 FROM pg_namespace "
-                f"WHERE nspname = 'cjena') THEN EXECUTE "
-                f"format('ALTER SCHEMA cjena OWNER TO {role}'); "
-                f"END IF; END $$",
-            ]
-            r = subprocess.run(boot, capture_output=True, text=True, timeout=120)
-            if r.returncode != 0:
-                raise RuntimeError(f"psql bootstrap failed: {r.stderr.strip()}")
-            host = parts.hostname or "localhost"
-            port = parts.port or 5432
-            cached = (role, f"postgresql://{role}:{pw}@{host}:{port}/{database}")
-            _SU_CI_ADMINS[database] = cached
-        cmd = ["psql", cached[1], "-v", "ON_ERROR_STOP=1", "-tAc", sql]
-    else:
-        cmd = [
+    r = subprocess.run(
+        [
             "sudo",
             "-n",
             "-u",
@@ -482,9 +416,7 @@ def _su(sql: str, database: str) -> str:
             "ON_ERROR_STOP=1",
             "-tAc",
             sql,
-        ]
-    r = subprocess.run(
-        cmd,
+        ],
         capture_output=True,
         text=True,
         timeout=120,
@@ -492,36 +424,6 @@ def _su(sql: str, database: str) -> str:
     if r.returncode != 0:
         raise RuntimeError(f"psql failed: {r.stderr.strip()}")
     return r.stdout.strip()
-
-
-def _drop_ci_admin_roles() -> None:
-    """Best-effort cleanup for CI mode: drop the per-run
-    ``cjena_testadmin_*`` roles this process created (the rig sudo path
-    creates none). Runs against the maintenance database so it still
-    works after the scratch database is gone."""
-    import os
-    import subprocess
-    from urllib.parse import urlsplit, urlunsplit
-
-    admin = os.environ.get("CJENA_CI_DSN", "").strip()
-    if not admin:
-        return
-    maint = urlunsplit(urlsplit(admin)._replace(path="/postgres"))
-    pattern = f"cjena_testadmin_{os.getpid()}_%"
-
-    def _run(sql: str) -> str:
-        r = subprocess.run(
-            ["psql", maint, "-v", "ON_ERROR_STOP=1", "-tAc", sql],
-            capture_output=True,
-            text=True,
-            timeout=30,
-        )
-        return r.stdout if r.returncode == 0 else ""
-
-    for role in _run(
-        f"SELECT rolname FROM pg_roles WHERE rolname LIKE '{pattern}'"
-    ).split():
-        _run(f"DROP ROLE IF EXISTS {role}")
 
 
 def test_import_into_scratch_db(tmp_path, crawler, monkeypatch):
@@ -644,43 +546,3 @@ def test_import_into_scratch_db(tmp_path, crawler, monkeypatch):
         assert n_fresh == 1
     finally:
         deprovision(prov)
-        _drop_ci_admin_roles()
-
-
-def test_su_ci_mode_runs_as_dedicated_nonsuperuser_role():
-    """Review #737: with CJENA_CI_DSN set, _su must not hand the test a
-    superuser psql connection for the scratch-import admin SQL. After the
-    one-shot bootstrap it must run as a dedicated least-privilege role
-    that owns the scratch database."""
-    import os
-
-    from tests._db_provision import (
-        deprovision,
-        provision_scratch,
-        require_local_postgres,
-    )
-
-    if not os.environ.get("CJENA_CI_DSN", "").strip():
-        pytest.skip(
-            "CJENA_CI_DSN unset — the rig sudo -u postgres branch covers the other path"
-        )
-    require_local_postgres()
-
-    prov = provision_scratch(with_schema=True)
-    try:
-        out = _su(
-            "SELECT current_user || '|' || "
-            "(SELECT rolsuper::text FROM pg_roles "
-            "WHERE rolname = current_user)",
-            prov.database,
-        )
-        user, is_superuser = out.split("|")
-        assert user.startswith("cjena_testadmin_"), (
-            f"_su ran the admin SQL as {user!r} via the superuser DSN "
-            "passthrough, not as the dedicated test role"
-        )
-        # boolean::text is 'f'/'t' on old servers, 'false'/'true' on new.
-        assert is_superuser in ("f", "false"), "dedicated role must not be superuser"
-    finally:
-        deprovision(prov)
-        _drop_ci_admin_roles()
