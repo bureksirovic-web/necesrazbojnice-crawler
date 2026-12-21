@@ -30,7 +30,9 @@ EVIDENCE = Path(__file__).resolve().parents[3] / "evidence" / "adapter-hocu-knji
 
 P04_FIXTURE = FIXTURES / "hocu_knjigu_p04_20261201_leading.csv"
 P11_FIXTURE = FIXTURES / "hocu_knjigu_p11_20261207_leading.csv"
+NEW_FIXTURE = FIXTURES / "hocu_knjigu_p07_20261219_newformat.csv"
 INDEX_EVIDENCE = EVIDENCE / "cjenici_index_20261208.html"
+INDEX_NEW = EVIDENCE / "cjenici_index_20261220_details.html"
 
 
 def load_fixture(path: Path) -> str:
@@ -136,6 +138,163 @@ def test_keep_row_skips_nameless_placeholder(crawler: HocuKnjiguCrawler):
     assert crawler.keep_row({"Naziv proizvoda": "Boka", "Šifra artikla": "1"}) is True
 
 
+def test_keep_row_new_format(crawler: HocuKnjiguCrawler):
+    # The 2026-12-19 files renamed the columns and the placeholder row:
+    # the placeholder keeps Šifra 100000 but its name is no longer
+    # whitespace (measured 2026-12-20: "tian"), so the Šifra identifies it.
+    assert crawler.keep_row({"Naziv robe": "   ", "Šifra robe": "100000"}) is False
+    assert crawler.keep_row({"Naziv robe": "tian", "Šifra robe": "100000"}) is False
+    assert (
+        crawler.keep_row({"Naziv robe": "Boka Kotorska", "Šifra robe": "100001"})
+        is True
+    )
+
+
+def test_keep_row_padded_placeholder(crawler: HocuKnjiguCrawler):
+    # The base parser strips product_id before barcode synthesis
+    # (base.py _field_specs), so keep_row must compare the STRIPPED Šifra:
+    # a padded "100000 " otherwise passes the guard and the "tian"
+    # placeholder (5,31) is imported as a product with the synthesized
+    # barcode hocu_knjigu:100000.
+    assert crawler.keep_row({"Naziv robe": "tian", "Šifra robe": "100000 "}) is False
+    assert crawler.keep_row({"Naziv robe": "tian", "Šifra artikla": " 100000"}) is False
+    # A padded real ID is not the placeholder.
+    assert crawler.keep_row({"Naziv robe": "Boka", "Šifra robe": "100001 "}) is True
+
+
+def test_padded_placeholder_row_not_parsed(crawler: HocuKnjiguCrawler):
+    # End-to-end: padding the placeholder row's Šifra in the real new-format
+    # fixture must not add the "tian" row to the parsed products.
+    text = load_fixture(NEW_FIXTURE)
+    header, *rows = text.splitlines()
+    columns = header.split(";")
+    sifra_at = columns.index("Šifra robe")
+    padded = rows[0].split(";")
+    padded[sifra_at] = f"{padded[sifra_at]} "
+    rows[0] = ";".join(padded)
+    products = crawler.parse_csv("\n".join([header, *rows]), delimiter=";")
+    assert len(products) == 152
+    assert all(p.product != "tian" for p in products)
+
+
+def test_parse_new_format_fixture(crawler: HocuKnjiguCrawler):
+    """The 2026-12-19 format: renamed columns, Bazna cijena, no Dostupnost.
+
+    Fixture: leading 150 rows of the live P07 file of 2026-12-19 (fetched
+    2026-12-20) plus its first three DA rows from further down the file.
+    """
+    products = crawler.parse_csv(load_fixture(NEW_FIXTURE), delimiter=";")
+
+    # 153 data rows minus the Šifra-100000 placeholder row.
+    assert len(products) == 152
+
+    first = products[0]
+    assert first.product_id == "100001"
+    assert first.product == "Boka Kotorska od kampanela do kampanela !!"
+    assert first.price == Decimal("35.84")
+    assert first.barcode == "9789531743983"
+    assert first.unit == "KOM"
+    # On a NE row the new "Bazna cijena" equals the published price.
+    assert first.anchor_price == Decimal("35.84")
+    # The new format publishes no availability column.
+    assert first.available is None
+    # "Cijena za jedinicu mjere" is empty on every row of the fixture
+    # (measured), so unit_price must equal the published price.
+    for product in products:
+        assert product.unit_price == product.price
+
+    da = [p for p in products if p.special_price is not None]
+    assert len(da) == 3
+    # As before: on a DA row the published price IS the sale price.
+    assert all(p.special_price == p.price for p in da)
+    # The exact published DA prices, so an incorrect price mapping fails.
+    assert [p.price for p in da] == [
+        Decimal("6.37"),
+        Decimal("1.22"),
+        Decimal("5.04"),
+    ]
+    # "Bazna cijena" carries the pre-sale price on DA rows.
+    assert [p.anchor_price for p in da] == [
+        Decimal("10.62"),
+        Decimal("6.09"),
+        Decimal("25.20"),
+    ]
+
+
+def test_index_details_markup(crawler: HocuKnjiguCrawler, monkeypatch):
+    # The redesigned index (measured 2026-12-20) puts the day id on the
+    # <h2> inside a <details>, not on a section[aria-labelledby]. The
+    # evidence page carries the full blocks of 2026-12-19 and 2026-12-18.
+    html = INDEX_NEW.read_text(encoding="utf-8")
+    monkeypatch.setattr(crawler, "fetch_text", lambda url, **kw: html)
+    entries = crawler.get_index(date(2026, 12, 19))
+    assert len(entries) == 12
+    # Exact code -> URL pairing for every entry (review #737 follow-up):
+    # the codes alone and a common filename suffix do not pin which store
+    # gets which file. URLs read off the evidence page above.
+    assert {code: url for code, _name, url in entries} == {
+        "P02": "https://hocuknjigu.hr/getmedia/8090757f-23c6-48a6-a00d-f8426b7c791f/"
+        "97838993800_PRODAVAONICA_SVETIDUH6_ZAGREB_P02_ROBA_01_20261219_0730.CSV",
+        "P04": "https://hocuknjigu.hr/getmedia/bc9dc159-ad84-4c72-a2be-b665a4582889/"
+        "97838993800_PRODAVAONICA_JANKOMIR33_ZAGREBSUSEDGRAD_P04_ROBA_01_20261219_0730.CSV",
+        "P05": "https://hocuknjigu.hr/getmedia/7667cee6-2a71-4b61-b467-c2697972fa1b/"
+        "97838993800_PRODAVAONICA_SLAVONSKAAVENIJA11D_ZAGREB_P05_ROBA_01_20261219_0730.CSV",
+        "P06": "https://hocuknjigu.hr/getmedia/83752789-11b2-4944-a343-44ea43fe4af1/"
+        "97838993800_PRODAVAONICA_VICEVUKOVA6_ZAGREB_P06_ROBA_01_20261219_0730.CSV",
+        "P07": "https://hocuknjigu.hr/HocuKnjigu/media/Cjenici/cjenici/2026-12-19/"
+        "97838993800_PRODAVAONICA_AVENIJAVHOLJEVCA62_ZAGREBSLOBO%c5%a0TINA_"
+        "P07_ROBA_01_20261219_0730.CSV",
+        "P08": "https://hocuknjigu.hr/HocuKnjigu/media/Cjenici/cjenici/2026-12-19/"
+        "97838993800_PRODAVAONICA_GAJEVA17_VARA%c5%bdDIN_P08_ROBA_01_20261219_0730.CSV",
+        "P09": "https://hocuknjigu.hr/getmedia/493fb3b1-89ce-4cee-b8c9-6cf179fded99/"
+        "97838993800_PRODAVAONICA_JPKAMOVA81A_RIJEKA_P09_ROBA_01_20261219_0730.CSV",
+        "P10": "https://hocuknjigu.hr/getmedia/43bf3785-bc4d-4911-b4b7-500aba3e27bc/"
+        "97838993800_PRODAVAONICA_ULICAAKCIJEMASLENICA1_ZADAR_P10_ROBA_01_20261219_0730.CSV",
+        "P11": "https://hocuknjigu.hr/getmedia/27d96518-c04f-4b43-9e9b-7ab6aae45978/"
+        "97838993800_PRODAVAONICA_PUTBRODARICE6_SPLIT_P11_ROBA_01_20261219_0730.CSV",
+        "P12": "https://hocuknjigu.hr/getmedia/74781f7b-6910-47fb-ad6a-1f72561b6d34/"
+        "97838993800_PRODAVAONICA_VUKOVARSKAULICA207_SPLIT_P12_ROBA_01_20261219_0730.CSV",
+        "P13": "https://hocuknjigu.hr/getmedia/3c61bc3e-6cd0-4bdf-b7e7-4d70f1416fc8/"
+        "97838993800_PRODAVAONICA_STOJA14A_PULA(POLA)_P13_ROBA_01_20261219_0730.CSV",
+        "P14": "https://hocuknjigu.hr/getmedia/98efa99e-bcfc-4a91-aa73-2b373d574225/"
+        "97838993800_PRODAVAONICA_NOVAVES17_ZAGREB_P14_ROBA_01_20261219_0730.CSV",
+    }
+    # The day before is on the page too and must not leak in.
+    assert len(crawler.get_index(date(2026, 12, 18))) == 12
+    with pytest.raises(ValueError, match="No Hoću knjigu price lists listed"):
+        crawler.get_index(date(2026, 12, 20))
+
+
+def test_index_link_scoped_to_store_block(crawler: HocuKnjiguCrawler, monkeypatch):
+    # A store block without an anchor must not borrow the NEXT block's CSV
+    # URL: find_next("a") scans the rest of the document, so P07 would be
+    # assigned P08's file and get_store_prices would give P08's prices to
+    # P07. Blocks are the per-store <div> wrappers of the evidence page.
+    html = (
+        "<html><body><details><summary>"
+        '<h2 id="day-20261219">2026-12-19</h2></summary><div>'
+        '<div class="py-4">'
+        "<h3>PRODAVAONICA: AVENIJAVHOLJEVCA62, "
+        "ZAGREBSLOBO&#x160;TINA (P07)</h3>"
+        "<ul><li><span>P07_ROBA_01_20261219_0730.CSV</span></li></ul>"
+        "</div>"
+        '<div class="py-4">'
+        "<h3>PRODAVAONICA: GAJEVA17, VARA&#x17D;DIN (P08)</h3>"
+        '<ul><li><a href="/HocuKnjigu/media/Cjenici/cjenici/2026-12-19/'
+        'P08_ROBA_01_20261219_0730.CSV">Preuzmi CSV</a></li></ul>'
+        "</div>"
+        "</div></details></body></html>"
+    )
+    monkeypatch.setattr(crawler, "fetch_text", lambda url, **kw: html)
+    entries = crawler.get_index(date(2026, 12, 19))
+    # P07 (no anchor in its own block) is skipped, not given P08's URL.
+    assert [code for code, _, _ in entries] == ["P08"]
+    assert entries[0][2] == (
+        "https://hocuknjigu.hr/HocuKnjigu/media/Cjenici/cjenici/"
+        "2026-12-19/P08_ROBA_01_20261219_0730.CSV"
+    )
+
+
 def test_barcode_fallback_for_unnamed_barcode_rows(crawler: HocuKnjiguCrawler):
     # A named row with an empty barcode gets "hocu_knjigu:<product_id>".
     # The full files have 4 such rows (measured), e.g. "Poklon bon Hoću
@@ -150,6 +309,31 @@ def test_barcode_fallback_for_unnamed_barcode_rows(crawler: HocuKnjiguCrawler):
     )
     products = crawler.parse_csv("\n".join([header, *rows]), delimiter=";")
     assert products[0].barcode == f"hocu_knjigu:{products[0].product_id}"
+
+
+def test_barcode_falls_back_to_ean_barkod(crawler: HocuKnjiguCrawler):
+    # From the 2026-12-19 files on, the CSV carries BOTH "Barkod" and
+    # "EAN barkod"; a row may leave "Barkod" empty with the barcode in
+    # "EAN barkod". The base parser stops at the first present column name,
+    # so the adapter coalesces per row. Row shaped like the new-format file.
+    row = {
+        "Naziv robe": "Boka Kotorska od kampanela do kampanela !!",
+        "Šifra robe": "100001",
+        "Marka robe": "AGM d.o.o.",
+        "Neto količina": "",
+        "Jedinica mjere": "KOM",
+        "Maloprodajna cijena": "35,84",
+        "Posebni oblik prodaje": "NE",
+        "Cijena za jedinicu mjere": "",
+        "Barkod": "",
+        "EAN barkod": "9789531743983",
+        "Bazna cijena": "35,84",
+    }
+    header = ";".join(row)
+    values = ";".join(str(v) for v in row.values())
+    products = crawler.parse_csv(f"{header}\n{values}\n", delimiter=";")
+    assert len(products) == 1
+    assert products[0].barcode == "9789531743983"
 
 
 def test_missing_required_column_abandons_file(crawler: HocuKnjiguCrawler):
