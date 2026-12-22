@@ -456,7 +456,15 @@ jobs:
           # silent pass. Pinned pip-audit version = the one cjena-hr validated
           # locally (2.10.1); pyproject.toml declares the same floor as a dev
           # dependency (issue #42).
-          uvx pip-audit==2.10.1 -r requirements-audit.txt --strict
+          # --ignore-vuln is ID-scoped, not a blanket pass. GHSA-rr9w-vmjp-9cg9
+          # (CVE-2026-137940, pillow ImageMath INT32_MIN / -1 hardware divide
+          # trap on a crafted mode-I TIFF): affects pillow <= 13.0.0, and
+          # 13.0.0 is the newest release on PyPI — the advisory publishes no
+          # fix version, so there is nothing to upgrade to. The crawler never
+          # runs ImageMath divide/modulo on mode-I images. Remove this flag
+          # when a fixed pillow ships (then `uv lock --upgrade-package pillow`).
+          uvx pip-audit==2.10.1 -r requirements-audit.txt --strict \
+            --ignore-vuln GHSA-rr9w-vmjp-9cg9
 
   scan-resolver:
     runs-on: ubuntu-24.04
