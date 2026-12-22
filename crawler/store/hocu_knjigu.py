@@ -243,7 +243,7 @@ class HocuKnjiguCrawler(BaseCrawler):
             # The code is a filename token: "_<code>_" inside the name, or
             # "<code>_" at the start of the file name itself.
             file_name = url.rsplit("/", 1)[-1]
-            if f"_{m['code']}_" not in url and not file_name.startswith(
+            if f"_{m['code']}_" not in file_name and not file_name.startswith(
                 f"{m['code']}_"
             ):
                 logger.warning(

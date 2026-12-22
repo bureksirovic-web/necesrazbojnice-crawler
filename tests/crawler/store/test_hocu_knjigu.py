@@ -365,6 +365,35 @@ def test_index_guard_skips_block_whose_link_has_foreign_store_code(
     assert [code for code, _, _ in entries] == ["P08"]
 
 
+def test_index_guard_checks_file_name_not_url_path(
+    crawler: HocuKnjiguCrawler, monkeypatch
+):
+    # Review #763 round 1: the guard checks the FILE NAME for _<code>_,
+    # not the whole URL. A P07 block whose link runs through a _P07_
+    # directory path to a P08 file must be skipped, not import P08's
+    # prices as P07.
+    html = (
+        "<html><body><details><summary>"
+        '<h2 id="day-20261219">2026-12-19</h2></summary><div>'
+        '<div class="py-4">'
+        "<h3>PRODAVAONICA: AVENIJAVHOLJEVCA62, "
+        "ZAGREBSLOBO&#x160;TINA (P07)</h3>"
+        '<ul><li><a href="/HocuKnjigu/media/Cjenici/_P07_/2026-12-19/'
+        'P08_ROBA_01_20261219_0730.CSV">Preuzmi CSV</a></li></ul>'
+        "</div>"
+        '<div class="py-4">'
+        "<h3>PRODAVAONICA: GAJEVA17, VARA&#x17D;DIN (P08)</h3>"
+        '<ul><li><a href="/HocuKnjigu/media/Cjenici/cjenici/2026-12-19/'
+        'P08_ROBA_01_20261219_0730.CSV">Preuzmi CSV</a></li></ul>'
+        "</div>"
+        "</div></details></body></html>"
+    )
+    monkeypatch.setattr(crawler, "fetch_text", lambda url, **kw: html)
+    entries = crawler.get_index(date(2026, 12, 19))
+    # P07 is skipped: _P07_ is only in the directory path, its FILE is P08's.
+    assert [code for code, _, _ in entries] == ["P08"]
+
+
 def test_barcode_fallback_for_unnamed_barcode_rows(crawler: HocuKnjiguCrawler):
     # A named row with an empty barcode gets "hocu_knjigu:<product_id>".
     # The full files have 4 such rows (measured), e.g. "Poklon bon Hoću
