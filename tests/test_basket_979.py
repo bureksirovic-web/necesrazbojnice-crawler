@@ -16,7 +16,7 @@ def scoped_query(monkeypatch):
     queries = []
 
     class RecordingDB:
-        async def fetch(self, sql, *args):
+        async def fetch(self, sql, *args, set_config=()):
             queries.append((sql, args))
             return []
 

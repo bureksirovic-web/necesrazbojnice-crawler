@@ -25,6 +25,7 @@ from pydantic import BaseModel, Field, model_validator
 from common.barcodes import global_ean_key, normalize_barcode
 from service import lemma_lookup as _lemma_lookup
 from service.chain_names import chain_display_name
+from service.config import settings
 from service.leaf_units import leaf_default_unit
 from service.listing_queries import PRODUCE_TERMS
 from service.listing_queries import fold_name as _fold
@@ -51,6 +52,18 @@ MAX_LINE_QTY = 999
 MAX_LINE_AMOUNT = Decimal(999)
 #: Match candidates fetched per query line (per retailer).
 MAX_LINE_MATCHES = 48
+#: RC4-T7 (#288): ONE overall per-request read budget for the whole
+#: basket-lines read phase (sized by RC4-T0, hr#1338: 5000 ms), the
+#: matching per-statement statement_timeout override on the direct
+#: fetches, and the Retry-After hint carried by the timeout 503.
+#: PR #742 round 3 (reviewer ruling 21.12): the budget is ONE setting,
+#: V2_BASKET_LINES_READ_BUDGET_MS (service/config.py, next to the other
+#: read limits); the production default stays 5000 ms. The test session
+#: raises it in tests/conftest.py so the heavy cart tests measure
+#: correctness, not machine speed.
+_BASKET_LINES_BUDGET_S = settings.v2_basket_lines_read_budget_ms / 1000.0
+_BASKET_LINES_STATEMENT_TIMEOUT_MS = "5000"
+_BASKET_LINES_RETRY_AFTER_SECONDS = "2"
 #: At most 3 suggestions per ambiguous line (contract).
 MAX_SUGGESTIONS = 3
 #: F8 familiarity threshold (issue #147): saving >= max(€2.00, 5 % of best single).
@@ -1228,7 +1241,9 @@ async def _line_listing_data(
 
     ids = [pid for pid, _ in matched]
     product_rows = await db.fetch(
-        "SELECT id, ean FROM public.products WHERE id = ANY($1::int[])", ids
+        "SELECT id, ean FROM public.products WHERE id = ANY($1::int[])",
+        ids,
+        set_config=[("statement_timeout", _BASKET_LINES_STATEMENT_TIMEOUT_MS)],
     )
     product_by_id = {r["id"]: dict(r) for r in product_rows}
     cp_rows = await db.fetch(
@@ -1240,6 +1255,7 @@ async def _line_listing_data(
         """,
         ids,
         chain_ids,
+        set_config=[("statement_timeout", _BASKET_LINES_STATEMENT_TIMEOUT_MS)],
     )
     requested_family = _requested_family(line)
     # An abbreviated listing can omit the chocolate marker entirely. Use
@@ -1279,6 +1295,7 @@ async def _line_listing_data(
             "SELECT chain_product_id, lemma FROM public.product_name_lemmas "
             "WHERE chain_product_id = ANY($1::int[])",
             list(cp_by_id),
+            set_config=[("statement_timeout", _BASKET_LINES_STATEMENT_TIMEOUT_MS)],
         )
         for r in lemma_rows:
             lemmas_by_cp.setdefault(int(r["chain_product_id"]), set()).add(
@@ -1751,6 +1768,7 @@ async def _ean_line_prices(
         "SELECT id, ean, brand, name, quantity, unit FROM public.products "
         "WHERE ean = ANY($1::text[])",
         [line.ean],
+        set_config=[("statement_timeout", _BASKET_LINES_STATEMENT_TIMEOUT_MS)],
     )
     if not prod_rows:
         return out, False, RetailEligibility(today)
@@ -1762,6 +1780,7 @@ async def _ean_line_prices(
         WHERE product_id = ANY($1::int[])
         """,
         [product["id"]],
+        set_config=[("statement_timeout", _BASKET_LINES_STATEMENT_TIMEOUT_MS)],
     )
     cp_rows = [dict(r) for r in cp_rows]
     if not cp_rows:
@@ -2014,115 +2033,140 @@ async def basket_lines_response(
     except LineValidationError as exc:
         raise HTTPException(status_code=422, detail=exc.errors) from exc
 
-    town_row = await v2mod._resolve_town(town)
-    if town_row is None:
-        raise HTTPException(status_code=404, detail=f"Town '{town}' not found")
-
-    stores = await _resolve_stores(town, town_row, radius_km)
-    store_ids = [s["store_id"] for s in stores]
-    chain_by_store = {s["store_id"]: s["chain_code"] for s in stores}
-    chain_ids = sorted({s["chain_id"] for s in stores if "chain_id" in s})
-    today = dt.date.today()
-    # #608 (GOAL F3): ONE chain_data_date probe for the whole request — the
-    # chains' newest accepted price dates, null per line when it fails.
-    chain_data_dates = await _chain_data_dates(chain_ids)
-
-    query_lines = [ql for ql in parsed if isinstance(ql, QueryLine)]
-    ean_lines = [el for el in parsed if isinstance(el, EanLine)]
-
-    # Repeated entries still get their own output line. Share their reads and
-    # leave room in the pool for concurrent requests to other endpoints.
-    slots = asyncio.Semaphore(4)
-    query_keys = [(line.query, line.amount, line.unit) for line in query_lines]
-    ean_keys = [(line.ean, line.qty) for line in ean_lines]
-
-    facts_on = _facts_enabled()
-
-    async def query_result(line: QueryLine):
-        async with slots:
-            return await _line_listing_data(
-                line, store_ids, chain_ids, today, want_lemmas=facts_on
-            )
-
-    async def ean_result(line: EanLine):
-        async with slots:
-            return await _ean_line_prices(line, store_ids, today, chain_by_store)
-
+    # RC4-T7 (#288, Astra E amendment): ONE overall per-request read budget
+    # for the whole read phase — town/stores/dates probes, the per-line
+    # TaskGroup reads, the #680 reviewed-pack (offer-eligibility) read, the
+    # bulk facts read and the nearby fallback. The v2 helpers
+    # (_search_matched_product_ids, _latest_prices, _reviewed_packs/pack_for)
+    # keep the pool's 2 s default; the direct fetches in _line_listing_data/
+    # _ean_line_prices carry a per-statement 5 s override.
     try:
-        # TaskGroup cancels pending reads if one statement times out.
-        async with asyncio.TaskGroup() as group:
-            query_tasks = {
-                key: group.create_task(query_result(line))
-                for key, line in dict(zip(query_keys, query_lines)).items()
+        async with asyncio.timeout(_BASKET_LINES_BUDGET_S):
+            town_row = await v2mod._resolve_town(town)
+            if town_row is None:
+                raise HTTPException(status_code=404, detail=f"Town '{town}' not found")
+
+            stores = await _resolve_stores(town, town_row, radius_km)
+            store_ids = [s["store_id"] for s in stores]
+            chain_by_store = {s["store_id"]: s["chain_code"] for s in stores}
+            chain_ids = sorted({s["chain_id"] for s in stores if "chain_id" in s})
+            today = dt.date.today()
+            # #608 (GOAL F3): ONE chain_data_date probe for the whole request — the
+            # chains' newest accepted price dates, null per line when it fails.
+            chain_data_dates = await _chain_data_dates(chain_ids)
+
+            query_lines = [ql for ql in parsed if isinstance(ql, QueryLine)]
+            ean_lines = [el for el in parsed if isinstance(el, EanLine)]
+
+            # Repeated entries still get their own output line. Share their reads and
+            # leave room in the pool for concurrent requests to other endpoints.
+            slots = asyncio.Semaphore(4)
+            query_keys = [(line.query, line.amount, line.unit) for line in query_lines]
+            ean_keys = [(line.ean, line.qty) for line in ean_lines]
+
+            facts_on = _facts_enabled()
+
+            async def query_result(line: QueryLine):
+                async with slots:
+                    return await _line_listing_data(
+                        line, store_ids, chain_ids, today, want_lemmas=facts_on
+                    )
+
+            async def ean_result(line: EanLine):
+                async with slots:
+                    return await _ean_line_prices(
+                        line, store_ids, today, chain_by_store
+                    )
+
+            try:
+                # TaskGroup cancels pending reads if one statement times out.
+                async with asyncio.TaskGroup() as group:
+                    query_tasks = {
+                        key: group.create_task(query_result(line))
+                        for key, line in dict(zip(query_keys, query_lines)).items()
+                    }
+                    ean_tasks = {
+                        key: group.create_task(ean_result(line))
+                        for key, line in dict(zip(ean_keys, ean_lines)).items()
+                    }
+            except ExceptionGroup as exc:
+                if exc.split(QueryCanceledError)[1] is None:
+                    raise HTTPException(
+                        status_code=503,
+                        detail="Basket comparison timed out",
+                        headers={"Retry-After": _BASKET_LINES_RETRY_AFTER_SECONDS},
+                    ) from exc
+                raise
+
+            data_by_key: dict[tuple[Any, ...], dict[str, Any]] = {
+                key: data
+                for key, task in query_tasks.items()
+                if (data := task.result()) is not None
             }
-            ean_tasks = {
-                key: group.create_task(ean_result(line))
-                for key, line in dict(zip(ean_keys, ean_lines)).items()
-            }
-    except ExceptionGroup as exc:
-        if exc.split(QueryCanceledError)[1] is None:
-            raise HTTPException(
-                status_code=503, detail="Basket comparison timed out"
-            ) from exc
-        raise
+            # Reviewed wholesale cases are ineligible even without facts-based ranking.
+            cp_ids = {cid for data in data_by_key.values() for cid in data["cp_by_id"]}
+            packs_by_cp = await v2mod._reviewed_packs(sorted(cp_ids))
+            if facts_on and data_by_key:
+                facts_ctx = await _bulk_facts_context(
+                    query_lines, data_by_key, v2mod._v2db()
+                )
+                for data in data_by_key.values():
+                    data["facts_ctx"] = facts_ctx
+            candidates_by_line: dict[int, dict[int, _Candidate]] = {}
+            suggestions_by_line: dict[int, list[dict[str, Any]]] = {}
+            ineligible_by_line: dict[int, dict[int, dict[str, Any]]] = {}
+            for line, key in zip(query_lines, query_keys):
+                data = data_by_key.get(key)
+                if data is None:
+                    candidates_by_line[line.index] = {}
+                    suggestions_by_line[line.index] = []
+                    ineligible_by_line[line.index] = {}
+                    continue
+                (
+                    candidates_by_line[line.index],
+                    suggestions_by_line[line.index],
+                    ineligible_by_line[line.index],
+                ) = _evaluate_line_candidates(line, packs_by_cp, chain_by_store, data)
 
-    data_by_key: dict[tuple[Any, ...], dict[str, Any]] = {
-        key: data
-        for key, task in query_tasks.items()
-        if (data := task.result()) is not None
-    }
-    # Reviewed wholesale cases are ineligible even without facts-based ranking.
-    cp_ids = {cid for data in data_by_key.values() for cid in data["cp_by_id"]}
-    packs_by_cp = await v2mod._reviewed_packs(sorted(cp_ids))
-    if facts_on and data_by_key:
-        facts_ctx = await _bulk_facts_context(query_lines, data_by_key, v2mod._v2db())
-        for data in data_by_key.values():
-            data["facts_ctx"] = facts_ctx
-    candidates_by_line: dict[int, dict[int, _Candidate]] = {}
-    suggestions_by_line: dict[int, list[dict[str, Any]]] = {}
-    ineligible_by_line: dict[int, dict[int, dict[str, Any]]] = {}
-    for line, key in zip(query_lines, query_keys):
-        data = data_by_key.get(key)
-        if data is None:
-            candidates_by_line[line.index] = {}
-            suggestions_by_line[line.index] = []
-            ineligible_by_line[line.index] = {}
-            continue
-        (
-            candidates_by_line[line.index],
-            suggestions_by_line[line.index],
-            ineligible_by_line[line.index],
-        ) = _evaluate_line_candidates(line, packs_by_cp, chain_by_store, data)
+            ean_by_line: dict[int, dict[int, dict[str, Any]]] = {}
+            unknown_eans: list[str] = []
+            # cjena-crawler#275: EAN lines with no in-scope price get a per-line
+            # `nearby` suggestion (Astra B5: the nearby store is NOT added to the
+            # list's store set; store set, totals and ranking stay unchanged).
+            unresolved_listings: dict[str, RetailEligibility] = {}
+            # Per-LINE membership of the fallback input (PR #362 round-2 finding 1):
+            # the lookup is keyed by EAN and shared by duplicate lines, but EVERY
+            # unresolved line index is recorded so each one serializes the offer
+            # independently below — a shared lookup must never collapse duplicate
+            # lines into a single suggestion.
+            unresolved_line_indexes: set[int] = set()
+            for line, key in zip(ean_lines, ean_keys):
+                result, found, eligibility = ean_tasks[key].result()
+                ean_by_line[line.index] = result
+                if not found:
+                    unknown_eans.append(line.ean)
+                elif result and all(hit["chosen"] is None for hit in result.values()):
+                    # Every unresolved EAN enters the fallback input — including a
+                    # known product with no catalog listings, whose empty id list is
+                    # the honest "nothing to scan" answer (PR #362 finding 1; the
+                    # requirement is documented at the ``not cp_rows`` branch above).
+                    unresolved_line_indexes.add(line.index)
+                    unresolved_listings.setdefault(line.ean, eligibility)
 
-    ean_by_line: dict[int, dict[int, dict[str, Any]]] = {}
-    unknown_eans: list[str] = []
-    # cjena-crawler#275: EAN lines with no in-scope price get a per-line
-    # `nearby` suggestion (Astra B5: the nearby store is NOT added to the
-    # list's store set; store set, totals and ranking stay unchanged).
-    unresolved_listings: dict[str, RetailEligibility] = {}
-    # Per-LINE membership of the fallback input (PR #362 round-2 finding 1):
-    # the lookup is keyed by EAN and shared by duplicate lines, but EVERY
-    # unresolved line index is recorded so each one serializes the offer
-    # independently below — a shared lookup must never collapse duplicate
-    # lines into a single suggestion.
-    unresolved_line_indexes: set[int] = set()
-    for line, key in zip(ean_lines, ean_keys):
-        result, found, eligibility = ean_tasks[key].result()
-        ean_by_line[line.index] = result
-        if not found:
-            unknown_eans.append(line.ean)
-        elif result and all(hit["chosen"] is None for hit in result.values()):
-            # Every unresolved EAN enters the fallback input — including a
-            # known product with no catalog listings, whose empty id list is
-            # the honest "nothing to scan" answer (PR #362 finding 1; the
-            # requirement is documented at the ``not cp_rows`` branch above).
-            unresolved_line_indexes.add(line.index)
-            unresolved_listings.setdefault(line.ean, eligibility)
+            nearby_offers: dict[str, dict[str, Any]] = {}
+            if unresolved_listings:
+                nearby_offers = await _nearby_line_prices(
+                    town, stores, unresolved_listings, today
+                )
 
-    nearby_offers: dict[str, dict[str, Any]] = {}
-    if unresolved_listings:
-        nearby_offers = await _nearby_line_prices(
-            town, stores, unresolved_listings, today
+    except TimeoutError:
+        # RC4-T7: the per-request read budget expired -> 503 with a
+        # Retry-After hint (same header pattern as the freshness summary
+        # 503 and the staple-search timeout 503, service/routers/v2.py).
+        raise HTTPException(
+            status_code=503,
+            detail="Basket comparison timed out",
+            headers={"Retry-After": _BASKET_LINES_RETRY_AFTER_SECONDS},
         )
 
     # Dedicated per-line response structure (PR #362 round-2 finding 2;

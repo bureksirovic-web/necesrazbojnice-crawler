@@ -91,7 +91,7 @@ def _make_client(
                 return town_row if args[0] == town_row["slug"] else None
             return None
 
-        async def fetch(self, sql, *args):
+        async def fetch(self, sql, *args, set_config=()):
             if "cjena.store_town" in sql:
                 return stores
             if "public.product_name_lemmas" in sql:
