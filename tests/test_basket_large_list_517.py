@@ -67,7 +67,7 @@ def stub_line(monkeypatch, listings, quotes, chains, *, scores=None):
     evaluate = bl._evaluate_candidate
 
     class DB:
-        async def fetch(self, sql, *args):
+        async def fetch(self, sql, *args, set_config=()):
             if "FROM public.products" in sql:
                 return [{"id": pid, "ean": str(pid)} for pid in scores]
             assert "FROM public.chain_products" in sql

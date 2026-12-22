@@ -505,7 +505,11 @@ def crawl(
         logger.info(f"Starting crawl for {chain} on {chain_day:%Y-%m-%d}")
         r = crawl_chain(chain, chain_day, day_dir / chain)
         results[chain] = r
-        crawled_chains.setdefault(chain_day, set()).add(chain)
+        # A chain whose attempt yielded zero stores replaced nothing: its
+        # existing entries (if any) must not count as replaced (#756), same
+        # guard semantics as the daily runner's should_replace.
+        if r.n_stores:
+            crawled_chains.setdefault(chain_day, set()).add(chain)
     t1 = time()
 
     logger.info(f"Crawled {','.join(chains)} for {date:%Y-%m-%d} in {t1 - t0:.2f}s")
@@ -518,11 +522,16 @@ def crawl(
         return
 
     for chain_day, day_dir in day_dirs.items():
+        replaced = crawled_chains.get(chain_day)
+        if not replaced:
+            # No chain of this date yielded stores: an existing ZIP of the
+            # date stays byte for byte untouched, no new ZIP is created.
+            continue
         zip_path = root / f"{chain_day:%Y-%m-%d}.zip"
         copy_archive_info(day_dir)
         # An existing ZIP of the resolved date keeps the chains this run
         # did not crawl; only the crawled chains' entries are replaced.
-        create_archive(day_dir, zip_path, crawled_chains[chain_day])
+        create_archive(day_dir, zip_path, replaced)
 
         logger.info(f"Created archive {zip_path} with data for {chain_day:%Y-%m-%d}")
         print(f"Archive created: {zip_path}")

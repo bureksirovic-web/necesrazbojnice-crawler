@@ -77,7 +77,7 @@ def _make_client(
                 return TOWN if args[0] == TOWN["slug"] else None
             return None
 
-        async def fetch(self, sql, *args):
+        async def fetch(self, sql, *args, set_config=()):
             if "cjena.chain_latest_price" in sql:
                 if probe_fail:
                     raise RuntimeError("summary probe down")

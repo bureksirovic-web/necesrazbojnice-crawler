@@ -118,7 +118,10 @@ class _FakeDB:
     def __init__(self, script):
         self.script = script
 
-    async def fetch(self, sql, *args):
+    async def fetch(self, sql, *args, **kwargs):
+        # #288 budget: the basket-lines direct fetches pass a transaction-
+        # local set_config kwarg; the scripted fake ignores it (same
+        # signature as tests/test_basket_lines.py's fake).
         for marker, rows in self.script:
             if marker in sql:
                 return rows
