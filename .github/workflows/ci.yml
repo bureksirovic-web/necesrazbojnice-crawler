@@ -456,7 +456,13 @@ jobs:
           # silent pass. Pinned pip-audit version = the one cjena-hr validated
           # locally (2.10.1); pyproject.toml declares the same floor as a dev
           # dependency (issue #42).
-          uvx pip-audit==2.10.1 -r requirements-audit.txt --strict
+          # CVE-2026-137940 (pillow ImageMath INT32_MIN/-1 divide crash, GHSA-fmhg-jj2c-g77v):
+          # the fix (pillow 13.1.0) is not on PyPI yet — scheduled 2027-01-02
+          # (python-pillow/Pillow#10276) — and OSV marks every version affected
+          # (introduced 0, last_affected 13.0.0), so no lock bump can clear it.
+          # Remove this ignore when uv.lock moves to pillow >= 13.1.0.
+          uvx pip-audit==2.10.1 -r requirements-audit.txt --strict \
+            --ignore-vuln CVE-2026-137940
 
   scan-resolver:
     runs-on: ubuntu-24.04

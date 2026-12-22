@@ -1,10 +1,13 @@
 """Parser tests for the Hoću knjigu price-list adapter (issue #535).
 
-Both fixtures are real leading excerpts (header + 300 rows) of the published
-per-store CSVs fetched 2026-12-08 from https://hocuknjigu.hr/cjenici: the
-P04 Jankomir33 Zagreb Susedgrad file of 2026-12-01 and the P11 Putbrodarice6
-Split file of 2026-12-07. See adapter-hocu-knjigu-report.md for the
-trimming note and the measurements on the full files.
+Three fixtures are real leading excerpts of the published per-store CSVs
+from https://hocuknjigu.hr/cjenici: the P04 Jankomir33 Zagreb Susedgrad
+file of 2026-12-01 and the P11 Putbrodarice6 Split file of 2026-12-07
+(fetched 2026-12-08, header + 300 rows each), and NEW_FIXTURE, the
+leading 150 rows of the P07 file of 2026-12-19 (the new CSV format) plus
+its first three DA rows from further down the file (fetched 2026-12-20:
+153 data rows, 152 products — not 300). See adapter-hocu-knjigu-report.md
+for the trimming note and the measurements on the full files.
 
 The import proof at the bottom uses the scratch-DB pattern
 (tests/_db_provision.py): a private database + role, the upstream schema,
@@ -198,6 +201,12 @@ def test_parse_new_format_fixture(crawler: HocuKnjiguCrawler):
     assert first.anchor_price == Decimal("35.84")
     # The new format publishes no availability column.
     assert first.available is None
+    # Brand and quantity pins (issue #744): the fixture's first product row
+    # is "Boka Kotorska ...;100001;AGM d.o.o.;;KOM;..." — the brand comes
+    # from "Marka robe", and "Neto količina" is empty on all 152 product
+    # rows (measured 2026-12-20), so the parsed quantity stays empty.
+    assert first.brand == "AGM d.o.o."
+    assert first.quantity == ""
     # "Cijena za jedinicu mjere" is empty on every row of the fixture
     # (measured), so unit_price must equal the published price.
     for product in products:
@@ -219,6 +228,30 @@ def test_parse_new_format_fixture(crawler: HocuKnjiguCrawler):
         Decimal("6.09"),
         Decimal("25.20"),
     ]
+
+
+def test_parse_quantity_new_format(crawler: HocuKnjiguCrawler):
+    # "Neto količina" is empty on the measured rows of the 2026-12-19
+    # files (pinned empty above); a row publishing a quantity must keep it
+    # as published. Row shaped like the new-format file (issue #744).
+    row = {
+        "Naziv robe": "Boka Kotorska od kampanela do kampanela !!",
+        "Šifra robe": "100001",
+        "Marka robe": "AGM d.o.o.",
+        "Neto količina": "0,5 L",
+        "Jedinica mjere": "KOM",
+        "Maloprodajna cijena": "35,84",
+        "Posebni oblik prodaje": "NE",
+        "Cijena za jedinicu mjere": "",
+        "Barkod": "9789531743983",
+        "EAN barkod": "9789531743983",
+        "Bazna cijena": "35,84",
+    }
+    header = ";".join(row)
+    values = ";".join(str(v) for v in row.values())
+    products = crawler.parse_csv(f"{header}\n{values}\n", delimiter=";")
+    assert len(products) == 1
+    assert products[0].quantity == "0,5 L"
 
 
 def test_index_details_markup(crawler: HocuKnjiguCrawler, monkeypatch):
@@ -260,7 +293,15 @@ def test_index_details_markup(crawler: HocuKnjiguCrawler, monkeypatch):
         "97838993800_PRODAVAONICA_NOVAVES17_ZAGREB_P14_ROBA_01_20261219_0730.CSV",
     }
     # The day before is on the page too and must not leak in.
-    assert len(crawler.get_index(date(2026, 12, 18))) == 12
+    prev = crawler.get_index(date(2026, 12, 18))
+    assert len(prev) == 12
+    # Pin (issue #744): every 2026-12-18 URL carries its own date and its
+    # own store code (measured on the evidence page), and the day carries
+    # the same 12 store codes as 2026-12-19.
+    for code, _name, url in prev:
+        assert "_20261218_" in url
+        assert f"_{code}_" in url
+    assert {code for code, _n, _u in prev} == {code for code, _n, _u in entries}
     with pytest.raises(ValueError, match="No Hoću knjigu price lists listed"):
         crawler.get_index(date(2026, 12, 20))
 
@@ -293,6 +334,64 @@ def test_index_link_scoped_to_store_block(crawler: HocuKnjiguCrawler, monkeypatc
         "https://hocuknjigu.hr/HocuKnjigu/media/Cjenici/cjenici/"
         "2026-12-19/P08_ROBA_01_20261219_0730.CSV"
     )
+
+
+def test_index_guard_skips_block_whose_link_has_foreign_store_code(
+    crawler: HocuKnjiguCrawler, monkeypatch
+):
+    # Guard (issue #744): the file name carries the store's own code. If
+    # the page layout changes again and a block's link points at another
+    # store's file, the block is skipped with a warning instead of getting
+    # the foreign file — here P07's own anchor points at a P08 file.
+    html = (
+        "<html><body><details><summary>"
+        '<h2 id="day-20261219">2026-12-19</h2></summary><div>'
+        '<div class="py-4">'
+        "<h3>PRODAVAONICA: AVENIJAVHOLJEVCA62, "
+        "ZAGREBSLOBO&#x160;TINA (P07)</h3>"
+        '<ul><li><a href="/HocuKnjigu/media/Cjenici/cjenici/2026-12-19/'
+        'P08_ROBA_01_20261219_0730.CSV">Preuzmi CSV</a></li></ul>'
+        "</div>"
+        '<div class="py-4">'
+        "<h3>PRODAVAONICA: GAJEVA17, VARA&#x17D;DIN (P08)</h3>"
+        '<ul><li><a href="/HocuKnjigu/media/Cjenici/cjenici/2026-12-19/'
+        'P08_ROBA_01_20261219_0730.CSV">Preuzmi CSV</a></li></ul>'
+        "</div>"
+        "</div></details></body></html>"
+    )
+    monkeypatch.setattr(crawler, "fetch_text", lambda url, **kw: html)
+    entries = crawler.get_index(date(2026, 12, 19))
+    # P07 is skipped (its link carries P08's code), not given P08's file.
+    assert [code for code, _, _ in entries] == ["P08"]
+
+
+def test_index_guard_checks_file_name_not_url_path(
+    crawler: HocuKnjiguCrawler, monkeypatch
+):
+    # Review #763 round 1: the guard checks the FILE NAME for _<code>_,
+    # not the whole URL. A P07 block whose link runs through a _P07_
+    # directory path to a P08 file must be skipped, not import P08's
+    # prices as P07.
+    html = (
+        "<html><body><details><summary>"
+        '<h2 id="day-20261219">2026-12-19</h2></summary><div>'
+        '<div class="py-4">'
+        "<h3>PRODAVAONICA: AVENIJAVHOLJEVCA62, "
+        "ZAGREBSLOBO&#x160;TINA (P07)</h3>"
+        '<ul><li><a href="/HocuKnjigu/media/Cjenici/_P07_/2026-12-19/'
+        'P08_ROBA_01_20261219_0730.CSV">Preuzmi CSV</a></li></ul>'
+        "</div>"
+        '<div class="py-4">'
+        "<h3>PRODAVAONICA: GAJEVA17, VARA&#x17D;DIN (P08)</h3>"
+        '<ul><li><a href="/HocuKnjigu/media/Cjenici/cjenici/2026-12-19/'
+        'P08_ROBA_01_20261219_0730.CSV">Preuzmi CSV</a></li></ul>'
+        "</div>"
+        "</div></details></body></html>"
+    )
+    monkeypatch.setattr(crawler, "fetch_text", lambda url, **kw: html)
+    entries = crawler.get_index(date(2026, 12, 19))
+    # P07 is skipped: _P07_ is only in the directory path, its FILE is P08's.
+    assert [code for code, _, _ in entries] == ["P08"]
 
 
 def test_barcode_fallback_for_unnamed_barcode_rows(crawler: HocuKnjiguCrawler):
@@ -371,8 +470,12 @@ def test_index_lists_files_for_the_date(crawler: HocuKnjiguCrawler, monkeypatch)
         "P13",
         "P14",
     }
-    # Both link shapes on the page resolve to absolute URLs.
-    assert any(url.startswith("https://hocuknjigu.hr/") for _c, _n, url in entries)
+    # Pin (issue #744): every entry's URL carries its own store code and
+    # the DDMMYYYY date of the file (measured on the evidence page: all 12
+    # URLs of the day, e.g. "..._P07_01_07122026_0730.CSV").
+    for code, _name, url in entries:
+        assert f"_{code}_" in url
+        assert "07122026" in url
 
     with pytest.raises(ValueError, match="No Hoću knjigu price lists"):
         crawler.get_index(date(2026, 1, 1))
@@ -400,11 +503,26 @@ def test_build_store(crawler: HocuKnjiguCrawler):
 def _su(sql: str, database: str) -> str:
     """Run SQL as the postgres superuser (same pattern as the sibling
     adapter lanes' scratch import proofs, e.g. tests/crawler/store/
-    test_bauhaus.py)."""
+    test_bauhaus.py). With CJENA_CI_DSN set (the CI mode of
+    tests/_db_provision.py), psql talks to that DSN instead of
+    sudo -u postgres on the unix socket."""
+    import os
     import subprocess
+    from urllib.parse import urlsplit, urlunsplit
 
-    r = subprocess.run(
-        [
+    admin = os.environ.get("CJENA_CI_DSN", "").strip()
+    if admin:
+        parts = urlsplit(admin)
+        cmd = [
+            "psql",
+            urlunsplit(parts._replace(path=f"/{database}")),
+            "-v",
+            "ON_ERROR_STOP=1",
+            "-tAc",
+            sql,
+        ]
+    else:
+        cmd = [
             "sudo",
             "-n",
             "-u",
@@ -416,7 +534,9 @@ def _su(sql: str, database: str) -> str:
             "ON_ERROR_STOP=1",
             "-tAc",
             sql,
-        ],
+        ]
+    r = subprocess.run(
+        cmd,
         capture_output=True,
         text=True,
         timeout=120,
@@ -439,6 +559,9 @@ def test_import_into_scratch_db(tmp_path, crawler, monkeypatch):
 
     p04_products = crawler.parse_csv(load_fixture(P04_FIXTURE), delimiter=";")
     p11_products = crawler.parse_csv(load_fixture(P11_FIXTURE), delimiter=";")
+    # The third store (issue #744): the 2026-12-19 new-format fixture, so
+    # the importer proof covers both CSV formats.
+    new_products = crawler.parse_csv(load_fixture(NEW_FIXTURE), delimiter=";")
 
     prov = provision_scratch(with_schema=True)
     try:
@@ -506,6 +629,18 @@ def test_import_into_scratch_db(tmp_path, crawler, monkeypatch):
                 items=p11_products,
             )
         )
+        writer.add(
+            Store(
+                chain="hocu_knjigu",
+                store_id="P07",
+                name="Hocu knjigu AVENIJAVHOLJEVCA62, ZAGREBSLOBOŠTINA",
+                store_type="store",
+                city="",
+                street_address="",
+                zipcode="",
+                items=new_products,
+            )
+        )
         writer.finish()
 
         archive = tmp_path / "2026-12-07.zip"
@@ -536,13 +671,15 @@ def test_import_into_scratch_db(tmp_path, crawler, monkeypatch):
 
         n_prices, n_stores, n_products, n_fresh = asyncio.run(_go())
 
-        # 299 rows per file, both named; no row is lost on the way in.
-        assert n_prices == 598
-        assert n_stores == 2
-        # chain_products is distinct per chain: the two excerpts carry the
-        # same national catalogue (measured: identical product IDs), so it
-        # dedupes to 299.
-        assert n_products == 299
+        # 299 + 299 + 152 rows per file, all named; no row is lost on the
+        # way in (measured 2026-12-21 on the three fixtures).
+        assert n_prices == 750
+        assert n_stores == 3
+        # chain_products is distinct per chain: the three excerpts share
+        # the national catalogue (measured: the two 2026-12-07 excerpts
+        # carry identical product IDs and the 2026-12-19 excerpt adds
+        # three more), so it dedupes to 302.
+        assert n_products == 302
         assert n_fresh == 1
     finally:
         deprovision(prov)
