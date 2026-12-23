@@ -17,12 +17,13 @@
 - `/v2/products/{ean}/` no longer answers 500 when the 2 s statement timeout cancels the
   history-prices read (`_HISTORY_PRICES_SQL` under `with_akcija` in `_build_products_response`):
   that read only feeds the akcija / 30-day-low annotations, so a `QueryCanceledError` there
-  degrades to the exact no-history shape — same price rows, annotations absent (never a
-  fabricated discount or 30-day low), one WARNING `history_read_timeout` (≤5 EANs, no SQL).
+  degrades: same price rows and published 30-day low, no history figures and **no discount
+  verdict** (`insufficient-history`). "Not read" is not "none exists": the published figure
+  alone could call a discount genuine that the branch's own history contradicts. One WARNING `history_read_timeout` (≤5 EANs, no SQL).
   A cancellation on the current-price read still fails (never a guessed price); a genuine
   non-cancellation DB error still 500s. Prod evidence: 2026-12-20 18:16–18:19 v0.1.10,
   5/5 probes for two widely sold EANs → 500 (#683 comment). Prove:
-  `uv run pytest tests/test_history_timeout_degrades.py -q` → 5 passed; existing
+  `uv run pytest tests/test_history_timeout_degrades.py -q` → 12 passed; existing
   product-detail tests and ruff green. Rollback: `git revert`. (Fixes #720. Refs #683.)
 - #735 (PR #723 review, nano r1): the history-read timeout fallback now runs in a
   SAVEPOINT (`ReadOnlyDatabase.fetch_in_savepoint`, one helper, used at the

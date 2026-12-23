@@ -167,6 +167,7 @@ from service.price_flags import (
     FlagResult,
     HistoryRow,
     PriceRow,
+    Verdict,
     classify_akcija,
 )
 from service.product_facts import OfferPack, pack_for
@@ -1271,6 +1272,8 @@ def _flag_payload(result: FlagResult) -> dict[str, Any]:
 def _chain_akcija(
     rows: list[dict[str, Any]],
     history_by_cp: dict[int, list[tuple[int | None, HistoryRow]]],
+    *,
+    history_unavailable: bool = False,
 ) -> dict[str, Any] | None:
     """Fake-discount verdict for one chain's displayed akcija price (#104).
 
@@ -1297,6 +1300,11 @@ def _chain_akcija(
         synthetic rows; dropping them unproven would over-filter).
     classify_akcija re-filters the history to the exact window before the
     claim row's date, so the date scope is preserved either way.
+
+    `history_unavailable`: the history read was cut off. "Not read" is not
+    "none exists": the missing rows can only lower the reference, so the
+    published figure alone could call a discount genuine that the branch's
+    own history contradicts. The published figures stay; no verdict is given.
     """
     candidates = [
         r
@@ -1351,6 +1359,14 @@ def _chain_akcija(
         history,
         best_price_30=reference_best,
     )
+    if history_unavailable:
+        result = dataclasses.replace(
+            result,
+            verdict=Verdict.INSUFFICIENT_HISTORY,
+            reason="own price history could not be read in time — no verdict",
+            reference_min=None,
+            reference=None,
+        )
     return _flag_payload(result)
 
 
@@ -1549,6 +1565,7 @@ def _aggregate_chains(
     search_offer_identity: bool = False,
     search_store_id: int | None = None,
     packs_by_cp: dict[int, OfferPack] | None = None,
+    history_unavailable: bool = False,
 ) -> dict[str, list[dict[str, Any]]]:
     """Group per-chain-product latest-price rows into per-chain response rows.
 
@@ -1835,7 +1852,9 @@ def _aggregate_chains(
                 )
             row.update(_offer_location(locations.get(representative["store_id"], {})))
         if history_by_cp is not None:
-            row["akcija"] = _chain_akcija(rows, history_by_cp)
+            row["akcija"] = _chain_akcija(
+                rows, history_by_cp, history_unavailable=history_unavailable
+            )
             if scan_detail:
                 # The promotion verdict may refer to a different store.
                 row["best_price_30"] = (
@@ -3851,6 +3870,7 @@ async def _build_products_response(
         # #544: national fallback stores rank below town/nearby locations.
         locations = {**national_locations, **locations}
     history_by_cp: dict[int, list[tuple[int | None, HistoryRow]]] | None = None
+    history_unavailable = False
     if with_akcija:
         history_by_cp = {}
         try:
@@ -3878,17 +3898,17 @@ async def _build_products_response(
             # cancel this history read. The read only feeds the akcija /
             # 30-day-low annotations, and the current-price rows above were
             # already fetched: degrade like the search endpoint's handler
-            # (cjena-hr#1210) to the honest empty history — empty
-            # history_by_cp, so classify_akcija's depth gate answers
-            # insufficient-history and the annotations are as if no history
-            # exists (never a fabricated discount or 30-day low). A
-            # cancellation on the current-price read is NOT caught here — it
-            # still fails (never serve a guessed price).
+            # (cjena-hr#1210): no history figures and no verdict. The
+            # published 30-day low stays, but it does not back a verdict
+            # alone (_chain_akcija, ``history_unavailable``). A cancellation
+            # on the current-price read is NOT caught here — it still fails
+            # (never serve a guessed price).
             logger.warning(
                 "history_read_timeout eans=%s",
                 [p["ean"] for p in products][:5],
             )
             hist_rows = []
+            history_unavailable = True
         for r in hist_rows:
             # #38 (F07): keep the store attribution — the verdict must be
             # built on the claimed branch's OWN history. Synthetic rows
@@ -3922,6 +3942,7 @@ async def _build_products_response(
         national_product_ids=national_product_ids,
         packs_by_cp=packs_by_cp,
         ineligible_rows=ineligible,
+        history_unavailable=history_unavailable,
     )
 
 
@@ -3997,6 +4018,7 @@ def _assemble_products(
     national_product_ids: frozenset[int] = frozenset(),
     packs_by_cp: dict[int, OfferPack] | None = None,
     ineligible_rows: list[tuple[dict[str, Any], str]] | None = None,
+    history_unavailable: bool = False,
 ) -> list[dict[str, Any]]:
     listings_by_product: dict[int, list[dict[str, Any]]] = {}
     for cp in cp_rows:
@@ -4034,6 +4056,7 @@ def _assemble_products(
             search_offer_identity=search_offer_identity,
             search_store_id=search_store_id,
             packs_by_cp=packs_by_cp,
+            history_unavailable=history_unavailable,
         )
         chains_rows = [row for code in sorted(grouped) for row in grouped[code]]
         payload = _product_payload(product, chains_rows)

@@ -53,8 +53,10 @@ SEED_CHAIN = "s720"
 SEED_STORE = "s720store"
 EAN_HISTORY = "7200000000001"  # product A: priced WITH own history rows
 EAN_NO_HISTORY = "7200000000002"  # product B: identical prices, NO history
+EAN_CHEAPER_BEFORE = "7200000000003"  # product C: was cheaper than its "sale"
 CP_HISTORY = "CP-720-A"
 CP_NO_HISTORY = "CP-720-B"
+CP_CHEAPER_BEFORE = "CP-720-C"
 
 # Fixed past dates relative to the run day: the claim row is the newest
 # price <= today; the history rows sit inside the [claim-30d, claim) window
@@ -94,6 +96,7 @@ class InjectTimeoutDB:
         self.fail_current_prices = fail_current_prices
         self.fail_history_pinned = fail_history_pinned
         self.other_error = other_error
+        self.cut_off_next_history = False
         self.calls: list[str] = []
 
     async def _cancel(self) -> None:
@@ -118,6 +121,13 @@ class InjectTimeoutDB:
         self.calls.append("history")
         if self.other_error is not None:
             raise self.other_error
+        if self.cut_off_next_history:
+            # Nothing is faked: the pool's own statement_timeout (2 s) cancels
+            # the read on the connection the request itself uses.
+            self.cut_off_next_history = False
+            return await delegate(
+                f"SELECT h.*, pg_sleep(3) AS _slept FROM ({sql}) h", *args
+            )
         if self.fail_history_pinned:
             async with self._real._connection() as conn:
                 await conn.fetchval("SET statement_timeout = '50ms'")
@@ -131,11 +141,16 @@ class InjectTimeoutDB:
         await self._cancel()
         return await delegate(sql, *args)
 
+    def _inject_history(self) -> bool:
+        return (
+            self.fail_history or self.fail_history_pinned or self.cut_off_next_history
+        )
+
     def snapshot(self):
         return self._real.snapshot()
 
     async def fetch(self, sql, *args, set_config=()):
-        if HISTORY_MARKER in sql and (self.fail_history or self.fail_history_pinned):
+        if HISTORY_MARKER in sql and self._inject_history():
             return await self._history(sql, args, self._real.fetch)
         if CURRENT_PRICES_MARKER in sql and self.fail_current_prices:
             self.calls.append("current_prices")
@@ -145,7 +160,7 @@ class InjectTimeoutDB:
         return await self._real.fetch(sql, *args, set_config=set_config)
 
     async def fetch_in_savepoint(self, sql, *args):
-        if HISTORY_MARKER in sql and (self.fail_history or self.fail_history_pinned):
+        if HISTORY_MARKER in sql and self._inject_history():
             return await self._history(sql, args, self._real.fetch_in_savepoint)
         return await self._real.fetch_in_savepoint(sql, *args)
 
@@ -184,7 +199,8 @@ INSERT INTO public.chains (code) VALUES ('{SEED_CHAIN}')
     ON CONFLICT (code) DO NOTHING;
 INSERT INTO public.products (ean, brand, name, quantity, unit) VALUES
     ('{EAN_HISTORY}', 'TEST BRAND', 'Maslac 720 A 385 g', 0.385, 'kg'),
-    ('{EAN_NO_HISTORY}', 'TEST BRAND', 'Maslac 720 B 385 g', 0.385, 'kg')
+    ('{EAN_NO_HISTORY}', 'TEST BRAND', 'Maslac 720 B 385 g', 0.385, 'kg'),
+    ('{EAN_CHEAPER_BEFORE}', 'TEST BRAND', 'Maslac 720 C 385 g', 0.385, 'kg')
     ON CONFLICT (ean) DO NOTHING;
 INSERT INTO public.chain_products (chain_id, product_id, code, name, brand) VALUES
     ((SELECT id FROM public.chains WHERE code = '{SEED_CHAIN}'),
@@ -192,7 +208,10 @@ INSERT INTO public.chain_products (chain_id, product_id, code, name, brand) VALU
      '{CP_HISTORY}', 'Maslac 720 A 385 g', 'TEST BRAND'),
     ((SELECT id FROM public.chains WHERE code = '{SEED_CHAIN}'),
      (SELECT id FROM public.products WHERE ean = '{EAN_NO_HISTORY}'),
-     '{CP_NO_HISTORY}', 'Maslac 720 B 385 g', 'TEST BRAND')
+     '{CP_NO_HISTORY}', 'Maslac 720 B 385 g', 'TEST BRAND'),
+    ((SELECT id FROM public.chains WHERE code = '{SEED_CHAIN}'),
+     (SELECT id FROM public.products WHERE ean = '{EAN_CHEAPER_BEFORE}'),
+     '{CP_CHEAPER_BEFORE}', 'Maslac 720 C 385 g', 'TEST BRAND')
     ON CONFLICT (chain_id, code) DO NOTHING;
 INSERT INTO public.stores (chain_id, code)
 VALUES ((SELECT id FROM public.chains WHERE code = '{SEED_CHAIN}'), '{SEED_STORE}')
@@ -202,7 +221,7 @@ INSERT INTO cjena.store_town
 VALUES ('{SEED_STORE}', '{SEED_CHAIN}', '{SEED_STORE}', '{TOWN}', 'manual', 1)
     ON CONFLICT DO NOTHING;
 -- Current (claim) rows: special 1.50 below regular 2.49, published
--- best_price_30 2.10 — identical for A and B.
+-- best_price_30 2.10 — identical for A, B and C.
 INSERT INTO public.prices
     (chain_product_id, store_id, price_date, regular_price, special_price,
      best_price_30, available, special_sale_type)
@@ -212,9 +231,13 @@ VALUES
      '{CLAIM_DATE}', 2.49, 1.50, 2.10, TRUE, 'Akcija'),
     ((SELECT id FROM public.chain_products WHERE code = '{CP_NO_HISTORY}'),
      (SELECT id FROM public.stores WHERE code = '{SEED_STORE}'),
+     '{CLAIM_DATE}', 2.49, 1.50, 2.10, TRUE, 'Akcija'),
+    ((SELECT id FROM public.chain_products WHERE code = '{CP_CHEAPER_BEFORE}'),
+     (SELECT id FROM public.stores WHERE code = '{SEED_STORE}'),
      '{CLAIM_DATE}', 2.49, 1.50, 2.10, TRUE, 'Akcija')
     ON CONFLICT (chain_product_id, store_id, price_date) DO NOTHING;
--- A's OWN history: two distinct days above the special price.
+-- A's OWN history: two distinct days above the special price. C's: one day
+-- below it, so C's "sale" is dearer than C was six days earlier.
 INSERT INTO public.prices
     (chain_product_id, store_id, price_date, regular_price, available)
 VALUES
@@ -223,7 +246,10 @@ VALUES
      '{HIST_DAY_1}', 1.80, TRUE),
     ((SELECT id FROM public.chain_products WHERE code = '{CP_HISTORY}'),
      (SELECT id FROM public.stores WHERE code = '{SEED_STORE}'),
-     '{HIST_DAY_2}', 1.70, TRUE)
+     '{HIST_DAY_2}', 1.70, TRUE),
+    ((SELECT id FROM public.chain_products WHERE code = '{CP_CHEAPER_BEFORE}'),
+     (SELECT id FROM public.stores WHERE code = '{SEED_STORE}'),
+     '{HIST_DAY_1}', 1.40, TRUE)
     ON CONFLICT (chain_product_id, store_id, price_date) DO NOTHING;
 GRANT USAGE ON SCHEMA public, cjena TO {provision.role};
 GRANT SELECT ON ALL TABLES IN SCHEMA public, cjena TO {provision.role};
@@ -281,11 +307,23 @@ def _detail_client(
     app = FastAPI(lifespan=lifespan)
     app.include_router(v2mod.router, prefix="/v2")
     with TestClient(app, raise_server_exceptions=False) as client:
+        client.wrapper = wrapper
         yield client, wrapper.calls
 
 
 def _get_detail(client, ean):
     return client.get(f"/v2/products/{ean}/", params={"town": TOWN})
+
+
+def _no_verdict(akcija):
+    """The no-history payload with the verdict and its reference withdrawn."""
+    return {
+        **akcija,
+        "verdict": "insufficient-history",
+        "reference_min": None,
+        "reference": None,
+        "reason": "own price history could not be read in time — no verdict",
+    }
 
 
 def _chains_without_akcija(body):
@@ -349,12 +387,11 @@ def test_history_timeout_degrades_to_200_with_no_history_annotations(
     # History-derived fields exactly as when no history exists: product B is
     # the same claim row minus any history rows.
     akcija = body["chains"][0]["akcija"]
-    assert akcija == nohist["chains"][0]["akcija"]
+    assert akcija == _no_verdict(nohist["chains"][0]["akcija"])
     assert akcija["history_days"] == 0
     assert akcija["history_min"] is None
-    # The verdict itself must not differ from the baseline's only through
-    # the lost history evidence — the published best_price_30 (2.10) still
-    # backs a genuine verdict, and no 30-day low is claimed from nothing.
+    # The chain's published figure is a fact of its own and stays. The verdict
+    # does not: "not read" is not "none exists" (see section 5).
     assert akcija["best_price_30"] == pytest.approx(2.10)
     # ONE WARNING line carrying the #720 marker (unrelated environment
     # warnings — SSR secret, missing name table, pack-read fallback — are
@@ -438,7 +475,7 @@ def test_scan_alias_pinned_history_timeout_degrades(seeded_pg, monkeypatch, capl
     body = r.json()
     assert _chains_without_akcija(body) == _chains_without_akcija(baseline)
     akcija = body["chains"][0]["akcija"]
-    assert akcija == nohist["chains"][0]["akcija"]
+    assert akcija == _no_verdict(nohist["chains"][0]["akcija"])
     assert akcija["history_days"] == 0
     assert akcija["history_min"] is None
     warns = [
@@ -447,3 +484,69 @@ def test_scan_alias_pinned_history_timeout_degrades(seeded_pg, monkeypatch, capl
         if rec.levelno == logging.WARNING and "history_read_timeout" in rec.getMessage()
     ]
     assert len(warns) == 1, [rec.getMessage() for rec in warns]
+
+
+# --------------------------------------------------------------------------
+# 5. "Not read" is not "none exists": a cut-off history read withdraws the
+#    verdict. The published 30-day low alone would call C's sale genuine,
+#    although C's own history (1.40, not read) contradicts it.
+# --------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("scan_alias", ["0", "1"])
+def test_cut_off_history_never_turns_a_false_discount_genuine(
+    seeded_pg, monkeypatch, scan_alias
+):
+    """The pool's own 2 s limit cancels the read on the request's own (only)
+    connection. The answer keeps price and published figure and gives no
+    verdict; the next request on the same connection has the full verdict."""
+    monkeypatch.setenv("SCAN_ALIAS", scan_alias)
+    with _detail_client(seeded_pg, monkeypatch) as (client, calls):
+        before = _get_detail(client, EAN_CHEAPER_BEFORE)
+        client.wrapper.cut_off_next_history = True
+        cut = _get_detail(client, EAN_CHEAPER_BEFORE)
+        after = _get_detail(client, EAN_CHEAPER_BEFORE)
+
+    assert [r.status_code for r in (before, cut, after)] == [200, 200, 200], cut.text
+    assert client.wrapper.cut_off_next_history is False
+    full = before.json()["chains"][0]["akcija"]
+    assert full["verdict"] == "not-genuine"
+    assert full["reference"] == "history_min"
+    akcija = cut.json()["chains"][0]["akcija"]
+    assert akcija["verdict"] == "insufficient-history"
+    assert akcija["reference_min"] is None and akcija["reference"] is None
+    assert akcija["best_price_30"] == pytest.approx(2.10)
+    assert _chains_without_akcija(cut.json()) == _chains_without_akcija(before.json())
+    assert after.json() == before.json()
+
+
+@pytest.mark.parametrize(
+    ("special", "regular", "published"),
+    [
+        ("1.50", "2.49", "2.10"),  # would be genuine
+        ("1.50", "2.49", "1.40"),  # would be not-genuine
+        ("1.50", "1.50", "2.10"),  # would be no-discount
+        ("2.60", "2.49", "2.10"),  # sale dearer than the regular price
+        ("1.50", "2.49", None),  # nothing published
+    ],
+)
+def test_no_verdict_of_any_kind_without_the_history(special, regular, published):
+    from decimal import Decimal
+
+    from service.routers.v2 import _chain_akcija
+
+    row = {
+        "chain_product_id": 1,
+        "store_id": 1,
+        "price_date": CLAIM_DATE,
+        "eff_price": Decimal(special),
+        "special_price": Decimal(special),
+        "regular_price": Decimal(regular),
+        "best_price_30": Decimal(published) if published else None,
+    }
+    akcija = _chain_akcija([row], {}, history_unavailable=True)
+    assert akcija is not None
+    assert akcija["verdict"] == "insufficient-history"
+    assert akcija["reference_min"] is None and akcija["reference"] is None
+    assert akcija["current_price"] == pytest.approx(float(special))
+    assert akcija["best_price_30"] == (float(published) if published else None)
