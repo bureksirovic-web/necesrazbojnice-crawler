@@ -11,7 +11,7 @@ import json
 import os
 import subprocess
 import uuid
-from datetime import UTC, date, datetime
+from datetime import UTC, date, datetime, timedelta
 
 from scripts.enrich.nightly import (
     _psql,
@@ -142,6 +142,8 @@ def test_arrival_gets_terminal_outcome_within_24h():
 def test_catalogue_query_groups_per_chain(tmp_path):
     """The per-chain catalogue SQL runs against a real (minimal) schema:
     one row per (chain, ean) with distinct listing counts."""
+    # Relative to RUN_DATE (today): fixed dates leave the listing window.
+    yesterday, two_days_ago = RUN_DATE - timedelta(days=1), RUN_DATE - timedelta(days=2)
     db = f"off_test_catalogue_{uuid.uuid4().hex}"
     dsn = _fresh_db(db)
     try:
@@ -153,7 +155,7 @@ def test_catalogue_query_groups_per_chain(tmp_path):
                 "ON_ERROR_STOP=1",
                 "-q",
                 "-c",
-                """
+                f"""
 CREATE TABLE chains (id SERIAL PRIMARY KEY, code TEXT UNIQUE);
 CREATE TABLE products (id SERIAL PRIMARY KEY, ean TEXT);
 CREATE TABLE chain_products (id SERIAL PRIMARY KEY, product_id INT, chain_id INT);
@@ -164,7 +166,7 @@ INSERT INTO chain_products (product_id, chain_id) VALUES
   (1, 1), (1, 2), (2, 1);
 -- two price rows for the same listing in the window: counted once.
 INSERT INTO chain_prices (chain_product_id, price_date) VALUES
-  (1, '2026-12-14'), (1, '2026-12-15'), (2, '2026-12-15'), (3, '2026-12-15');
+  (1, '{two_days_ago}'), (1, '{yesterday}'), (2, '{yesterday}'), (3, '{yesterday}');
 """,
             ],
             capture_output=True,
@@ -187,6 +189,9 @@ def _fixture_dump(tmp_path) -> str:
     (NOT label_facts), one quarantined recent-edit row, one
     missing-timestamp row."""
     dump = tmp_path / "off.csv.gz"
+    # Relative to RUN_DATE: a fixed stamp is one day old enough to qualify.
+    recent = datetime.combine(RUN_DATE - timedelta(days=1), datetime.min.time(), UTC)
+    recent_edit = str(int(recent.timestamp()))
     rows = [
         # code, last_modified_t, ingredients_text, nutrition, image_front_url, image_url
         (
@@ -206,7 +211,7 @@ def _fixture_dump(tmp_path) -> str:
             "https://images.openfoodfacts.org/b.jpg",
         ),
         ("0000000000003", "1794787200", "", '{"energy_kcal":10}', "", ""),
-        ("0000000000001", "1799999999", "Stale edit", "", "", ""),
+        ("0000000000001", recent_edit, "Recent edit", "", "", ""),
         ("0000000000002", "", "No timestamp", "", "", ""),
     ]
     body = "code\tlast_modified_t\tingredients_text\tnutrition\timage_front_url\timage_url\n"
