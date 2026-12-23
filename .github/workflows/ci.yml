@@ -456,7 +456,21 @@ jobs:
           # silent pass. Pinned pip-audit version = the one cjena-hr validated
           # locally (2.10.1); pyproject.toml declares the same floor as a dev
           # dependency (issue #42).
-          uvx pip-audit==2.10.1 -r requirements-audit.txt --strict
+          #
+          # Dated exception: CVE-2026-137940 (GHSA-rr9w-vmjp-9cg9), Pillow
+          # ImageMath integer division. No fixed Pillow release exists (13.0.0
+          # is the newest and is affected; checked 2026-12-23). This code does
+          # not use ImageMath. The exception ends by itself: after the date
+          # below, or as soon as any Python file mentions ImageMath, the job is
+          # red again.
+          exception_until=2027-01-31
+          if [[ "$(date -u +%F)" > "$exception_until" ]]; then
+            echo "::error title=pip-audit::the Pillow exception (CVE-2026-137940) expired on $exception_until; upgrade Pillow or renew it with a reason"; exit 1
+          fi
+          if git grep -n 'ImageMath' -- '*.py'; then
+            echo "::error title=pip-audit::ImageMath is used now; the Pillow exception (CVE-2026-137940) no longer holds"; exit 1
+          fi
+          uvx pip-audit==2.10.1 -r requirements-audit.txt --strict --ignore-vuln CVE-2026-137940
 
   scan-resolver:
     runs-on: ubuntu-24.04
