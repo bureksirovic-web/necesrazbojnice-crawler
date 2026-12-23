@@ -1,5 +1,7 @@
 ## [Unreleased]
 
+- ci: dated exception for CVE-2026-137940 (Pillow ImageMath, no fixed release yet); expires 2027-01-31 or as soon as ImageMath is used.
+- tests: the catalogue-query and quarantine fixtures follow the run date; the fixed December dates left the seven-day window on 2026-12-23.
 - `/v2/products/{ean}/` no longer answers 500 when the 2 s statement timeout cancels the
   history-prices read (`_HISTORY_PRICES_SQL` under `with_akcija` in `_build_products_response`):
   that read only feeds the akcija / 30-day-low annotations, so a `QueryCanceledError` there
