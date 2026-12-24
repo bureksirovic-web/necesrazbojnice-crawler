@@ -203,6 +203,15 @@ def scratch(database, *, supplemental=False):
                 db.execute(path.read_text())
             if supplemental:
                 db.execute((FIXTURES / "positive.sql").read_text())
+            # #753: mirror the seeded raw prices into cjena.price_spans as
+            # one-day spans ([price_date, price_date + 1)) so the spans-based
+            # history read reproduces the raw days exactly and the frozen
+            # replay stays byte-identical.
+            db.execute("""
+                INSERT INTO cjena.price_spans (chain_product_id, store_id, chain_id, valid_from, valid_to, regular_price, special_price, unit_price, best_price_30, anchor_price, available, special_sale_type, anchor_price_date)
+                SELECT p.chain_product_id, p.store_id, cp.chain_id, p.price_date, p.price_date + 1, p.regular_price, p.special_price, p.unit_price, p.best_price_30, p.anchor_price, p.available, p.special_sale_type, p.anchor_price_date
+                FROM public.prices p JOIN public.chain_products cp ON cp.id = p.chain_product_id;
+            """)
             # Simulate the existing reader grants. Only rollout may grant the
             # new table, even on an upgrade from the original frozen schema.
             db.execute("""
