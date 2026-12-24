@@ -13,8 +13,9 @@ recorded in evidence/price-flags/.
 """
 
 import dataclasses
-from datetime import date
+from datetime import date, timedelta
 from decimal import Decimal
+from pathlib import Path
 
 import pytest
 
@@ -550,3 +551,337 @@ def test_result_is_a_frozen_flagresult():
     assert isinstance(result, FlagResult)
     with pytest.raises(dataclasses.FrozenInstanceError):
         result.verdict = Verdict.GENUINE  # ty: ignore[invalid-assignment]
+
+
+def _history_run(start, count, price):
+    return tuple(
+        HistoryRow(price_date=start + timedelta(days=offset), price=price)
+        for offset in range(count)
+    )
+
+
+def test_running_sale_first_day_is_genuine():
+    row = PriceRow(
+        price_date=date(2026, 12, 21),
+        regular_price=Decimal("2.39"),
+        special_price=Decimal("1.95"),
+    )
+    history = _history_run(date(2026, 12, 1), 20, Decimal("2.39"))
+    result = classify_akcija(row, history)
+    assert result.verdict is Verdict.GENUINE
+    assert result.reference == "history_min"
+    assert result.reference_min == Decimal("2.39")
+    assert result.history_min == Decimal("2.39")
+    assert result.history_days == 20
+
+
+def test_running_sale_tenth_day_ignores_its_own_days():
+    row = PriceRow(
+        price_date=date(2026, 12, 11),
+        regular_price=Decimal("2.39"),
+        special_price=Decimal("1.95"),
+    )
+    history = _history_run(date(2026, 11, 12), 20, Decimal("2.39")) + _history_run(
+        date(2026, 12, 2), 9, Decimal("1.95")
+    )
+    result = classify_akcija(row, history)
+    assert result.verdict is Verdict.GENUINE
+    assert result.reference == "history_min"
+    assert result.reference_min == Decimal("2.39")
+    assert result.history_min == Decimal("2.39")
+    assert result.history_days == 20
+
+
+def test_running_sale_tenth_day_regular_equals_sale_is_genuine():
+    row = PriceRow(
+        price_date=date(2026, 12, 11),
+        regular_price=Decimal("1.95"),
+        special_price=Decimal("1.95"),
+    )
+    history = _history_run(date(2026, 11, 12), 20, Decimal("2.39")) + _history_run(
+        date(2026, 12, 2), 9, Decimal("1.95")
+    )
+    result = classify_akcija(row, history)
+    assert result.verdict is Verdict.GENUINE
+    assert result.reference == "history_min"
+    assert result.reference_min == Decimal("2.39")
+    assert result.history_min == Decimal("2.39")
+    assert result.history_days == 20
+
+
+def test_running_sale_gap_inside_sale_does_not_end_it():
+    row = PriceRow(
+        price_date=date(2026, 12, 6),
+        regular_price=Decimal("2.39"),
+        special_price=Decimal("1.95"),
+    )
+    history = _history_run(date(2026, 11, 12), 20, Decimal("2.39")) + (
+        HistoryRow(price_date=date(2026, 12, 2), price=Decimal("1.95")),
+        HistoryRow(price_date=date(2026, 12, 3), price=Decimal("1.95")),
+        HistoryRow(price_date=date(2026, 12, 5), price=Decimal("1.95")),
+    )
+    result = classify_akcija(row, history)
+    assert result.verdict is Verdict.GENUINE
+    assert result.reference == "history_min"
+    assert result.reference_min == Decimal("2.39")
+    assert result.history_min == Decimal("2.39")
+    assert result.history_days == 20
+
+
+def test_running_sale_after_price_raise_is_not_genuine():
+    row = PriceRow(
+        price_date=date(2026, 12, 3),
+        regular_price=Decimal("5.00"),
+        special_price=Decimal("3.50"),
+    )
+    history = (
+        _history_run(date(2026, 11, 6), 20, Decimal("3.00"))
+        + _history_run(date(2026, 11, 26), 5, Decimal("5.00"))
+        + _history_run(date(2026, 12, 1), 2, Decimal("3.50"))
+    )
+    result = classify_akcija(row, history)
+    assert result.verdict is Verdict.NOT_GENUINE
+    assert result.reference == "history_min"
+    assert result.reference_min == Decimal("3.00")
+    assert result.history_min == Decimal("3.00")
+    assert result.history_days == 25
+
+
+def test_running_sale_second_sale_with_earlier_sale_is_not_genuine():
+    row = PriceRow(
+        price_date=date(2026, 12, 4),
+        regular_price=Decimal("2.39"),
+        special_price=Decimal("1.95"),
+    )
+    history = (
+        _history_run(date(2026, 11, 21), 5, Decimal("1.95"))
+        + _history_run(date(2026, 11, 26), 5, Decimal("2.39"))
+        + _history_run(date(2026, 12, 1), 3, Decimal("1.95"))
+    )
+    result = classify_akcija(row, history)
+    assert result.verdict is Verdict.NOT_GENUINE
+    assert result.reference == "history_min"
+    assert result.reference_min == Decimal("1.95")
+    assert result.history_min == Decimal("1.95")
+    assert result.history_days == 10
+
+
+def test_running_sale_filling_all_history_has_no_counting_history():
+    history = _history_run(date(2026, 11, 24), 12, Decimal("1.95"))
+    higher = PriceRow(
+        price_date=date(2026, 12, 6),
+        regular_price=Decimal("2.39"),
+        special_price=Decimal("1.95"),
+    )
+    result = classify_akcija(higher, history)
+    assert result.verdict is Verdict.INSUFFICIENT_HISTORY
+    assert result.history_min is None
+    assert result.history_days == 0
+    equal = PriceRow(
+        price_date=date(2026, 12, 6),
+        regular_price=Decimal("1.95"),
+        special_price=Decimal("1.95"),
+    )
+    result = classify_akcija(equal, history)
+    assert result.verdict is Verdict.NO_DISCOUNT
+    assert result.history_min is None
+    assert result.history_days == 0
+
+
+def test_running_sale_unchanged_30_days_is_no_discount_29_is_insufficient():
+    row = PriceRow(
+        price_date=date(2026, 12, 6),
+        regular_price=Decimal("2.39"),
+        special_price=Decimal("1.95"),
+    )
+    result = classify_akcija(row, _history_run(date(2026, 11, 6), 30, Decimal("1.95")))
+    assert result.verdict is Verdict.NO_DISCOUNT
+    assert result.reference is None
+    assert result.reference_min is None
+    assert "1.95" in result.reason
+    assert "30" in result.reason
+    assert result.history_min is None
+    assert result.history_days == 0
+    result = classify_akcija(row, _history_run(date(2026, 11, 7), 29, Decimal("1.95")))
+    assert result.verdict is Verdict.INSUFFICIENT_HISTORY
+    assert result.history_min is None
+    assert result.history_days == 0
+
+
+def test_running_sale_published_low_equal_to_sale_price_is_no_reference():
+    alone = PriceRow(
+        price_date=date(2026, 12, 6),
+        regular_price=Decimal("2.39"),
+        special_price=Decimal("1.95"),
+        best_price_30=Decimal("1.95"),
+    )
+    result = classify_akcija(alone, ())
+    assert result.verdict is Verdict.INSUFFICIENT_HISTORY
+    assert result.best_price_30 == Decimal("1.95")
+    assert result.reference is None
+    assert result.reference_min is None
+    row = PriceRow(
+        price_date=date(2026, 12, 6),
+        regular_price=Decimal("2.39"),
+        special_price=Decimal("1.95"),
+        best_price_30=Decimal("1.95"),
+    )
+    result = classify_akcija(row, _history_run(date(2026, 11, 16), 20, Decimal("2.39")))
+    assert result.verdict is Verdict.GENUINE
+    assert result.best_price_30 == Decimal("1.95")
+    assert result.reference == "history_min"
+    assert result.reference_min == Decimal("2.39")
+    assert result.history_min == Decimal("2.39")
+    assert result.history_days == 20
+    history = _history_run(date(2026, 11, 12), 19, Decimal("2.39")) + (
+        HistoryRow(price_date=date(2026, 12, 1), price=Decimal("1.50")),
+    )
+    row = PriceRow(
+        price_date=date(2026, 12, 2),
+        regular_price=Decimal("2.39"),
+        special_price=Decimal("1.95"),
+        best_price_30=Decimal("1.95"),
+    )
+    result = classify_akcija(row, history)
+    assert result.verdict is Verdict.NOT_GENUINE
+    assert result.best_price_30 == Decimal("1.95")
+    assert result.reference == "history_min"
+    assert result.reference_min == Decimal("1.50")
+    assert result.history_min == Decimal("1.50")
+    assert result.history_days == 20
+
+
+def test_running_sale_published_low_below_sale_and_above_with_equal_regular():
+    below = PriceRow(
+        price_date=date(2026, 12, 6),
+        regular_price=Decimal("2.39"),
+        special_price=Decimal("1.95"),
+        best_price_30=Decimal("1.50"),
+    )
+    result = classify_akcija(below, ())
+    assert result.verdict is Verdict.NOT_GENUINE
+    assert result.reference == "best_price_30"
+    assert result.reference_min == Decimal("1.50")
+    history = (
+        HistoryRow(price_date=date(2026, 12, 4), price=Decimal("2.39")),
+        HistoryRow(price_date=date(2026, 12, 5), price=Decimal("2.39")),
+    )
+    result = classify_akcija(below, history)
+    assert result.verdict is Verdict.NOT_GENUINE
+    assert result.reference == "best_price_30"
+    assert result.reference_min == Decimal("1.50")
+    above = PriceRow(
+        price_date=date(2026, 12, 6),
+        regular_price=Decimal("1.95"),
+        special_price=Decimal("1.95"),
+        best_price_30=Decimal("2.39"),
+    )
+    result = classify_akcija(above, ())
+    assert result.verdict is Verdict.NO_DISCOUNT
+    assert result.reference == "best_price_30"
+    assert result.reference_min == Decimal("2.39")
+
+
+def test_running_sale_same_day_rows_count_as_the_lowest_day_price():
+    row = PriceRow(
+        price_date=date(2026, 12, 4),
+        regular_price=Decimal("2.39"),
+        special_price=Decimal("1.95"),
+    )
+    history = _history_run(date(2026, 11, 12), 20, Decimal("2.39")) + (
+        HistoryRow(price_date=date(2026, 12, 2), price=Decimal("2.39")),
+        HistoryRow(price_date=date(2026, 12, 2), price=Decimal("1.95")),
+        HistoryRow(price_date=date(2026, 12, 3), price=Decimal("1.95")),
+    )
+    result = classify_akcija(row, history)
+    assert result.verdict is Verdict.GENUINE
+    assert result.reference == "history_min"
+    assert result.reference_min == Decimal("2.39")
+    assert result.history_min == Decimal("2.39")
+    assert result.history_days == 20
+
+
+def test_running_sale_one_lower_day_before_sale_is_insufficient():
+    row = PriceRow(
+        price_date=date(2026, 12, 6),
+        regular_price=Decimal("2.39"),
+        special_price=Decimal("1.95"),
+    )
+    history = (HistoryRow(price_date=date(2026, 12, 5), price=Decimal("1.50")),)
+    result = classify_akcija(row, history)
+    assert result.verdict is Verdict.INSUFFICIENT_HISTORY
+    assert result.history_min == Decimal("1.50")
+    assert result.history_days == 1
+
+
+def test_running_sale_prefilter_before_row_date_discards_decisive_day():
+    """Prefiltering to 30 days before the row's date is unsafe: the counting
+    window is anchored at the sale's start, so it can drop decisive days.
+
+    Sale at 1.95 on 2026-12-11, begun 2026-12-02: 1.50 on 2026-11-05 and
+    2.39 from 2026-11-06 through 2026-12-01. Full history is not-genuine
+    (the 1.50 day counts); prefiltering to 2026-11-11 (30 days before
+    the row) removes that day and flips the verdict to genuine. The
+    docstrings must say so instead of promising prefiltering is safe."""
+    row = PriceRow(
+        price_date=date(2026, 12, 11),
+        regular_price=Decimal("2.39"),
+        special_price=Decimal("1.95"),
+    )
+    full = (
+        (HistoryRow(price_date=date(2026, 11, 5), price=Decimal("1.50")),)
+        + _history_run(date(2026, 11, 6), 26, Decimal("2.39"))
+        + _history_run(date(2026, 12, 2), 9, Decimal("1.95"))
+    )
+    result = classify_akcija(row, full)
+    assert result.verdict is Verdict.NOT_GENUINE
+    assert result.reference == "history_min"
+    assert result.reference_min == Decimal("1.50")
+    assert result.history_min == Decimal("1.50")
+    assert result.history_days == 27
+    prefiltered = tuple(h for h in full if h.price_date >= date(2026, 11, 11))
+    assert all(h.price_date >= date(2026, 11, 11) for h in prefiltered)
+    result = classify_akcija(row, prefiltered)
+    assert result.verdict is Verdict.GENUINE
+    assert result.history_min == Decimal("2.39")
+    assert result.history_days == 21
+    doc = classify_akcija.__doc__ or ""
+    assert "prefiltering" in doc and "is unsafe" in doc
+    assert "prefiltered window are safe" not in doc
+    assert "idempotent" not in doc
+    source = (Path(__file__).parents[1] / "service" / "price_flags.py").read_text()
+    assert "prefiltered window are safe" not in source
+    assert "idempotent" not in source
+    # One warning in the HISTORY_WINDOW_DAYS docstring and one in the
+    # classify_akcija docstring.
+    assert source.count("is unsafe") >= 2
+
+
+def test_running_sale_insufficient_reason_missing_best_price_30():
+    row = PriceRow(
+        price_date=date(2026, 12, 6),
+        regular_price=Decimal("2.39"),
+        special_price=Decimal("1.95"),
+        best_price_30=None,
+    )
+    result = classify_akcija(row, ())
+    assert result.verdict is Verdict.INSUFFICIENT_HISTORY
+    assert result.best_price_30 is None
+    assert result.history_days == 0
+    assert "best_price_30 missing" in result.reason
+
+
+def test_running_sale_insufficient_reason_best_price_30_equal_to_sale():
+    row = PriceRow(
+        price_date=date(2026, 12, 6),
+        regular_price=Decimal("2.39"),
+        special_price=Decimal("1.95"),
+        best_price_30=Decimal("1.95"),
+    )
+    result = classify_akcija(row, ())
+    assert result.verdict is Verdict.INSUFFICIENT_HISTORY
+    assert result.best_price_30 == Decimal("1.95")
+    assert result.history_days == 0
+    assert "best_price_30 missing" not in result.reason
+    assert "equals the akcija price 1.95" in result.reason
+    assert "proves nothing about the time before the sale" in result.reason
