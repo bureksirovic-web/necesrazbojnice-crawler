@@ -73,6 +73,10 @@ def offers(request, monkeypatch):
         ("FROM public.products", [product]),
         ("FROM public.chain_products", listings),
         ("FROM public.prices", []),
+        # #753 (merged from main): the akcija own-history read now goes to
+        # cjena.price_spans, not public.prices — script it as empty history
+        # (insufficient-history), exactly as the public.prices marker did.
+        ("cjena.price_spans", []),
         ("cjena.chain_latest_price", []),
     ]
     monkeypatch.setattr(v2, "_v2db", lambda: db)
@@ -775,6 +779,10 @@ def _detail_client(monkeypatch, rows, name_202, packs=None):
         ("FROM public.products", [product]),
         ("FROM public.chain_products", listings),
         ("FROM public.prices", []),
+        # #753 (merged from main): the akcija own-history read now goes to
+        # cjena.price_spans, not public.prices — script it as empty history
+        # (insufficient-history), exactly as the public.prices marker did.
+        ("cjena.price_spans", []),
         ("cjena.chain_latest_price", []),
     ]
     monkeypatch.setattr(v2, "_v2db", lambda: db)

@@ -1975,60 +1975,59 @@ def _scoped_latest_prices_sql(
 
 
 # Own-history rows for the fake-discount check (cjena-hr #104): every price
-# row of the product's chain products dated in [from, to) — strictly BEFORE
-# the checked day. Same store scope and availability rule as the displayed
-# prices, so the history the verdict is built on is the history the user can
-# see. The caller fetches a window twice HISTORY_WINDOW_DAYS wide: the claim
-# row's own date can lag the requested date (latest row per store is
-# `<= date`), and classify_akcija re-filters to the exact [claim_date - 30d,
-# claim_date) window — the filter is idempotent, so a wider fetch is safe
-# and a lag beyond 30 days simply yields no history reference (honest
-# INSUFFICIENT_HISTORY).
+# day of the product's chain products dated in [from, to) — strictly BEFORE
+# the checked day — read from cjena.price_spans (#753), the shop's own price
+# history, so the raw prices table's retention can be shortened to the
+# cleaning tool's minimum. A span [valid_from, valid_to) carries its price
+# over every day in the window, so days a chain published nothing count as
+# history days (the price held); a listing with raw rows but no spans yields
+# no history rows (honest empty history, never a guess). Same store scope
+# and availability rule as the displayed prices, so the history the verdict
+# is built on is the history the user can see. The caller fetches a window
+# twice HISTORY_WINDOW_DAYS wide: the claim row's own date can lag the
+# requested date (latest row per store is `<= date`), and classify_akcija
+# re-filters to the exact [claim_date - 30d, claim_date) window — the filter
+# is idempotent, so a wider fetch is safe and a lag beyond 30 days simply
+# yields no history reference (honest INSUFFICIENT_HISTORY).
 #
 # store_id is selected (cjena-crawler #38, F07): the akcija claim is ONE
 # branch's sale, and the history the claim is judged against must be that
 # branch's own — without branch attribution the classifier could not tell
 # one store's cheap history from another's, and a genuine reduction at one
 # branch could be marked not-genuine because another branch charged less.
-# prices.store_id is NOT NULL (service/db/psql.sql), so every production
-# row is attributable; _chain_akcija filters on it.
+# Every span row is attributable to its store (_chain_akcija filters on it).
+#
+# The inner query conditions on the listing only and ends with OFFSET 0:
+# a condition on valid_from or store_id there makes the planner count one
+# jump per shop, avoid the index that starts with the listing and take the
+# one that starts with the shop (48,162 index searches for 50 rows were
+# seen); OFFSET 0 keeps the planner from moving the outer conditions
+# inside. The $4 store filter and the window and availability conditions
+# therefore stay outside the inner query.
 _HISTORY_PRICES_SQL = """
     SELECT p.chain_product_id, p.store_id, p.price_date,
            {eff} AS eff_price
     FROM (SELECT DISTINCT unnest($1::int[]) AS id) AS listing
     CROSS JOIN LATERAL (
-        -- #683: store expansion. $4 NULL (no town) means "the product's own
-        -- stores" — a price row exists only for a store the product has
-        -- history at, so expanding NULL to the product's store set is
-        -- row-identical to no store filter, and it turns store_id into a
-        -- parameterized join key (st.store_id) so BOTH $4 branches descend
-        -- UNIQUE (chain_product_id, store_id, price_date)
-        -- (prices_chain_product_id_store_id_price_date_key) with chain,
-        -- store AND date as index conditions. Without it the planner was
-        -- free to take idx_prices_price_date_chain_product (price_date
-        -- leading) on the NULL branch — measured on a small homogeneous
-        -- scratch (6,188 rows / 32 dates, PG18.6) and on the 59,388-row CI
-        -- seed. DISTINCT keeps the legacy ANY($1)/ANY($4) duplicate semantics.
-        SELECT DISTINCT unnest(COALESCE($4::int[],
-            (SELECT ARRAY_AGG(x.store_id) FROM public.prices x
-              WHERE x.chain_product_id = listing.id))) AS store_id
-    ) st
-    CROSS JOIN LATERAL (
-        -- Same LATERAL / ORDER BY chain_product_id, store_id pattern as the
-        -- #684 freshness probe: each (listing, store) pair is ONE descent of
-        -- the unique key instead of letting the planner read
-        -- idx_prices_price_date_chain_product and filter chain_product_id
-        -- per row.
-        SELECT p.chain_product_id, p.store_id, p.price_date,
-               p.regular_price, p.special_price, p.available
-        FROM public.prices p
-        WHERE p.chain_product_id = listing.id
-          AND p.store_id = st.store_id
-          AND p.price_date >= $2::date
-          AND p.price_date < $3::date
-          AND ($5::bool OR p.available IS DISTINCT FROM FALSE)
-        ORDER BY p.chain_product_id, p.store_id, p.price_date
+        SELECT s.chain_product_id, s.store_id,
+               greatest(s.valid_from, $2::date) + g.n AS price_date,
+               s.regular_price, s.special_price
+        FROM (
+            SELECT a.chain_product_id, a.store_id, a.valid_from, a.valid_to,
+                   a.regular_price, a.special_price, a.available
+            FROM cjena.price_spans a
+            WHERE a.chain_product_id = listing.id
+            OFFSET 0
+        ) s
+        CROSS JOIN LATERAL generate_series(0,
+            least(COALESCE(s.valid_to, $3::date), $3::date)
+            - greatest(s.valid_from, $2::date) - 1) AS g(n)
+        WHERE s.valid_from < $3::date
+          AND (s.valid_to IS NULL OR s.valid_to > $2::date)
+          AND ($4::int[] IS NULL OR s.store_id = ANY($4::int[]))
+          AND ($5::bool OR s.available IS DISTINCT FROM FALSE)
     ) p
+    WHERE p.price_date >= $2::date AND p.price_date < $3::date
 """
 
 
