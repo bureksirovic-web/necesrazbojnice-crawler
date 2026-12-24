@@ -624,10 +624,12 @@ async def _seed_scratch(conn):
         )
         await conn.execute(
             "INSERT INTO cjena.price_spans (chain_product_id, store_id, chain_id, "
-            "valid_from, regular_price) VALUES ($1, $2, $3, '2026-12-01', 1.99)",
+            "valid_from, regular_price, available) "
+            "VALUES ($1, $2, $3, '2026-12-01', 1.99, $4)",
             cp_id,
             stores[chain],
             chains[chain],
+            available,
         )
         weekly_pairs.add((chains[chain], products[ean]))
 
@@ -664,7 +666,8 @@ KEEPER_KEYS = {
 }
 
 
-def test_purge_script_deletes_only_offenders():
+@pytest.mark.parametrize("raw", ["kept", "stopped growing", "gone"])
+def test_purge_script_deletes_only_offenders(raw):
     from tests._db_provision import (
         deprovision,
         provision_scratch,
@@ -699,10 +702,15 @@ def test_purge_script_deletes_only_offenders():
             conn = await asyncpg.connect(prov.dsn)
             try:
                 await _seed_scratch(conn)
+                if raw == "stopped growing":
+                    # Its last rows say "not available"; the history knows better.
+                    await conn.execute("UPDATE public.prices SET available = FALSE")
             finally:
                 await conn.close()
 
         asyncio.run(_seed())
+        if raw == "gone":
+            _su("DROP TABLE public.prices CASCADE", prov.database)
 
         # Dry run: reads, writes nothing.
         args = argparse.Namespace(dsn=prov.dsn, apply=False)
@@ -734,9 +742,10 @@ def test_purge_script_deletes_only_offenders():
                 assert remaining == KEEPER_KEYS, remaining
                 # Offender prices/chain_prices/price_spans are gone; keeper
                 # rows remain.
-                assert await conn.fetchval("SELECT count(*) FROM public.prices") == len(
-                    KEEPER_KEYS
-                )
+                if raw != "gone":
+                    assert await conn.fetchval(
+                        "SELECT count(*) FROM public.prices"
+                    ) == len(KEEPER_KEYS)
                 assert await conn.fetchval(
                     "SELECT count(*) FROM public.chain_prices"
                 ) == len(KEEPER_KEYS)

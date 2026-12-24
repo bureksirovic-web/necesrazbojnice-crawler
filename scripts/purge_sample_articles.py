@@ -16,7 +16,7 @@ WHY
 WHAT IT DELETES (the same conservative predicates as the ingest filters)
     1. bipa internal test articles: chain bipa, name matching the anchored
        test-article families (VVA/VJVA TEST, TEST ARTIKL, TEST <digit>,
-       SKUP TEST) AND no available price row (mirrors the keep_row double
+       SKUP TEST) AND never available in the price history (mirrors the keep_row double
        condition — a real product bipa marks available survives).
     2. all-zero-barcode sample slots: chains trgocentar/djelo_vodice only
        (the chains #845 measured; lesnina_xxxl publishes all-zeros for REAL
@@ -36,8 +36,9 @@ SAFETY
       prices, chain_prices, cjena.price_spans, chain_products, then the
       orphaned sample products rows (cjena.chain_weekly first). All FKs to
       these tables are NO ACTION, so the order is mandatory.
-    * cjena.price_spans / cjena.chain_weekly are deleted only when the table
-      exists (to_regclass check) — a public-schema-only database skips them.
+    * cjena.price_spans is REQUIRED: "never available" is read from it. The
+      raw table public.prices and cjena.chain_weekly are deleted from only
+      when they exist (to_regclass check).
     * DSN is REQUIRED (CJENA_PURGE_DSN or --dsn); the script refuses to run
       without it, same guard as scripts/backfill_freshness.py. --apply needs
       a read-write role (cjena_rw); a dry run works with cjena_ro.
@@ -90,6 +91,9 @@ ALL_ZERO_SLOT_CHAINS = ("trgocentar", "djelo_vodice")
 # tests/test_purge_sample_articles_845.py against fixture rows.
 BIPA_TEST_NAME_RE = r"^(VVA|VJVA) TEST\y|^TEST ARTIKL\y|^TEST [0-9]|^SKUP TEST\y"
 
+# "Never available" is read from cjena.price_spans, the full history: the raw
+# table public.prices may stop growing or be gone (#753), and an old copy of
+# it would call an article that is on sale today a test article.
 # Select the offender chain_products rows, labelled by category. One query
 # serves the dry run and the apply. ($1/$2/$3 are SQL positional parameters,
 # not Python format fields.)
@@ -103,7 +107,7 @@ SELECT cp.id,
            WHEN c.code = 'bipa'
                 AND cp.name ~* $1
                 AND NOT EXISTS (
-                    SELECT 1 FROM public.prices pr
+                    SELECT 1 FROM cjena.price_spans pr
                     WHERE pr.chain_product_id = cp.id AND pr.available
                 )
                THEN 'bipa_test_article'
@@ -119,7 +123,7 @@ LEFT JOIN public.products p ON p.id = cp.product_id
 WHERE c.code = 'bipa'
       AND cp.name ~* $1
       AND NOT EXISTS (
-          SELECT 1 FROM public.prices pr
+          SELECT 1 FROM cjena.price_spans pr
           WHERE pr.chain_product_id = cp.id AND pr.available
       )
    OR c.code = ANY($2) AND p.ean ~ '^0+$'
@@ -177,6 +181,9 @@ async def _run(args: argparse.Namespace) -> int:
         return 1
 
     try:
+        if not await _table_exists(conn, "cjena.price_spans"):
+            logger.error("No cjena.price_spans: cannot tell what was ever available.")
+            return 1
         offenders = await conn.fetch(
             OFFENDERS_SQL,
             BIPA_TEST_NAME_RE,
@@ -210,22 +217,21 @@ async def _run(args: argparse.Namespace) -> int:
 
         ids = [row["id"] for row in offenders]
         async with conn.transaction():
-            n_prices = await conn.execute(
-                "DELETE FROM public.prices WHERE chain_product_id = ANY($1::int[])",
-                ids,
-            )
+            n_prices = "skipped (table absent)"
+            if await _table_exists(conn, "public.prices"):
+                n_prices = await conn.execute(
+                    "DELETE FROM public.prices WHERE chain_product_id = ANY($1::int[])",
+                    ids,
+                )
             n_chain_prices = await conn.execute(
                 "DELETE FROM public.chain_prices "
                 "WHERE chain_product_id = ANY($1::int[])",
                 ids,
             )
-            n_spans = "skipped (table absent)"
-            if await _table_exists(conn, "cjena.price_spans"):
-                n_spans = await conn.execute(
-                    "DELETE FROM cjena.price_spans "
-                    "WHERE chain_product_id = ANY($1::int[])",
-                    ids,
-                )
+            n_spans = await conn.execute(
+                "DELETE FROM cjena.price_spans WHERE chain_product_id = ANY($1::int[])",
+                ids,
+            )
             n_cp = await conn.execute(
                 "DELETE FROM public.chain_products WHERE id = ANY($1::int[])",
                 ids,
