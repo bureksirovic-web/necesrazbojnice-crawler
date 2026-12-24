@@ -36,7 +36,7 @@ name: Build
 
 on:
   push:
-    branches: ["main"]
+    branches: ["main", "hotfix/**"]
   pull_request:
     branches: ["main"]
   schedule:
@@ -238,6 +238,20 @@ jobs:
           done
           echo "stage-2 cart oracle seed loaded"
 
+          # 4c) #683: deterministic plan proof for the history-read EXPLAIN
+          #     test (tests/test_history_prices_query_683.py). A fresh seed
+          #     carries no statistics, and without them the planner's index
+          #     choice on the small test DB is not stable (measured on the
+          #     59,388-row seed and a 6,188-row homogeneous scratch, PG18).
+          #     Seed WITH statistics as postgres; cjena_ro stays SELECT-only
+          #     (no ownership transfer). The step runs under set -euo
+          #     pipefail with ON_ERROR_STOP=1, so an ANALYZE failure fails
+          #     the job loudly.
+          for db in cjena_api_test cjena; do
+            Q -d "$db" -c "ANALYZE public.prices"
+          done
+          echo "prices statistics seeded"
+
             # 5) Credential files in the rig's systemd-creds format, so the
           #    suite's existing resolution paths (sudo systemd-creds
           #    decrypt /etc/cjena/*.cred in tests/conftest.py,
@@ -413,7 +427,26 @@ jobs:
           # silent pass. Pinned pip-audit version = the one cjena-hr validated
           # locally (2.10.1); pyproject.toml declares the same floor as a dev
           # dependency (issue #42).
-          uvx pip-audit==2.10.1 -r requirements-audit.txt --strict
+          #
+          # Dated exception: CVE-2026-137940 (GHSA-rr9w-vmjp-9cg9), Pillow
+          # ImageMath integer division. No fixed Pillow release exists (13.0.0
+          # is the newest and is affected; checked 2026-12-23). This code does
+          # not use ImageMath. The exception ends by itself: after the date
+          # below, or as soon as any tracked file mentions ImageMath, the job is
+          # red again.
+          exception_until=2027-01-31
+          if [[ "$(date -u +%F)" > "$exception_until" ]]; then
+            echo "::error title=pip-audit::the Pillow exception (CVE-2026-137940) expired on $exception_until; upgrade Pillow or renew it with a reason"; exit 1
+          fi
+          # Every tracked file counts, also scripts without an extension. Only
+          # exit code 1 of git grep means "not found"; an error is not a pass.
+          rc=0; git grep -n 'ImageMath' -- . ':!.github/workflows/ci.yml' ':!CHANGELOG.md' || rc=$?
+          if [ "$rc" -eq 0 ]; then
+            echo "::error title=pip-audit::ImageMath is used now; the Pillow exception (CVE-2026-137940) no longer holds"; exit 1
+          elif [ "$rc" -ne 1 ]; then
+            echo "::error title=pip-audit::the search for ImageMath failed (git grep exit $rc)"; exit 1
+          fi
+          uvx pip-audit==2.10.1 -r requirements-audit.txt --strict --ignore-vuln CVE-2026-137940
 
   scan-resolver:
     runs-on: ubuntu-24.04
