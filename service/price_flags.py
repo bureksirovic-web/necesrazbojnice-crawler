@@ -205,6 +205,7 @@ def classify_akcija(
     *,
     best_price_30: Decimal | None = None,
     min_history_dates: int = MIN_HISTORY_DATES,
+    history_from: date | None = None,
 ) -> FlagResult:
     """Classify the row's akcija price as genuine / not-genuine / no-discount
     / insufficient.
@@ -235,6 +236,12 @@ def classify_akcija(
         min_history_dates: Distinct days of history that counts with a
             usable price needed when no usable ``best_price_30`` is
             available (default 2). 0 disables the depth gate.
+        history_from: The first day the caller has read; None means the
+            caller has read everything. When the comparison window reaches
+            back before that day, or the oldest price read is already the
+            sale price, a lower price may be missing: what would be genuine
+            becomes insufficient. A price that was read and refutes the
+            discount still refutes it.
 
     Returns:
         A :class:`FlagResult` with the verdict, the reason and the numbers.
@@ -269,6 +276,10 @@ def classify_akcija(
     # History that counts: valid prices in [sale_start - 30 days, sale_start).
     # Days on or after the start are the sale itself, never a reference.
     window_start = sale_start - timedelta(days=HISTORY_WINDOW_DAYS)
+    window_incomplete = history_from is not None and (
+        window_start < history_from
+        or (bool(day_prices) and sale_start == min(day_prices))
+    )
     usable_history: list[Decimal] = []
     earlier_days: set[date] = set()
     for day, p in day_prices.items():
@@ -281,6 +292,11 @@ def classify_akcija(
     # sale's own days, so it is no reference; the result still shows it.
     usable_chain_best = (
         chain_best if chain_best is not None and chain_best != current else None
+    )
+
+    too_long_ago = (
+        f"the sale began too long ago (on or before {sale_start}) for the "
+        "history that was read — the 30 days before it are not complete"
     )
 
     def insufficient(reason: str) -> FlagResult:
@@ -414,6 +430,8 @@ def classify_akcija(
         # Every reference is higher: enough history that counts proves the
         # drop, a published low alone does not.
         if history_min is not None and history_days >= min_history_dates:
+            if window_incomplete:
+                return insufficient(too_long_ago)
             return FlagResult(
                 verdict=Verdict.GENUINE,
                 reason=(
@@ -463,6 +481,8 @@ def classify_akcija(
             reference_min=reference_min,
             reference=reference,
         )
+    if window_incomplete:
+        return insufficient(too_long_ago)
     return FlagResult(
         verdict=Verdict.GENUINE,
         reason=(

@@ -1,5 +1,8 @@
 ## [Unreleased]
 
+- The discount check says "not enough history" when the 30 days before the
+  sale were not all read, instead of calling the discount genuine; the history
+  is read far enough back for a 60-day sale on a 14-day-old offer.
 - Prices are answered from the current prices and the history of changes, no longer from the raw daily table; offers of a chain without an import for more than 14 days are not shown.
 - Facts refresh and sample-article clean-up read the price history
   (`cjena.price_spans`) in place of the raw table `public.prices`, which is

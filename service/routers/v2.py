@@ -1274,6 +1274,7 @@ def _chain_akcija(
     history_by_cp: dict[int, list[tuple[int | None, HistoryRow]]],
     *,
     history_unavailable: bool = False,
+    history_from: dt.date | None = None,
 ) -> dict[str, Any] | None:
     """Fake-discount verdict for one chain's displayed akcija price (#104).
 
@@ -1298,8 +1299,9 @@ def _chain_akcija(
         nothing about the claimed branch); rows with no store attribution
         are kept (prices.store_id is NOT NULL, so this only happens for
         synthetic rows; dropping them unproven would over-filter).
-    classify_akcija re-filters the history to the exact window before the
-    claim row's date, so the date scope is preserved either way.
+    classify_akcija narrows the history to the 30 days before the sale began.
+    `history_from` is the first day that was read: when those 30 days reach
+    back before it, no discount is called genuine.
 
     `history_unavailable`: the history read was cut off. "Not read" is not
     "none exists": the missing rows can only lower the reference, so the
@@ -1358,6 +1360,7 @@ def _chain_akcija(
         ),
         history,
         best_price_30=reference_best,
+        history_from=history_from,
     )
     if history_unavailable:
         result = dataclasses.replace(
@@ -1566,6 +1569,7 @@ def _aggregate_chains(
     search_store_id: int | None = None,
     packs_by_cp: dict[int, OfferPack] | None = None,
     history_unavailable: bool = False,
+    history_from: dt.date | None = None,
 ) -> dict[str, list[dict[str, Any]]]:
     """Group per-chain-product latest-price rows into per-chain response rows.
 
@@ -1853,7 +1857,10 @@ def _aggregate_chains(
             row.update(_offer_location(locations.get(representative["store_id"], {})))
         if history_by_cp is not None:
             row["akcija"] = _chain_akcija(
-                rows, history_by_cp, history_unavailable=history_unavailable
+                rows,
+                history_by_cp,
+                history_unavailable=history_unavailable,
+                history_from=history_from,
             )
             if scan_detail:
                 # The promotion verdict may refer to a different store.
@@ -1993,12 +2000,12 @@ def _scoped_latest_prices_sql(
 # history days (the price held); a listing with raw rows but no spans yields
 # no history rows (honest empty history, never a guess). Same store scope
 # and availability rule as the displayed prices, so the history the verdict
-# is built on is the history the user can see. The caller fetches a window
-# twice HISTORY_WINDOW_DAYS wide: the claim row's own date can lag the
-# requested date (latest row per store is `<= date`), and classify_akcija
-# re-filters to the exact [claim_date - 30d, claim_date) window — the filter
-# is idempotent, so a wider fetch is safe and a lag beyond 30 days simply
-# yields no history reference (honest INSUFFICIENT_HISTORY).
+# is built on is the history the user can see. The caller reads
+# HISTORY_READ_DAYS back from the checked day: classify_akcija compares with
+# the HISTORY_WINDOW_DAYS days before the sale BEGAN, the sale may have run
+# for up to SALE_LENGTH_DAYS, and the offer itself may be STALE_HIDE_DAYS old.
+# It gets the first day read as history_from: a sale that began still earlier
+# is INSUFFICIENT_HISTORY, never genuine.
 #
 # store_id is selected (cjena-crawler #38, F07): the akcija claim is ONE
 # branch's sale, and the history the claim is judged against must be that
@@ -2014,6 +2021,8 @@ def _scoped_latest_prices_sql(
 # seen); OFFSET 0 keeps the planner from moving the outer conditions
 # inside. The $4 store filter and the window and availability conditions
 # therefore stay outside the inner query.
+SALE_LENGTH_DAYS = 60
+HISTORY_READ_DAYS = HISTORY_WINDOW_DAYS + SALE_LENGTH_DAYS + STALE_HIDE_DAYS
 _HISTORY_PRICES_SQL = """
     SELECT p.chain_product_id, p.store_id, p.price_date,
            {eff} AS eff_price
@@ -3880,6 +3889,7 @@ async def _build_products_response(
         locations = {**national_locations, **locations}
     history_by_cp: dict[int, list[tuple[int | None, HistoryRow]]] | None = None
     history_unavailable = False
+    history_from = date - dt.timedelta(days=HISTORY_READ_DAYS)
     if with_akcija:
         history_by_cp = {}
         try:
@@ -3895,7 +3905,7 @@ async def _build_products_response(
             hist_rows = await _v2db().fetch_in_savepoint(
                 _HISTORY_PRICES_SQL.format(eff=_EFF.format(a="p")),
                 [cp["id"] for cp in cp_rows],
-                date - dt.timedelta(days=2 * HISTORY_WINDOW_DAYS),
+                history_from,
                 date,
                 store_ids,
                 include_unavailable,
@@ -3952,6 +3962,7 @@ async def _build_products_response(
         packs_by_cp=packs_by_cp,
         ineligible_rows=ineligible,
         history_unavailable=history_unavailable,
+        history_from=history_from,
     )
 
 
@@ -4028,6 +4039,7 @@ def _assemble_products(
     packs_by_cp: dict[int, OfferPack] | None = None,
     ineligible_rows: list[tuple[dict[str, Any], str]] | None = None,
     history_unavailable: bool = False,
+    history_from: dt.date | None = None,
 ) -> list[dict[str, Any]]:
     listings_by_product: dict[int, list[dict[str, Any]]] = {}
     for cp in cp_rows:
@@ -4066,6 +4078,7 @@ def _assemble_products(
             search_store_id=search_store_id,
             packs_by_cp=packs_by_cp,
             history_unavailable=history_unavailable,
+            history_from=history_from,
         )
         chains_rows = [row for code in sorted(grouped) for row in grouped[code]]
         payload = _product_payload(product, chains_rows)

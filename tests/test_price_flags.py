@@ -885,3 +885,118 @@ def test_running_sale_insufficient_reason_best_price_30_equal_to_sale():
     assert "best_price_30 missing" not in result.reason
     assert "equals the akcija price 1.95" in result.reason
     assert "proves nothing about the time before the sale" in result.reason
+
+
+def _long_sale_history(lower_days=None):
+    # Synthetic: sale at 1.95 from 2026-11-21 (29 days before the row on
+    # 2026-12-20); the 30 days before the sale start (2026-10-22..2026-11-20)
+    # at 2.39, except any day named in lower_days.
+    lower_days = lower_days or {}
+    window = tuple(
+        HistoryRow(
+            price_date=date(2026, 10, 22) + timedelta(days=offset),
+            price=lower_days.get(
+                date(2026, 10, 22) + timedelta(days=offset), Decimal("2.39")
+            ),
+        )
+        for offset in range(30)
+    )
+    return window + _history_run(date(2026, 11, 21), 29, Decimal("1.95"))
+
+
+def _long_sale_row():
+    return PriceRow(
+        price_date=date(2026, 12, 20),
+        regular_price=Decimal("2.39"),
+        special_price=Decimal("1.95"),
+    )
+
+
+def test_history_from_cutting_two_window_days_hides_lower_price():
+    # (a) 60 days read before an offer 3 days old: history_from is
+    # 2026-10-24, two days into the window before the sale. The only lower
+    # prices (1.50) sit in the two unread days.
+    full = _long_sale_history(
+        {date(2026, 10, 22): Decimal("1.50"), date(2026, 10, 23): Decimal("1.50")}
+    )
+    truncated = tuple(h for h in full if h.price_date >= date(2026, 10, 24))
+    result = classify_akcija(
+        _long_sale_row(), truncated, history_from=date(2026, 10, 24)
+    )
+    assert result.verdict is Verdict.INSUFFICIENT_HISTORY
+    assert "too long ago" in result.reason
+    result = classify_akcija(_long_sale_row(), full, history_from=None)
+    assert result.verdict is Verdict.NOT_GENUINE
+    assert result.reference_min == Decimal("1.50")
+
+
+def test_history_from_everything_read_without_lower_price_is_genuine():
+    # (b) Same sale, everything read, no lower price in the window.
+    result = classify_akcija(_long_sale_row(), _long_sale_history(), history_from=None)
+    assert result.verdict is Verdict.GENUINE
+    assert result.history_min == Decimal("2.39")
+    assert result.history_days == 30
+
+
+def test_history_from_incomplete_window_lower_price_visible_is_not_genuine():
+    # (c) Incomplete window, but a lower price in the visible part refutes.
+    history = _long_sale_history({date(2026, 11, 10): Decimal("1.50")})
+    truncated = tuple(h for h in history if h.price_date >= date(2026, 10, 24))
+    result = classify_akcija(
+        _long_sale_row(), truncated, history_from=date(2026, 10, 24)
+    )
+    assert result.verdict is Verdict.NOT_GENUINE
+    assert result.reference == "history_min"
+    assert result.reference_min == Decimal("1.50")
+
+
+def test_history_from_sale_at_current_price_on_every_day_read():
+    # (d) Every day read is at the sale price: the sale may be older than
+    # the first day read, so even a published low above it cannot prove
+    # the drop.
+    row = PriceRow(
+        price_date=date(2026, 12, 6),
+        regular_price=Decimal("2.39"),
+        special_price=Decimal("1.95"),
+        best_price_30=Decimal("2.39"),
+    )
+    history = _history_run(date(2026, 11, 26), 10, Decimal("1.95"))
+    result = classify_akcija(row, history, history_from=date(2026, 11, 26))
+    assert result.verdict is Verdict.INSUFFICIENT_HISTORY
+    assert "too long ago" in result.reason
+
+
+def test_oldest_price_read_is_the_sale_price_although_the_window_was_read():
+    # Our own record may begin in the middle of a sale: read far back enough,
+    # but the oldest price found is already the sale price. Its start is
+    # unknown, so a published low above it does not prove the drop.
+    row = PriceRow(
+        price_date=date(2026, 12, 20),
+        regular_price=Decimal("2.39"),
+        special_price=Decimal("1.95"),
+        best_price_30=Decimal("2.39"),
+    )
+    history = _history_run(date(2026, 12, 6), 14, Decimal("1.95"))
+    result = classify_akcija(row, history, history_from=date(2026, 9, 7))
+    assert result.verdict is Verdict.INSUFFICIENT_HISTORY
+    # One earlier day at another price dates the start: the window counts.
+    dated = (HistoryRow(price_date=date(2026, 12, 5), price=Decimal("2.39")), *history)
+    result = classify_akcija(row, dated, history_from=date(2026, 9, 7))
+    assert result.verdict is Verdict.GENUINE
+
+
+def test_history_from_none_matches_omitted():
+    # (e) Explicit None is the old behaviour.
+    row = _long_sale_row()
+    assert classify_akcija(
+        row, _long_sale_history(), history_from=None
+    ) == classify_akcija(row, _long_sale_history())
+    fake = PriceRow(
+        price_date=ROW_DATE,
+        regular_price=Decimal("4.99"),
+        special_price=Decimal("4.49"),
+        best_price_30=Decimal("3.99"),
+    )
+    assert (
+        classify_akcija(fake, HIST4, history_from=None).verdict is Verdict.NOT_GENUINE
+    )
