@@ -69,7 +69,16 @@ def test_staples_matches_home_grid(client, town, monkeypatch):
     response = client.get("/v2/staples", params={"town": town})
     assert response.status_code == 200, response.text
     assert response.json() == {"town": town, "tiles": expected, "outage": False}
-    assert len(statements) == 1
+    # One batch for the whole grid, never one per tile; the listings it finds
+    # may ask for their reviewed pack sizes once.
+    packs = [sql for sql in statements if "WITH scope AS MATERIALIZED" not in sql]
+    assert len(statements) - len(packs) == 1
+    assert len(packs) <= 1
+    assert all("FROM cjena.offer_pack_active" in sql for sql in packs)
+    if town == "zagreb":
+        # The seeded prices are found: this comparison is not one of two
+        # empty grids.
+        assert any(tile["status"] == "hit" for tile in expected)
 
 
 def test_staples_filters_each_store_before_choosing_minimum(monkeypatch):
