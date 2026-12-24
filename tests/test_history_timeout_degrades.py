@@ -251,9 +251,10 @@ VALUES
      (SELECT id FROM public.stores WHERE code = '{SEED_STORE}'),
      '{HIST_DAY_1}', 1.40, TRUE)
     ON CONFLICT (chain_product_id, store_id, price_date) DO NOTHING;
--- #753: the history product's own history mirrored into cjena.price_spans
+-- #753: the history products' own history mirrored into cjena.price_spans
 -- as one-day spans so the spans-based history read sees the same days and
--- the verdicts stay identical (history_days == 2, history_min == 1.70).
+-- the verdicts stay identical (history_days == 2, history_min == 1.70;
+-- C's cheaper day 1.40 likewise).
 INSERT INTO cjena.price_spans
     (chain_product_id, store_id, chain_id, valid_from, valid_to,
      regular_price, special_price, available)
@@ -265,7 +266,11 @@ VALUES
     ((SELECT id FROM public.chain_products WHERE code = '{CP_HISTORY}'),
      (SELECT id FROM public.stores WHERE code = '{SEED_STORE}'),
      (SELECT id FROM public.chains WHERE code = '{SEED_CHAIN}'),
-     '{HIST_DAY_1}', '{HIST_DAY_1}'::date + 1, 1.80, NULL, TRUE)
+     '{HIST_DAY_1}', '{HIST_DAY_1}'::date + 1, 1.80, NULL, TRUE),
+    ((SELECT id FROM public.chain_products WHERE code = '{CP_CHEAPER_BEFORE}'),
+     (SELECT id FROM public.stores WHERE code = '{SEED_STORE}'),
+     (SELECT id FROM public.chains WHERE code = '{SEED_CHAIN}'),
+     '{HIST_DAY_1}', '{HIST_DAY_1}'::date + 1, 1.40, NULL, TRUE)
     ON CONFLICT DO NOTHING;
 GRANT USAGE ON SCHEMA public, cjena TO {provision.role};
 GRANT SELECT ON ALL TABLES IN SCHEMA public, cjena TO {provision.role};

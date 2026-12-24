@@ -1996,29 +1996,36 @@ def _scoped_latest_prices_sql(
 # one store's cheap history from another's, and a genuine reduction at one
 # branch could be marked not-genuine because another branch charged less.
 # Every span row is attributable to its store (_chain_akcija filters on it).
+#
+# The inner query conditions on the listing only and ends with OFFSET 0:
+# a condition on valid_from or store_id there makes the planner count one
+# jump per shop, avoid the index that starts with the listing and take the
+# one that starts with the shop (48,162 index searches for 50 rows were
+# seen); OFFSET 0 keeps the planner from moving the outer conditions
+# inside. The $4 store filter and the window and availability conditions
+# therefore stay outside the inner query.
 _HISTORY_PRICES_SQL = """
     SELECT p.chain_product_id, p.store_id, p.price_date,
            {eff} AS eff_price
     FROM (SELECT DISTINCT unnest($1::int[]) AS id) AS listing
     CROSS JOIN LATERAL (
-        SELECT DISTINCT unnest(COALESCE($4::int[],
-            (SELECT ARRAY_AGG(DISTINCT x.store_id) FROM cjena.price_spans x
-              WHERE x.chain_product_id = listing.id))) AS store_id
-    ) st
-    CROSS JOIN LATERAL (
         SELECT s.chain_product_id, s.store_id,
                greatest(s.valid_from, $2::date) + g.n AS price_date,
                s.regular_price, s.special_price
-        FROM cjena.price_spans s
+        FROM (
+            SELECT a.chain_product_id, a.store_id, a.valid_from, a.valid_to,
+                   a.regular_price, a.special_price, a.available
+            FROM cjena.price_spans a
+            WHERE a.chain_product_id = listing.id
+            OFFSET 0
+        ) s
         CROSS JOIN LATERAL generate_series(0,
             least(COALESCE(s.valid_to, $3::date), $3::date)
             - greatest(s.valid_from, $2::date) - 1) AS g(n)
-        WHERE s.chain_product_id = listing.id
-          AND s.store_id = st.store_id
-          AND s.valid_from < $3::date
+        WHERE s.valid_from < $3::date
           AND (s.valid_to IS NULL OR s.valid_to > $2::date)
+          AND ($4::int[] IS NULL OR s.store_id = ANY($4::int[]))
           AND ($5::bool OR s.available IS DISTINCT FROM FALSE)
-        ORDER BY s.chain_product_id, s.store_id, s.valid_from
     ) p
     WHERE p.price_date >= $2::date AND p.price_date < $3::date
 """

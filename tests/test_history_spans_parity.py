@@ -30,6 +30,11 @@ queries run with the same $1..$5.
    no spans): 0 rows new, 10 rows raw (honest empty history).
 4. test_history_spans_window_is_half_open — A,S1 window (12-04,12-07):
    exactly the 3 days 12-04,12-05,12-06, all eff 1.50.
+5. test_history_spans_read_searches_by_listing_only — with
+   enable_seqscan off, every Index Cond in the EXPLAIN plan names
+   chain_product_id only, for both $4 branches.
+6. test_history_spans_duplicate_ids_and_stores_give_rows_once — a
+   listing or shop repeated in $1 / $4 gives the same rows, once.
 """
 
 from __future__ import annotations
@@ -337,3 +342,66 @@ def test_history_spans_window_is_half_open(seeded):
     assert _key(rows) == [(a, s1, _day(n), Decimal("1.50")) for n in (4, 5, 6)], (
         f"half-open window wrong: {rows}"
     )
+
+
+def test_history_spans_read_searches_by_listing_only(seeded):
+    """The plan searches price_spans by listing only: every Index Cond
+    names chain_product_id, none names valid_from or store_id, and there
+    is no Seq Scan on price_spans — for $4 NULL and for $4 with S1."""
+    sql = _formatted_history_sql()
+    ids = [seeded["cp"]["A"], seeded["cp"]["B"]]
+    s1 = seeded["store"]["S1"]
+    branches = {
+        "NULL $4": "NULL::int[]",
+        "S1 $4": f"ARRAY[{s1}]",
+    }
+
+    async def explain_all():
+        import asyncpg
+
+        conn = await asyncpg.connect(seeded["dsn"])
+        try:
+            async with conn.transaction():
+                await conn.execute("SET LOCAL enable_seqscan = off")
+                plans = {}
+                for label, stores_literal in branches.items():
+                    literal_sql = (
+                        sql.replace("$1::int[]", f"ARRAY[{ids[0]}, {ids[1]}]")
+                        .replace("$2::date", f"DATE '{_day(1).isoformat()}'")
+                        .replace("$3::date", f"DATE '{_day(11).isoformat()}'")
+                        .replace("$4::int[]", stores_literal)
+                        .replace("$5::bool", "true")
+                    )
+                    rows = await conn.fetch("EXPLAIN " + literal_sql)
+                    plans[label] = "\n".join(r[0] for r in rows)
+                return plans
+        finally:
+            await conn.close()
+
+    for label, plan in asyncio.run(explain_all()).items():
+        cond_lines = [line for line in plan.splitlines() if "Index Cond:" in line]
+        assert cond_lines, f"no Index Cond line ({label}):\n{plan}"
+        for line in cond_lines:
+            assert "chain_product_id" in line, (
+                f"Index Cond does not name chain_product_id ({label}): {line}\n{plan}"
+            )
+            assert "valid_from" not in line and "store_id" not in line, (
+                f"Index Cond names valid_from or store_id ({label}): {line}\n{plan}"
+            )
+        assert "Seq Scan on price_spans" not in plan, (
+            f"Seq Scan on price_spans ({label}):\n{plan}"
+        )
+
+
+def test_history_spans_duplicate_ids_and_stores_give_rows_once(seeded):
+    """A listing twice in $1 and a shop twice in $4 give the same rows
+    as without the repeats."""
+    new = _formatted_history_sql()
+    a, b, s1 = seeded["cp"]["A"], seeded["cp"]["B"], seeded["store"]["S1"]
+    base = asyncio.run(
+        _fetch(seeded["dsn"], new, [a, b], _day(1), _day(11), [s1], True)
+    )
+    dup = asyncio.run(
+        _fetch(seeded["dsn"], new, [a, a, b], _day(1), _day(11), [s1, s1], True)
+    )
+    assert _key(dup) == _key(base), f"duplicate ids/stores changed rows: {dup}"
