@@ -196,7 +196,7 @@ class _CatalogFixture:
         # Prices BEFORE chain_products: since cr#507 the ordinary path's
         # price SQL carries the store-chain EXISTS and mentions
         # public.chain_products too.
-        if "FROM public.prices" in sql and "anchor_price_date" in sql:
+        if "FROM cjena.current_store_prices" in sql and "anchor_price_date" in sql:
             return [
                 dict(
                     chain_product_id=pid,

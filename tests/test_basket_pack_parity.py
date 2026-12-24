@@ -114,7 +114,7 @@ class BasketDB(FakeDB):
         # Latest prices BEFORE chain_products: since cr#507 the ordinary
         # path's price SQL carries the store-chain EXISTS and so mentions
         # public.chain_products too.
-        if "FROM public.prices" in sql:
+        if "FROM cjena.current_store_prices" in sql:
             # Store-filter-aware price rows: a scoped fetch (store_ids given)
             # only sees its own stores; an unscoped fetch sees everything.
             # Luna FIX #7 (PR #383): the basket parity fetch must be scoped,

@@ -167,7 +167,7 @@ def _scripted_basket_db(price_rows):
             # cjena-crawler#285: the basket's chain-minimum parity fetch
             # resolves listing chain_ids to chain codes via this query.
             ("SELECT id, code FROM public.chains", [{"id": 1, "code": "stu"}]),
-            ("FROM public.prices", price_rows),
+            ("FROM cjena.current_store_prices", price_rows),
         ]
     )
 

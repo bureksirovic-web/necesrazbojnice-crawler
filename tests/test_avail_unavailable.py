@@ -217,10 +217,10 @@ def _seed_max_date(dbq) -> dt.date:
 def test_db_latest_row_wins_equivalence(patched_v2_settings, dbq):
     """The router query returns exactly the latest row per (cp, store).
 
-    Compared against an explicitly written latest-row-wins probe: every
-    returned row's price_date equals the group's max price_date, and the
+    Compared against an explicitly written latest-row-wins probe: the
     returned (cp, store) set equals the set of groups whose LATEST row is
-    available (IS DISTINCT FROM FALSE).
+    available (IS DISTINCT FROM FALSE), with that row's price. The day shown
+    is the asked day: every seeded chain was imported after it.
     """
     as_of = _seed_max_date(dbq)
     cp_ids = [
@@ -241,24 +241,26 @@ def test_db_latest_row_wins_equivalence(patched_v2_settings, dbq):
         """
         WITH latest AS (
             SELECT DISTINCT ON (chain_product_id, store_id)
-                   chain_product_id, store_id, price_date, available
+                   chain_product_id, store_id, available,
+                   LEAST(regular_price, special_price) AS eff_price
             FROM public.prices
             WHERE chain_product_id = ANY($1::int[])
               AND price_date <= $2::date
             ORDER BY chain_product_id, store_id, price_date DESC
         )
-        SELECT chain_product_id, store_id, price_date
+        SELECT chain_product_id, store_id, eff_price
         FROM latest
         WHERE available IS DISTINCT FROM FALSE
         """,
         cp_ids,
         as_of,
     )
-    got_keys = {(r["chain_product_id"], r["store_id"]): r["price_date"] for r in got}
+    got_keys = {(r["chain_product_id"], r["store_id"]): r["eff_price"] for r in got}
     exp_keys = {
-        (r["chain_product_id"], r["store_id"]): r["price_date"] for r in expected
+        (r["chain_product_id"], r["store_id"]): r["eff_price"] for r in expected
     }
     assert got_keys == exp_keys
+    assert {r["price_date"] for r in got} == {as_of}
 
 
 def test_db_real_sql_string_on_synthetic_multi_day_rows(patched_v2_settings, dbq):
@@ -289,14 +291,13 @@ def test_db_real_sql_string_on_synthetic_multi_day_rows(patched_v2_settings, dbq
         + """
         , projection AS (
             SELECT DISTINCT ON (chain_product_id, store_id) *,
+                   -1 AS chain_id,
                    LEAST(regular_price, special_price) AS eff_price
             FROM synth
             ORDER BY chain_product_id, store_id, price_date DESC
         )
         """
-        + _built_sql()
-        .replace("public.prices", "synth")
-        .replace("cjena.current_store_prices", "projection")
+        + _built_sql().replace("cjena.current_store_prices", "projection")
     )
     as_of = dt.date(2026, 12, 6)
 
@@ -356,6 +357,7 @@ def test_db_unavailable_latest_groups_excluded_unless_flag(patched_v2_settings, 
     for g in unavailable_groups:
         key = (g["chain_product_id"], g["store_id"])
         assert key in flag_keys
-        assert flag_keys[key] == g["price_date"]
+        # The day shown is the asked day (the chain was imported after it).
+        assert flag_keys[key] == as_of
     # The flag can only ADD rows, never remove them.
     assert default_keys <= set(flag_keys)

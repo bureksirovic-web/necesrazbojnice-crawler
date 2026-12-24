@@ -144,6 +144,9 @@ INSERT INTO cjena.store_town
     (store_key, chain_code, store_code, town_slug, method, confidence)
 VALUES ('{SEED_STORE}', '{SEED_CHAIN}', '{SEED_STORE}', '{TOWN}', 'manual', 1)
     ON CONFLICT DO NOTHING;
+INSERT INTO cjena.chain_latest_price (chain_id, latest_price)
+    SELECT id, CURRENT_DATE FROM chains WHERE code = '{SEED_CHAIN}'
+    ON CONFLICT (chain_id) DO UPDATE SET latest_price = EXCLUDED.latest_price;
 INSERT INTO public.prices (chain_product_id, store_id, price_date, regular_price, available)
 VALUES (
     (SELECT id FROM public.chain_products WHERE code = '{SEED_CP_CODE}'),

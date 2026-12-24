@@ -8,13 +8,22 @@ import asyncpg
 import pytest
 
 from service.routers.v2 import _LATEST_LISTING_STORE_SQL, _search_match_sql
-from tests._db_provision import _pg, deprovision, provision_scratch
+from tests._db_provision import (
+    _pg,
+    deprovision,
+    provision_scratch,
+    reload_cjena_schema,
+)
 
 
 @pytest.fixture(scope="module")
 def search_db():
     provision = provision_scratch(with_schema=True)
     try:
+        # cjena.price_spans / chain_latest_price for the current-prices
+        # readers; the raw prices below also feed current_store_prices
+        # through its triggers.
+        reload_cjena_schema(provision)
         # Many lexical hits have historical prices, but their latest offer
         # says unavailable. Other lexical hits belong to an out-of-town chain.
         _pg(
@@ -32,10 +41,16 @@ def search_db():
             SELECT cp.id, cp.chain_id, DATE '2026-12-10' - age, 2,
                    age > 0 OR cp.id IN (1, 2)
             FROM chain_products cp CROSS JOIN generate_series(0, 44) AS age;
+            INSERT INTO cjena.chain_latest_price (chain_id, latest_price)
+            SELECT id, DATE '2026-12-10' FROM chains;
+            INSERT INTO cjena.price_spans (chain_product_id, store_id, chain_id, valid_from, regular_price)
+            SELECT p.chain_product_id, p.store_id, cp.chain_id, MIN(p.price_date), p.regular_price
+            FROM prices p JOIN chain_products cp ON cp.id = p.chain_product_id
+            GROUP BY p.chain_product_id, p.store_id, cp.chain_id, p.regular_price;
             ANALYZE;
-            GRANT USAGE ON SCHEMA public TO """
+            GRANT USAGE ON SCHEMA public, cjena TO """
             + provision.role
-            + "; GRANT SELECT ON ALL TABLES IN SCHEMA public TO "
+            + "; GRANT SELECT ON ALL TABLES IN SCHEMA public, cjena TO "
             + provision.role,
             database=provision.database,
         )
@@ -94,8 +109,9 @@ def test_latest_listing_store_lookup_picks_row_on_or_before_date(search_db):
     # Mid-history: the requested day's own row is the latest on or before it.
     assert asyncio.run(probe("2026-11-15")) == dt.date(2026, 11, 15)
     # Future date: clamps to the newest available row (2026-12-10), never a
-    # later-dated row that does not exist yet.
-    assert asyncio.run(probe("2026-12-25")) == dt.date(2026, 12, 10)
+    # later-dated row that does not exist yet. 2026-12-24 is the last day
+    # the chain (last import 2026-12-10) is still within 14 days.
+    assert asyncio.run(probe("2026-12-24")) == dt.date(2026, 12, 10)
     # Before any data: no row, so the lateral join yields nothing (the search
     # treats that listing/store as having no price for that day).
     assert asyncio.run(probe("2026-10-01")) is None

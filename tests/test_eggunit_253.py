@@ -72,7 +72,7 @@ class FakeDB:
         self.chain_rows = chain_rows
 
     async def fetch(self, sql, *args):
-        if "FROM public.prices" in sql and "anchor_price_date" in sql:
+        if "FROM cjena.current_store_prices" in sql and "anchor_price_date" in sql:
             return self.latest_rows
         if "p.price_date >= $2::date" in sql:  # history window: no history
             return []
@@ -287,7 +287,7 @@ def test_basket_and_search_agree_on_the_egg_ean(client_factory, monkeypatch):
                 return [{"id": 105777, "ean": EAN}]
             if "FROM public.chain_products" in sql:
                 return [{"id": 105777, "chain_id": 28, "product_id": 105777}]
-            if "FROM public.prices" in sql:
+            if "FROM cjena.current_store_prices" in sql:
                 return [dict(row, price_date=args[1]) for row in self.latest_rows]
             return await super().fetch(sql, *args)
 

@@ -506,15 +506,15 @@ class PostgresDatabase(Database):
                     chains.id AS chain_id,
                     chains.code AS chain_code,
                     products.ean,
-                    prices.price_date,
-                    prices.regular_price,
-                    prices.special_price,
-                    prices.best_price_30,
-                    prices.unit_price,
-                    prices.anchor_price,
-                    prices.available,
-                    prices.special_sale_type,
-                    prices.anchor_price_date,
+                    chains_dates.last_price_date AS price_date,
+                    csp.regular_price,
+                    csp.special_price,
+                    csp.best_price_30,
+                    csp.unit_price,
+                    csp.anchor_price,
+                    csp.available,
+                    csp.special_sale_type,
+                    csp.anchor_price_date,
                     stores.code AS store_code,
                     stores.type,
                     stores.address,
@@ -527,9 +527,9 @@ class PostgresDatabase(Database):
                 JOIN chains ON chains.id = chains_dates.chain_id
                 JOIN chain_products ON chain_products.chain_id = chains.id
                 JOIN products ON products.id = chain_products.product_id
-                JOIN prices ON prices.chain_product_id = chain_products.id
-                           AND prices.price_date = chains_dates.last_price_date
-                JOIN stores ON stores.id = prices.store_id
+                JOIN cjena.current_store_prices csp
+                  ON csp.chain_product_id = chain_products.id
+                JOIN stores ON stores.id = csp.store_id
                 WHERE products.id = ANY($1)
             """
 
@@ -543,7 +543,7 @@ class PostgresDatabase(Database):
 
             if not include_unavailable:
                 # NULL means the chain doesn't publish availability
-                query += " AND prices.available IS DISTINCT FROM FALSE"
+                query += " AND csp.available IS DISTINCT FROM FALSE"
 
             rows = await conn.fetch(query, *params)
 

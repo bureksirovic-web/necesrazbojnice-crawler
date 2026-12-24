@@ -602,6 +602,20 @@ def test_search_on_isolated_ci_postgres(monkeypatch):
                 (14, DATE '2026-12-10', 0.49, TRUE),
                 (15, DATE '2026-12-10', 0.12, TRUE)
             ) r(store_id, price_date, price, available);
+            -- History in the new-import shape: one span per price day,
+            -- valid_to = the next price day for the same listing/store,
+            -- NULL when there is none.
+            INSERT INTO cjena.price_spans (chain_product_id, store_id, chain_id,
+                                          valid_from, valid_to, regular_price,
+                                          available)
+            SELECT p.chain_product_id, p.store_id, cp.chain_id, p.price_date,
+                   LEAD(p.price_date) OVER (
+                       PARTITION BY p.chain_product_id, p.store_id
+                       ORDER BY p.price_date
+                   ),
+                   p.regular_price, p.available
+            FROM public.prices p
+            JOIN public.chain_products cp ON cp.id = p.chain_product_id;
             """,
             database=provision.database,
         )

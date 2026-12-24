@@ -1866,6 +1866,10 @@ def _aggregate_chains(
 
 # A historical snapshot (or a future-dated upload) only needs a history
 # probe for pairs whose current row postdates the requested cutoff.
+# Offers of a chain last imported more than this many days before the
+# asked day are hidden: the chain may have stopped, so its old rows
+# must not be quoted as if still current.
+_STALE_HIDE_DAYS = 14
 _OFFER_FIELDS = (
     "price_date",
     "regular_price",
@@ -1876,31 +1880,46 @@ _OFFER_FIELDS = (
     "special_sale_type",
     "best_price_30",
 )
+_OTHER_OFFER_FIELDS = tuple(f for f in _OFFER_FIELDS if f != "price_date")
 _OFFER_AS_OF_SQL = """
     CROSS JOIN LATERAL (
-        SELECT {current_fields}, p.eff_price, p.available
-        WHERE p.price_date <= {date}::date
+        SELECT least({date}::date, coalesce(x.latest_price, x.price_date)) AS price_date,
+               {current_fields}, x.eff_price, x.available
+        FROM (
+            SELECT p.*,
+                   (SELECT latest_price FROM cjena.chain_latest_price
+                     WHERE chain_id = p.chain_id) AS latest_price
+        ) x
+        WHERE x.price_date <= {date}::date
+          AND coalesce(x.latest_price, x.price_date) >= {date}::date - {stale_days}
         UNION ALL
-        SELECT {history_fields}, {eff} AS eff_price, h.available
+        SELECT least({date}::date, coalesce(h.valid_to - 1, {date}::date)) AS price_date,
+               {history_fields}, {eff} AS eff_price, h.available
         FROM LATERAL (
             SELECT candidate.*
-            FROM public.prices candidate
+            FROM cjena.price_spans candidate
             WHERE p.price_date > {date}::date
               AND candidate.chain_product_id = p.chain_product_id
               AND candidate.store_id = p.store_id
-              AND candidate.price_date <= {date}::date
-            ORDER BY candidate.price_date DESC
+              AND candidate.valid_from <= {date}::date
+              AND (candidate.valid_to IS NULL OR candidate.valid_to > {date}::date)
+            ORDER BY candidate.valid_from DESC
             LIMIT 1
         ) h
+        WHERE coalesce(
+                (SELECT latest_price FROM cjena.chain_latest_price
+                 WHERE chain_id = p.chain_id), p.price_date
+              ) >= {date}::date - {stale_days}
     ) offer
 """
 
 
 def _offer_as_of(date: str) -> str:
     return _OFFER_AS_OF_SQL.format(
-        current_fields=", ".join(f"p.{field}" for field in _OFFER_FIELDS),
-        history_fields=", ".join(f"h.{field}" for field in _OFFER_FIELDS),
+        current_fields=", ".join(f"x.{field}" for field in _OTHER_OFFER_FIELDS),
+        history_fields=", ".join(f"h.{field}" for field in _OTHER_OFFER_FIELDS),
         date=date,
+        stale_days=_STALE_HIDE_DAYS,
         eff=_EFF.format(a="h"),
     )
 
@@ -1916,32 +1935,27 @@ _LATEST_PRICES_TEMPLATE = f"""
     ORDER BY p.chain_product_id, p.store_id
 """
 
-# Town comparisons already know the store IDs. Use the existing unique
-# (chain_product_id, store_id, price_date) index to stop at the newest row
-# for each pair instead of reading and sorting its price history.
-# Latest row per (listing, store) ON OR BEFORE the requested date:
-# `price_date <= {date}` filters out future-dated rows, `ORDER BY
-# price_date DESC LIMIT 1` picks the newest remaining one. The UNIQUE
-# (chain_product_id, store_id, price_date) constraint (service/db/psql.sql)
-# makes the ordering deterministic — at most one row per (listing, store,
-# day), so LIMIT 1 can never tie. Luna BLOCK on PR #249 asked for exactly
-# this verification; the semantics are pinned by
+# Latest row per (listing, store) ON OR BEFORE the requested date: the current
+# row, read ONCE through the (chain_product_id, store_id) index, and only when
+# it is newer than the date the cjena.price_spans row valid on the date. Most
+# pairs asked by the batched readers have no price at all, so a second lookup
+# per pair would double their work (measured: staples 3.2 s instead of 1.1 s).
+# Same rule and same 14-day gate as _OFFER_AS_OF_SQL, because it is that text.
+# Luna BLOCK on PR #249 asked for exactly this verification; the semantics are
+# pinned by
 # tests/test_search_work_247.py::test_latest_listing_store_lookup_picks_row_on_or_before_date.
-_LATEST_LISTING_STORE_SQL = """
-    SELECT candidate.*
-    FROM public.prices candidate
-    WHERE candidate.chain_product_id = {listing_id}
-      AND candidate.store_id = {store_id}
-      AND candidate.price_date <= {date}::date
-    ORDER BY candidate.price_date DESC
-    LIMIT 1
+_LATEST_LISTING_STORE_SQL = f"""
+    SELECT p.chain_product_id, p.store_id, offer.*
+    FROM cjena.current_store_prices p
+    {_offer_as_of("{date}")}
+    WHERE p.chain_product_id = {{listing_id}} AND p.store_id = {{store_id}}
 """
 
-# The /v2/staples batched offers (main #205/#235) keep the bounded
-# price-history probe from public.prices: they ask for the newest row per
-# (listing, store) as of the scope date and are NOT part of the #180 S2
-# projection migration. The projection-based current-offers readers above
-# (_LATEST_PRICES_TEMPLATE) are what PR #237 / #180 S2 switched over.
+# The /v2/staples batched offers (main #205/#235) use the bounded
+# current-prices/span probe (_LATEST_LISTING_STORE_SQL): the newest row
+# per (listing, store) as of the scope date. The projection-based
+# current-offers readers above (_LATEST_PRICES_TEMPLATE) use the same
+# current-prices + spans rule via _OFFER_AS_OF_SQL.
 _SCOPED_LATEST_PRICES_HISTORY_SQL = """
     SELECT p.chain_product_id, p.store_id, p.price_date, {eff} AS eff_price,
            p.regular_price, p.special_price, p.unit_price,
@@ -5148,8 +5162,8 @@ _STAPLE_PRICE_FIELDS = (
 
 
 # The planner cannot estimate the size of the batch's SQL-built store array.
-# Skip listings without history, then probe only the newest row per scoped
-# store, as in hydration. Apply eligibility after that probe, before tile LIMIT.
+# Skip listings without a current price, then look up one row per scoped store,
+# as in hydration. Apply eligibility after that lookup, before tile LIMIT.
 _STAPLE_LATEST_ROW_SQL = _LATEST_LISTING_STORE_SQL.format(
     listing_id="priced_listing.chain_product_id",
     store_id="store.id",
@@ -5157,7 +5171,7 @@ _STAPLE_LATEST_ROW_SQL = _LATEST_LISTING_STORE_SQL.format(
 )
 _STAPLE_PRICE_SCOPE_SQL = f"""
     FROM (
-        SELECT chain_product_id FROM public.prices
+        SELECT chain_product_id FROM cjena.current_store_prices
         WHERE chain_product_id = cp.id
         LIMIT 1
     ) priced_listing
@@ -6239,13 +6253,13 @@ ORDER BY c.code
 # chain's prices-only date. This probe answers, for the chains the summary
 # read reports WITHOUT a summary row, whether ANY of them carries prices —
 # i.e. whether the summary is incomplete. It is BOUNDED and never a grouped
-# scan of public.prices:
+# scan:
 #   * it runs only for the chain_ids the summary read flagged as missing
 #     (empty set -> the probe is skipped entirely);
-#   * EXISTS short-circuits on the first price row found;
-#   * chain_products is reached through UNIQUE (chain_id, code) and prices
-#     through UNIQUE (chain_product_id, store_id, price_date) — index probes,
-#     no sequential scan;
+#   * EXISTS short-circuits on the first current-price row found;
+#   * chain_products is reached through UNIQUE (chain_id, code) and
+#     current_store_prices through the index starting with
+#     chain_product_id — index probes, no sequential scan;
 #   * it runs under the same ~1 s transaction-local statement_timeout as the
 #     summary read; a canceled probe answers 503 + Retry-After: 60 like the
 #     summary read (no fallback query).
@@ -6254,13 +6268,10 @@ SELECT EXISTS(
     SELECT 1
     FROM public.chain_products cp
     CROSS JOIN LATERAL (
-        -- #683: ORDER BY matches UNIQUE (chain_product_id, store_id,
-        -- price_date) so each listing is ONE index descent. The plain join
-        -- let the planner skip-scan (price_date, chain_product_id) — 13
-        -- searches per listing, 0.96-1.3 s on prod for hocu_knjigu (80k
-        -- listings, no prices) against the 1 s timeout -> 503. Now ~0.25 s.
+        -- ORDER BY matches the (chain_product_id, store_id) index on
+        -- current_store_prices so each listing is ONE index descent.
         SELECT 1
-        FROM public.prices p
+        FROM cjena.current_store_prices p
         WHERE p.chain_product_id = cp.id
         ORDER BY p.chain_product_id, p.store_id
         LIMIT 1

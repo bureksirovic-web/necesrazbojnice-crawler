@@ -252,6 +252,13 @@ jobs:
           done
           echo "stage-2 cart oracle seed loaded"
 
+          # 4b2) Every seeded chain counts as imported today: the readers hide
+          #      a chain last imported more than 14 days before the asked day.
+          for db in cjena_api_test cjena; do
+            Q -d "$db" -f service/db/cjena_seed_today.sql
+          done
+          echo "seeded chains marked as imported today"
+
           # 4c) #683: deterministic plan proof for the history-read EXPLAIN
           #     test (tests/test_history_prices_query_683.py). A fresh seed
           #     carries no statistics, and without them the planner's index

@@ -19,6 +19,7 @@ from tests._db_provision import (
     deprovision,
     load_current_store_prices,
     provision_scratch,
+    reload_cjena_schema,
 )
 
 
@@ -56,6 +57,16 @@ def offers_db():
             database=provision.database,
         )
         load_current_store_prices(provision.database)
+        # price_spans / chain_latest_price for the past-day probes; the
+        # CHECK the test relies on must survive the cjena reload.
+        reload_cjena_schema(provision)
+        _pg(
+            f"""
+            ALTER TABLE cjena.current_store_prices ADD CHECK (regular_price < 10);
+            GRANT SELECT ON cjena.price_spans, cjena.chain_latest_price TO {provision.role};
+            """,
+            database=provision.database,
+        )
         yield provision
     finally:
         deprovision(provision)
@@ -87,6 +98,12 @@ def test_projection_import_correction_and_rollback(offers_db, monkeypatch):
             )
             assert await db.add_many_prices([milk(day, 4, available=False)]) == 1
             assert await db.add_many_prices([milk(prior, 2)]) == 1
+            _pg(
+                "INSERT INTO cjena.price_spans "
+                "(chain_product_id, store_id, chain_id, valid_from, valid_to, regular_price) "
+                "VALUES (1, 1, 1, '2026-12-07', '2026-12-08', 2)",
+                database=offers_db.database,
+            )
             assert await v2._latest_prices([1], day, None) == []
             flagged = await v2._latest_prices([1], day, [1, 1], True)
             assert [(r["price_date"], r["eff_price"]) for r in flagged] == [(day, 4)]
@@ -137,31 +154,69 @@ def test_projection_import_correction_and_rollback(offers_db, monkeypatch):
     asyncio.run(run())
 
 
-def test_current_lookup_does_not_execute_history_probe(dbq):
-    row = dbq(
-        "SELECT chain_product_id, store_id, max(price_date) OVER () AS day "
-        "FROM cjena.current_store_prices LIMIT 1"
-    )[0]
-    plan = dbq(
-        "EXPLAIN (ANALYZE, FORMAT JSON) " + v2._SCOPED_LATEST_PRICES_SQL,
-        [row["chain_product_id"]],
-        row["day"],
-        [row["store_id"]],
-        True,
-    )[0]["QUERY PLAN"]
-    root = json.loads(plan)[0]["Plan"]
+def test_current_lookup_does_not_execute_history_probe():
+    # Self-provisioned scratch DB (CJENA_CI_DSN / local postgres), so the
+    # probe runs without the seeded cjena_api_test database that the
+    # session dbq fixture points at. The single current row is seeded via
+    # public.prices, which the projection trigger folds into
+    # cjena.current_store_prices.
+    provision = provision_scratch(with_schema=True)
+    try:
+        reload_cjena_schema(provision)
+        _pg(
+            f"""
+            INSERT INTO chains (id, code) VALUES (1, 'a');
+            INSERT INTO stores (id, chain_id, code) VALUES (1, 1, 'a');
+            INSERT INTO products (id, ean) VALUES (1, '100');
+            INSERT INTO chain_products (id, chain_id, product_id, code, name)
+            VALUES (1, 1, 1, 'a', 'Mlijeko');
+            INSERT INTO prices (chain_product_id, store_id, price_date, regular_price, available)
+            VALUES (1, 1, '2026-12-08', 3, TRUE);
+            INSERT INTO cjena.chain_latest_price (chain_id, latest_price)
+            VALUES (1, '2026-12-08');
+            GRANT SELECT ON cjena.price_spans, cjena.chain_latest_price TO {provision.role};
+            """,
+            database=provision.database,
+        )
 
-    def nodes(node):
-        yield node
-        for child in node.get("Plans", []):
-            yield from nodes(child)
+        async def run():
+            conn = await asyncpg.connect(provision.dsn)
+            try:
+                row = await conn.fetchrow(
+                    "SELECT chain_product_id, store_id, max(price_date) OVER () AS day "
+                    "FROM cjena.current_store_prices LIMIT 1"
+                )
+                plan = await conn.fetchval(
+                    "EXPLAIN (ANALYZE, FORMAT JSON) " + v2._SCOPED_LATEST_PRICES_SQL,
+                    [row["chain_product_id"]],
+                    row["day"],
+                    [row["store_id"]],
+                    True,
+                )
+            finally:
+                await conn.close()
+            return row, plan
 
-    all_nodes = list(nodes(root))
-    history_nodes = [
-        node for node in all_nodes if node.get("Relation Name") == "prices"
-    ]
-    assert history_nodes and all(node["Actual Loops"] == 0 for node in history_nodes)
-    assert root["Actual Rows"] == 1
+        row, plan = asyncio.run(run())
+        root = json.loads(plan)[0]["Plan"]
+
+        def nodes(node):
+            yield node
+            for child in node.get("Plans", []):
+                yield from nodes(child)
+
+        all_nodes = list(nodes(root))
+        # The history probe now reads cjena.price_spans (not public.prices);
+        # with the current row on or before the asked day it must not run.
+        history_nodes = [
+            node for node in all_nodes if node.get("Relation Name") == "price_spans"
+        ]
+        assert history_nodes and all(
+            node["Actual Loops"] == 0 for node in history_nodes
+        )
+        assert root["Actual Rows"] == 1
+    finally:
+        deprovision(provision)
 
 
 def test_concurrent_backdated_insert_is_visible_after_head_delete(offers_db):
