@@ -242,7 +242,7 @@ class FakeDB:
         if "FROM cjena.v_store_town" in sql:
             assert args == (1,)
             return [{"store_id": 10}]
-        if "FROM public.prices" in sql and "anchor_price_date" in sql:
+        if "FROM cjena.current_store_prices" in sql and "anchor_price_date" in sql:
             return self.latest_rows
         if "p.price_date >= $2::date" in sql:  # history window: no history
             return []

@@ -139,6 +139,25 @@ CREATE TABLE IF NOT EXISTS cjena.store_town (
     lat DOUBLE PRECISION,
     lon DOUBLE PRECISION
 );
+CREATE TABLE IF NOT EXISTS cjena.chain_latest_price (
+    chain_id INTEGER PRIMARY KEY,
+    latest_price DATE NOT NULL
+);
+CREATE TABLE IF NOT EXISTS cjena.price_spans (
+    chain_product_id INTEGER NOT NULL,
+    store_id INTEGER NOT NULL,
+    chain_id INTEGER NOT NULL,
+    valid_from DATE NOT NULL,
+    valid_to DATE,
+    regular_price NUMERIC(10,2) NOT NULL,
+    special_price NUMERIC(10,2),
+    unit_price NUMERIC(10,2),
+    best_price_30 NUMERIC(10,2),
+    anchor_price NUMERIC(10,2),
+    available BOOLEAN,
+    special_sale_type VARCHAR(255),
+    anchor_price_date DATE
+);
 INSERT INTO public.chains (code) VALUES
     {chain_rows}
     ON CONFLICT (code) DO NOTHING;

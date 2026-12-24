@@ -198,7 +198,7 @@ class FakePool:
         # ordinary path's price SQL carries the store-chain EXISTS, so it
         # mentions public.chain_products too and would land in the branch
         # below, where args[1] is the price date, not chain IDs) ---
-        if "FROM public.prices" in sql and "anchor_price_date" in sql:
+        if "FROM cjena.current_store_prices" in sql and "anchor_price_date" in sql:
             return self._price_rows(args, include_unavailable_idx=3)
         if "FROM public.chain_products" in sql:
             pids = set(args[0])

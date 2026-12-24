@@ -92,6 +92,21 @@ SELECT cp.id, s.id, DATE '2026-12-06',
        CASE WHEN cp.code::int BETWEEN 17 AND 19 THEN 0.10 ELSE 1.50 END, true
 FROM chain_products cp CROSS JOIN stores s
 WHERE s.code = 'DJAKOVO' AND cp.code::int BETWEEN 9 AND 23;
+
+-- History in the new-import shape: one span per price day, valid_to = the
+-- next price day for the same listing/store, NULL when there is none.
+INSERT INTO cjena.price_spans (chain_product_id, store_id, chain_id,
+                              valid_from, valid_to, regular_price, available)
+SELECT p.chain_product_id, p.store_id, cp.chain_id, p.price_date,
+       LEAD(p.price_date) OVER (
+           PARTITION BY p.chain_product_id, p.store_id ORDER BY p.price_date
+       ),
+       p.regular_price, p.available
+FROM prices p JOIN chain_products cp ON cp.id = p.chain_product_id;
+
+-- Last import today: price_date stays the day of the last change (above).
+INSERT INTO cjena.chain_latest_price (chain_id, latest_price)
+SELECT id, CURRENT_DATE FROM chains;
 """
 
 

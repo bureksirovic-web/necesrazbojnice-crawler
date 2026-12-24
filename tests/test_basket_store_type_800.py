@@ -20,11 +20,11 @@ These tests run against the project's per-run scratch-DB provisioner
 per run, never the live cjena DB. They SKIP without a local postgres unless
 ``CJENA_REQUIRE_DB=1`` (fail-closed rig mode, R6).
 
-``cjena.towns`` / ``cjena.store_town`` here are minimal mirrors of
-service/db/cjena_schema.sql covering only the columns the basket endpoints
-read (the full cjena schema is heavier than this regression needs). The public
-tables (chains/stores/products/chain_products/prices) come from
-service/db/psql.sql via ``provision_scratch(with_schema=True)``.
+The cjena tables (towns/store_town, current_store_prices, chain_latest_price,
+price_spans) come from service/db/cjena_schema.sql via
+``reload_cjena_schema``; the public tables (chains/stores/products/
+chain_products/prices) come from service/db/psql.sql via
+``provision_scratch(with_schema=True)``.
 """
 
 from __future__ import annotations
@@ -40,41 +40,13 @@ import pytest
 from tests._db_provision import (
     deprovision,
     provision_scratch,
+    reload_cjena_schema,
     require_local_postgres,
 )
 from tests.test_provenance_db import _su
 
 import service.routers.v2 as v2
 from service.routers.v2 import BasketPlanItem, BasketPlanRequest
-
-# Minimal mirrors of service/db/cjena_schema.sql — only the columns the basket
-# endpoints read. cjena.towns: _resolve_town / _resolve_town_with_mapping read
-# id, slug, name, municipality, county, lat, lon. cjena.store_town: the store
-# queries read town_slug, chain_code, store_code, address, lat, lon.
-_TOWNS_DDL = """
-CREATE SCHEMA IF NOT EXISTS cjena;
-CREATE TABLE IF NOT EXISTS cjena.towns (
-    id integer PRIMARY KEY,
-    slug text NOT NULL UNIQUE,
-    name text NOT NULL,
-    municipality text,
-    county text,
-    lat double precision,
-    lon double precision
-);
-"""
-
-_STORE_TOWN_DDL = """
-CREATE TABLE IF NOT EXISTS cjena.store_town (
-    store_key text PRIMARY KEY,
-    chain_code text NOT NULL,
-    store_code text NOT NULL,
-    town_slug text NOT NULL,
-    address text,
-    lat double precision,
-    lon double precision
-);
-"""
 
 
 @pytest.fixture(scope="module")
@@ -99,12 +71,20 @@ def scratch_db():
             f"GRANT USAGE, UPDATE ON ALL SEQUENCES IN SCHEMA public TO {prov.role}",
             prov.database,
         )
-        _su(_TOWNS_DDL, prov.database)
-        _su(_STORE_TOWN_DDL, prov.database)
+        # cjena_schema.sql (via the helper) creates cjena.chain_latest_price
+        # and cjena.price_spans alongside the towns/store_town mirrors and
+        # restores cjena.current_store_prices; the _seed inserts below then
+        # populate the price tables through its triggers.
+        reload_cjena_schema(prov)
         _su(f"GRANT USAGE ON SCHEMA cjena TO {prov.role}", prov.database)
         _su(f"GRANT SELECT, INSERT ON cjena.towns TO {prov.role}", prov.database)
         _su(
             f"GRANT SELECT, INSERT ON cjena.store_town TO {prov.role}",
+            prov.database,
+        )
+        _su(
+            f"GRANT SELECT, INSERT, UPDATE ON cjena.chain_latest_price, "
+            f"cjena.price_spans TO {prov.role}",
             prov.database,
         )
 
@@ -179,10 +159,10 @@ async def _seed(dsn: str) -> None:
             )
 
         async def town(tid: int, slug: str, name: str) -> None:
+            # cjena_schema.sql's towns.id is GENERATED ALWAYS; let it assign.
             await conn.execute(
-                "INSERT INTO cjena.towns (id, slug, name, lat, lon) "
-                "VALUES ($1, $2, $3, $4, $5)",
-                tid,
+                "INSERT INTO cjena.towns (slug, name, lat, lon) "
+                "VALUES ($1, $2, $3, $4)",
                 slug,
                 name,
                 45.8,
@@ -194,7 +174,7 @@ async def _seed(dsn: str) -> None:
         ) -> None:
             await conn.execute(
                 "INSERT INTO cjena.store_town (store_key, chain_code, store_code, "
-                "town_slug) VALUES ($1, $2, $3, $4)",
+                "town_slug, method, confidence) VALUES ($1, $2, $3, $4, 'manual', 1)",
                 store_key,
                 chain_code,
                 store_code,
@@ -245,6 +225,24 @@ async def _seed(dsn: str) -> None:
         await price(cp_p, sd, "5.00")
         await price(cp_q, se, "5.00")
         await price(cp_r, sz, "5.00")
+
+        # chain_latest_price / price_spans in the new-import shape: one open
+        # span per seeded price (valid_from = its day, valid_to NULL) and the
+        # chain's last import as the newest seeded price_date.
+        await conn.execute(
+            "INSERT INTO cjena.chain_latest_price (chain_id, latest_price) "
+            "SELECT cp.chain_id, MAX(p.price_date) FROM prices p "
+            "JOIN chain_products cp ON cp.id = p.chain_product_id "
+            "GROUP BY cp.chain_id "
+            "ON CONFLICT (chain_id) DO UPDATE SET latest_price = EXCLUDED.latest_price"
+        )
+        await conn.execute(
+            "INSERT INTO cjena.price_spans (chain_product_id, store_id, chain_id, "
+            "valid_from, valid_to, regular_price, available) "
+            "SELECT p.chain_product_id, p.store_id, cp.chain_id, p.price_date, "
+            "NULL, p.regular_price, p.available FROM prices p "
+            "JOIN chain_products cp ON cp.id = p.chain_product_id"
+        )
     finally:
         await conn.close()
 

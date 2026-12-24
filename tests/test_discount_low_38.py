@@ -144,12 +144,13 @@ class FakePool:
 
     async def fetch(self, sql: str, *args: Any) -> list[dict[str, Any]]:
         self.seen_sql.append(sql)
-        if "FROM public.prices" in sql and "anchor_price_date" in sql:
+        if "FROM cjena.current_store_prices" in sql and "anchor_price_date" in sql:
             return self.latest_rows
         if "p.price_date >= $2::date" in sql:
             # history window query: args are (cp_ids, from_date, to_date, ...)
-            assert args[1] == args[2] - dt.timedelta(days=60), (
-                "history window must be 2x HISTORY_WINDOW_DAYS wide"
+            # 30 days window + 60 days sale + 14 days offer age.
+            assert args[1] == args[2] - dt.timedelta(days=30 + 60 + 14), (
+                "history window must be 30+60+14 days wide"
             )
             return self.history_rows
         if "FROM public.chain_products" in sql:
