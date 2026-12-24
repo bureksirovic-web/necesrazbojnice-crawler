@@ -1,5 +1,6 @@
 ## [Unreleased]
 
+- The discount check reads the price history from the compact table in one pass per listing, so it stays under the 2-second limit with cold data; days on which a shop published nothing count with the price that was still valid (#753, #683).
 - ci: dated exception for CVE-2026-137940 (Pillow ImageMath, no fixed release yet); expires 2027-01-31 or as soon as ImageMath is used.
 - tests: the catalogue-query and quarantine fixtures follow the run date; the fixed December dates left the seven-day window on 2026-12-23.
 - `/v2/products/{ean}/` no longer answers 500 when the 2 s statement timeout cancels the
