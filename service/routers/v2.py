@@ -118,7 +118,7 @@ from service.compare_trip import (
     travel_km,
 )
 from service.config import settings
-from service.db.psql import MATCH_EXPR_SQL
+from service.db.psql import MATCH_EXPR_SQL, STALE_HIDE_DAYS
 from service.listing_queries import (
     ListingRules,
     fold_name,
@@ -1866,10 +1866,6 @@ def _aggregate_chains(
 
 # A historical snapshot (or a future-dated upload) only needs a history
 # probe for pairs whose current row postdates the requested cutoff.
-# Offers of a chain last imported more than this many days before the
-# asked day are hidden: the chain may have stopped, so its old rows
-# must not be quoted as if still current.
-_STALE_HIDE_DAYS = 14
 _OFFER_FIELDS = (
     "price_date",
     "regular_price",
@@ -1919,7 +1915,7 @@ def _offer_as_of(date: str) -> str:
         current_fields=", ".join(f"x.{field}" for field in _OTHER_OFFER_FIELDS),
         history_fields=", ".join(f"h.{field}" for field in _OTHER_OFFER_FIELDS),
         date=date,
-        stale_days=_STALE_HIDE_DAYS,
+        stale_days=STALE_HIDE_DAYS,
         eff=_EFF.format(a="h"),
     )
 

@@ -94,6 +94,12 @@ def _clip(value, width):
     return value[:width]
 
 
+# Offers of a chain last imported more than this many days before the asked
+# day are hidden: the chain may have stopped, so its old rows must not be
+# quoted as if still current. One value for v1 (here) and v2.
+STALE_HIDE_DAYS = 14
+
+
 class PostgresDatabase(Database):
     """PostgreSQL implementation of the database interface using asyncpg."""
 
@@ -531,10 +537,11 @@ class PostgresDatabase(Database):
                   ON csp.chain_product_id = chain_products.id
                 JOIN stores ON stores.id = csp.store_id
                 WHERE products.id = ANY($1)
+                  AND chains_dates.last_price_date >= CURRENT_DATE - $2::int
             """
 
-            params = [product_ids]
-            param_idx = 2
+            params: list[Any] = [product_ids, STALE_HIDE_DAYS]
+            param_idx = 3
 
             if store_ids is not None:
                 query += f" AND stores.id = ANY(${param_idx})"

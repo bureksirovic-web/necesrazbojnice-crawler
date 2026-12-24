@@ -20,6 +20,7 @@ import asyncpg
 import pytest
 
 import service.routers.v2 as v2
+from service.db.psql import PostgresDatabase
 from service.db.ro import ReadOnlyDatabase
 from tests._db_provision import (
     _pg,
@@ -557,6 +558,49 @@ def test_no_raw_prices_statement_in_server_code():
     assert not re.search(r"\b(FROM|JOIN)\s+prices\b", code, re.I)
     assert "cjena.current_store_prices" in code
     assert "chains_dates.last_price_date" in code
+
+
+@pytest.mark.parametrize("age,shown", [(14, True), (15, False)])
+def test_v1_store_prices_hide_a_chain_no_longer_imported(age, shown):
+    provision = _new_provision()
+    try:
+
+        async def main():
+            conn = await asyncpg.connect(provision.dsn)
+            try:
+                await conn.execute(
+                    """
+                    INSERT INTO chains (id, code) VALUES (1,'one');
+                    INSERT INTO stores (id, chain_id, code) VALUES (1,1,'s1');
+                    INSERT INTO products (id, ean, name) VALUES (1,'111','Mlijeko');
+                    INSERT INTO chain_products (id, chain_id, product_id, code, name)
+                    VALUES (1,1,1,'c1','Mlijeko 1 l');
+                    INSERT INTO cjena.current_store_prices (chain_product_id, store_id,
+                        product_id, chain_id, price_date, regular_price, available)
+                    VALUES (1,1,1,1,CURRENT_DATE - 40,3.00,TRUE);
+                    """
+                )
+                await conn.execute(
+                    "INSERT INTO chain_stats (chain_id, price_date, price_count, "
+                    "store_count) VALUES (1, CURRENT_DATE - $1::int, 1, 1)",
+                    age,
+                )
+                last = await conn.fetchval("SELECT CURRENT_DATE - $1::int", age)
+            finally:
+                await conn.close()
+            db = PostgresDatabase(provision.dsn, min_size=1, max_size=1)
+            await db.connect()
+            try:
+                return last, await db.get_product_store_prices([1])
+            finally:
+                await db.close()
+
+        last, rows = asyncio.run(main())
+        # The day shown is the last import, not the day of the last change.
+        expected = [(Decimal("3.00"), last)] if shown else []
+        assert [(r.regular_price, r.price_date) for r in rows] == expected
+    finally:
+        deprovision(provision)
 
 
 def test_latest_listing_store_explain_index_scans_only():
