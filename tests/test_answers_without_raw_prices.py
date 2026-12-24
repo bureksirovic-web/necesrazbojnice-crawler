@@ -14,6 +14,7 @@ import datetime as dt
 import pathlib
 import re
 from decimal import Decimal
+from unittest.mock import patch
 
 import asyncpg
 import pytest
@@ -243,6 +244,10 @@ _SPANS = [
 ]
 
 
+def _money(value: str | None) -> Decimal | None:
+    return Decimal(value) if value else None
+
+
 async def _seed(conn):
     await conn.execute(
         "INSERT INTO chains (id, code) VALUES (1,'fresh'),(2,'boundary'),(3,'nolatest')"
@@ -275,10 +280,10 @@ async def _seed(conn):
             row[2],
             row[3],
             Decimal(row[4]),
-            Decimal(row[5]) if row[5] else None,
-            Decimal(row[6]) if row[6] else None,
-            Decimal(row[7]) if row[7] else None,
-            Decimal(row[8]) if row[8] else None,
+            _money(row[5]),
+            _money(row[6]),
+            _money(row[7]),
+            _money(row[8]),
             row[9],
             row[10],
             row[11],
@@ -295,10 +300,10 @@ async def _seed(conn):
             row[3],
             row[4],
             Decimal(row[5]),
-            Decimal(row[6]) if row[6] else None,
-            Decimal(row[7]) if row[7] else None,
-            Decimal(row[8]) if row[8] else None,
-            Decimal(row[9]) if row[9] else None,
+            _money(row[6]),
+            _money(row[7]),
+            _money(row[8]),
+            _money(row[9]),
             row[10],
             row[11],
             row[12],
@@ -352,12 +357,8 @@ def _latest_prices(seeded, ids, day, stores=None, include=False):
         try:
             import service.routers.v2 as _v2
 
-            orig = _v2._v2db
-            _v2._v2db = lambda: db
-            try:
+            with patch.object(_v2, "_v2db", lambda: db):
                 return await _v2._latest_prices(ids, day, stores, include)
-            finally:
-                _v2._v2db = orig
         finally:
             await db.close()
 
@@ -394,9 +395,7 @@ def test_search_and_basket_match_show_fresh_and_boundary(seeded):
         try:
             import service.routers.v2 as _v2
 
-            orig = _v2._v2db
-            _v2._v2db = lambda: db
-            try:
+            with patch.object(_v2, "_v2db", lambda: db):
                 milk = await _v2._search_matched_product_ids(
                     "mlijeko",
                     20,
@@ -415,8 +414,6 @@ def test_search_and_basket_match_show_fresh_and_boundary(seeded):
                     price_date=D,
                     basket_patterns=("kruh", "kruh"),
                 )
-            finally:
-                _v2._v2db = orig
         finally:
             await db.close()
         return milk, bread
@@ -478,9 +475,7 @@ def test_stale_boundary_14_present_15_gone(seeded):
             try:
                 import service.routers.v2 as _v2
 
-                orig = _v2._v2db
-                _v2._v2db = lambda: db
-                try:
+                with patch.object(_v2, "_v2db", lambda: db):
                     return await _v2._search_matched_product_ids(
                         "kruh",
                         20,
@@ -490,8 +485,6 @@ def test_stale_boundary_14_present_15_gone(seeded):
                         price_date=D,
                         basket_patterns=("kruh", "kruh"),
                     )
-                finally:
-                    _v2._v2db = orig
             finally:
                 await db.close()
 
@@ -557,7 +550,9 @@ def test_no_raw_prices_statement_in_server_code():
         for n in ast.walk(ast.parse(text))
         if isinstance(n, ast.AsyncFunctionDef) and n.name == "get_product_store_prices"
     )
-    code = statement_strings(ast.get_source_segment(text, fn))
+    source = ast.get_source_segment(text, fn)
+    assert source is not None
+    code = statement_strings(source)
     assert "public.prices" not in code
     assert not re.search(r"\b(FROM|JOIN)\s+prices\b", code, re.I)
     assert "cjena.current_store_prices" in code
