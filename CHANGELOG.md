@@ -1,6 +1,10 @@
 ## [Unreleased]
 
 - Prices are answered from the current prices and the history of changes, no longer from the raw daily table; offers of a chain without an import for more than 14 days are not shown.
+- Facts refresh and sample-article clean-up read the price history
+  (`cjena.price_spans`) in place of the raw table `public.prices`, which is
+  going away (#753). The clean-up no longer calls an article a test article
+  because old raw rows say it was never available.
 - The discount check compares a sale with the 30 days before it began, not with its own days; a published low equal to the sale price is no proof.
 - The discount check reads the price history from the compact table in one pass per listing, so it stays under the 2-second limit with cold data; days on which a shop published nothing count with the price that was still valid (#753, #683).
 - ci: dated exception for CVE-2026-137940 (Pillow ImageMath, no fixed release yet); expires 2027-01-31 or as soon as ImageMath is used.

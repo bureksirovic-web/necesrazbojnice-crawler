@@ -658,6 +658,35 @@ async def _arefresh(
         return 1
 
 
+# One row per listing of the chains $1. price_basis_date is the last day the
+# listing had a price, as of that chain's bound ($2, $3). It comes from the
+# price history cjena.price_spans, which keeps every change after the raw
+# table is gone (#753). A span without an end holds until the chain's last
+# import, never until the bound: the correction scan asks with no upper bound.
+LISTINGS_SQL = """
+SELECT cp.product_id, c.code AS chain, cp.id AS chain_product_id, cp.name,
+       cp.category, cp.unit, cp.quantity, '' AS off_tags,
+       (p.created_at AT TIME ZONE 'Europe/Zagreb')::date AS first_seen,
+       p.ean,  -- pack sizing (compute_offer_pack) reads the barcode
+       (seen.last_day IS NOT NULL) AS price_dependent,
+       seen.last_day AS price_basis_date
+FROM public.chain_products cp
+JOIN public.chains c ON c.id = cp.chain_id
+JOIN public.products p ON p.id = cp.product_id
+JOIN UNNEST($2::text[], $3::date[]) AS fb(code, pd) ON fb.code = c.code
+LEFT JOIN cjena.chain_latest_price latest ON latest.chain_id = c.id
+LEFT JOIN LATERAL (
+    SELECT max(least(
+               coalesce(s.valid_to - 1, greatest(latest.latest_price, s.valid_from)),
+               fb.pd
+           )) AS last_day
+    FROM cjena.price_spans s
+    WHERE s.chain_product_id = cp.id AND s.valid_from <= fb.pd
+) seen ON TRUE
+WHERE c.code = ANY($1)
+"""
+
+
 def refresh(
     db: Any, *, now: datetime | None = None, qwen_dir: Path | None = None
 ) -> int:
@@ -775,7 +804,8 @@ def main(argv: list[str] | None = None) -> int:
 
         async def listings(self, chain_codes, fold_dates=None):
             # The real listing surface: chain_products (name/category) joined
-            # to products (ean/brand) and the observations in public.prices.
+            # to products (ean/brand) and the observations in cjena.price_spans
+            # (a span without an end holds until the chain's last import).
             # Luna #619 round 12 finding 2: the price basis is the LATEST
             # observation AS OF each processed publication's price date — not
             # the current max — so an earlier pending fold is never starved by
@@ -788,24 +818,7 @@ def main(argv: list[str] | None = None) -> int:
                 return []
             dates = [fold_dates[c] for c in chains]
             rows = await self.conn.fetch(
-                "SELECT cp.product_id, c.code AS chain, cp.id AS "
-                "chain_product_id, cp.name, cp.category, cp.unit, cp.quantity, '' AS off_tags, "
-                "(p.created_at AT TIME ZONE 'Europe/Zagreb')::date AS first_seen, "
-                "p.ean, "  # Luna #619 round 24: pack
-                # sizing reads these (compute_offer_pack); omitting them gave
-                # refreshed offers the wrong unit/pack size.
-                "(MAX(pr.price_date) IS NOT NULL) AS price_dependent, "
-                "MAX(pr.price_date) AS price_basis_date "
-                "FROM chain_products cp "
-                "JOIN public.chains c ON c.id = cp.chain_id "
-                "JOIN public.products p ON p.id = cp.product_id "
-                "JOIN UNNEST($2::text[], $3::date[]) AS fb(code, pd) "
-                "  ON fb.code = c.code "
-                "LEFT JOIN public.prices pr ON pr.chain_product_id = cp.id "
-                "  AND pr.price_date <= fb.pd "
-                "WHERE c.code = ANY($1) "
-                "GROUP BY cp.id, cp.product_id, c.code, cp.name, cp.category, "
-                "cp.unit, cp.quantity, p.ean, p.created_at",
+                LISTINGS_SQL,
                 sorted(chain_codes),
                 chains,
                 dates,
