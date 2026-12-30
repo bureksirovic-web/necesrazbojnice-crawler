@@ -1,5 +1,8 @@
 ## [Unreleased]
 
+- Gavranović: one price file per shop and day is read, the newest one with rows (#771).
+- Price history with a town: a chain's line ends on the day of its last price list instead of running on to the end of the range (#770).
+
 ## [0.1.14] - 2026-12-30
 
 - Search with a town: a shop far away is never shown as a shop in town when the nationwide search finds no further product (#772).
