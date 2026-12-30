@@ -433,8 +433,12 @@ async def compute_history(
             # span runs through to_date.
             obs_rows = await db.fetch(
                 """
-                SELECT day, chain_id, store_id, regular_price, special_price, available
-                FROM cjena.spans_to_days($1::date, $2::date, NULL, $3::int[], $4::int[])
+                SELECT d.day, d.chain_id, d.store_id, d.regular_price,
+                       d.special_price, d.available
+                FROM cjena.spans_to_days($1::date, $2::date, NULL, $3::int[], $4::int[]) d
+                LEFT JOIN cjena.chain_latest_price clp
+                       ON clp.chain_id = d.chain_id
+                WHERE clp.latest_price IS NULL OR d.day <= clp.latest_price
                 """,
                 from_date,
                 to_date,

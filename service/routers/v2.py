@@ -6031,7 +6031,10 @@ async def price_history(
                            LEAST(COALESCE(d.regular_price, d.special_price),
                                  COALESCE(d.special_price, d.regular_price)) AS eff_price
                     FROM cjena.spans_to_days($1::date, $2::date, NULL, $3::int[], $4::int[]) d
+                    LEFT JOIN cjena.chain_latest_price clp
+                           ON clp.chain_id = d.chain_id
                     WHERE d.available IS DISTINCT FROM FALSE
+                      AND (clp.latest_price IS NULL OR d.day <= clp.latest_price)
                 )
             """
             daily_rows = await _v2db().fetch(

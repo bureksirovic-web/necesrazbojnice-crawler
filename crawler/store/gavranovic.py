@@ -11,15 +11,17 @@ from .base import BaseCrawler
 
 logger = logging.getLogger(__name__)
 
-# Old format, used until 2026-12-10: {Type}_{Address}_{CITY}_{storeId}_{seq}_{YYYYMMDD}_{HH}_{MM}_{SS}.csv
-CSV_PATTERN = re.compile(r"^([A-Za-z]+_.+)_(\d+)_\d+_(\d{8})_\d{2}_\d{2}_\d{2}\.csv$")
+# Old format, used until 2026-12-10: {Type}_{Address}_{CITY}_{storeId}_{seq}_{DDMMYYYY}_{HH}_{MM}_{SS}.csv
+CSV_PATTERN = re.compile(
+    r"^([A-Za-z]+_.+)_(\d+)_(\d+)_(\d{8})_(\d{2})_(\d{2})_(\d{2})\.csv$"
+)
 
 # New format, from 2026-12-11: {OIB}_{Type}_{Address}_{CITY}_{storeId}_cjenik_robe_{seq}_{YYYYMMDD}_{HHMM}.csv.
 # The company OIB was prepended, a "cjenik_robe" token appeared after the
 # store ID and the publish time lost its seconds. Both formats coexist in the
 # index, so both must keep matching.
 CSV_PATTERN_NEW = re.compile(
-    r"^(\d+)_([A-Za-z]+_.+)_(\d+)_cjenik_robe_\d+_(\d{8})_(\d{4})\.csv$"
+    r"^(\d+)_([A-Za-z]+_.+)_(\d+)_cjenik_robe_(\d+)_(\d{8})_(\d{4})\.csv$"
 )
 
 
@@ -127,13 +129,13 @@ class GavranovicCrawler(BaseCrawler):
             if m_new:
                 name_part, store_id = m_new.group(2), m_new.group(3)
                 # The new format spells the date YYYYMMDD, the filter uses DDMMYYYY.
-                y, mo, d = m_new.group(4)[:4], m_new.group(4)[4:6], m_new.group(4)[6:]
+                y, mo, d = m_new.group(5)[:4], m_new.group(5)[4:6], m_new.group(5)[6:]
                 file_date = f"{d}{mo}{y}"
             else:
                 m = CSV_PATTERN.match(href)
                 if not m:
                     continue
-                name_part, store_id, file_date = m.groups()
+                name_part, store_id, file_date = m.group(1), m.group(2), m.group(4)
 
             if file_date == date_str:
                 url = f"{self.INDEX_URL}{href}"
@@ -191,6 +193,25 @@ class GavranovicCrawler(BaseCrawler):
             items=[],
         )
 
+    def _file_rank(self, url: str) -> tuple[tuple[int, int, int], int] | None:
+        """Newest-first rank of a file, from the time and sequence in its name.
+
+        The new format has no seconds, so they count as zero. Returns None
+        for a name neither pattern matches.
+        """
+        href = url[len(self.INDEX_URL) :] if url.startswith(self.INDEX_URL) else url
+        m_new = CSV_PATTERN_NEW.match(href)
+        if m_new:
+            hhmm = m_new.group(6)
+            return ((int(hhmm[:2]), int(hhmm[2:]), 0), int(m_new.group(4)))
+        m = CSV_PATTERN.match(href)
+        if m:
+            return (
+                (int(m.group(5)), int(m.group(6)), int(m.group(7))),
+                int(m.group(3)),
+            )
+        return None
+
     def get_all_products(self, date: datetime.date) -> list[Store]:
         """
         Fetch and parse all product and price data for the given date.
@@ -212,29 +233,59 @@ class GavranovicCrawler(BaseCrawler):
             logger.info(f"No price lists found for {date}")
             return []
 
+        # One file per shop and day: newest time first, then highest
+        # sequence. Shops keep their first-appearance order in the index.
+        by_store: dict[str, list[tuple[str, str, str]]] = {}
+        for entry in csv_urls:
+            by_store.setdefault(entry[2], []).append(entry)
+
         stores = []
-        for url, name_part, store_id in csv_urls:
-            try:
-                logger.info(f"Fetching CSV from: {url}")
-                csv_content = self.fetch_text(url, encodings=["windows-1250"])
+        for store_id, entries in by_store.items():
+            seen_ranks = set()
+            warned_ranks = set()
+            candidates = []
+            for entry in entries:
+                rank = self._file_rank(entry[0])
+                if rank is not None:
+                    if rank in seen_ranks:
+                        # Same time and sequence: the first in the index wins.
+                        if rank not in warned_ranks:
+                            logger.warning(
+                                f"Duplicate file for store {store_id} "
+                                "with same time and sequence, keeping first"
+                            )
+                            warned_ranks.add(rank)
+                        continue
+                    seen_ranks.add(rank)
+                candidates.append(entry)
+            candidates.sort(
+                key=lambda e: self._file_rank(e[0]) or ((0, 0, 0), -1),
+                reverse=True,
+            )
+            for url, name_part, store_id in candidates:
+                try:
+                    logger.info(f"Fetching CSV from: {url}")
+                    csv_content = self.fetch_text(url, encodings=["windows-1250"])
 
-                if not csv_content:
-                    logger.warning(f"No content found at {url}")
+                    if not csv_content:
+                        logger.warning(f"No content found at {url}")
+                        continue
+
+                    products = self.parse_csv(csv_content, delimiter=";")
+
+                    if not products:
+                        # An empty file never replaces one with rows.
+                        logger.warning(f"No products parsed from {url}")
+                        continue
+
+                    store = self.parse_store_info(name_part, store_id)
+                    store.items = products
+                    stores.append(store)
+                    break
+
+                except Exception as e:
+                    logger.error(f"Error processing {url}: {e}", exc_info=True)
                     continue
-
-                products = self.parse_csv(csv_content, delimiter=";")
-
-                if not products:
-                    logger.warning(f"No products parsed from {url}")
-                    continue
-
-                store = self.parse_store_info(name_part, store_id)
-                store.items = products
-                stores.append(store)
-
-            except Exception as e:
-                logger.error(f"Error processing {url}: {e}", exc_info=True)
-                continue
 
         return stores
 
