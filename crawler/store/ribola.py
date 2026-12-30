@@ -305,9 +305,21 @@ class RibolaCrawler(BaseCrawler):
             return []
 
         stores = []
-        for url in xml_urls:
+        for url, content, error in self.fetch_ahead(xml_urls):
             try:
-                store = self.get_store_data(url)
+                # As get_store_data did: fetch failure and parse failure
+                # are both reported, then the outer handler skips the shop.
+                try:
+                    if error is not None:
+                        raise error
+                    store, products = self.parse_xml(content.encode("utf-8"))
+                    store.items = products
+                except Exception as e:
+                    logger.error(
+                        f"Failed to get Ribola store data from {url}: {e}",
+                        exc_info=True,
+                    )
+                    raise
             except Exception as e:
                 logger.error(
                     f"Error processing Ribola store from {url}: {e}", exc_info=True

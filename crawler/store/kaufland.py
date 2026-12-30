@@ -313,17 +313,59 @@ class KauflandCrawler(BaseCrawler):
             List of Store objects with their products.
         """
         csv_links = self.get_index(date)
-        stores = []
-        store_ids = set()
 
+        # Parse every title first (main thread), as before; a bad title
+        # is logged and skipped without a download.
+        prepared = []
         for title, url in csv_links.items():
             try:
-                store = self.parse_store_info(title)
+                prepared.append((title, url, self.parse_store_info(title)))
+            except Exception as e:
+                logger.error(f"Error processing store from {url}: {e}", exc_info=True)
+                continue
+
+        def fetch_csv(url: str) -> str:
+            return self.fetch_text(
+                url, encodings=["utf-8-sig", "windows-1250", "utf-8"]
+            )
+
+        # Only the first file of a store is loaded ahead. A second one is
+        # requested, as before, only if the first gave no products.
+        first: dict[str, int] = {}
+        for i, (_title, _url, store) in enumerate(prepared):
+            first.setdefault(store.store_id, i)
+        ahead = self.fetch_ahead(
+            [prepared[i][1] for i in first.values()], fetch=fetch_csv
+        )
+
+        stores = []
+        store_ids = set()
+        for i, (title, url, store) in enumerate(prepared):
+            content, error = "", None
+            try:
+                if first[store.store_id] == i:
+                    _fetched_url, content, error = next(ahead)
                 # On 2026-11-19 most stores have a file in both name formats.
-                if store.store_id in store_ids:
+                elif store.store_id in store_ids:
                     logger.info(f"Skipping second price list for store: {title}")
                     continue
-                products = self.get_store_prices(url)
+                else:
+                    try:
+                        content = fetch_csv(url)
+                    except Exception as e:
+                        error = e
+                # As get_store_prices did: a failed download or parse
+                # yields no products, not an error for the chain.
+                try:
+                    if error is not None:
+                        raise error
+                    products = self.parse_csv(content, delimiter="\t")
+                except Exception as e:
+                    logger.error(
+                        f"Failed to get store prices from {url}: {e}",
+                        exc_info=True,
+                    )
+                    products = []
             except Exception as e:
                 logger.error(f"Error processing store from {url}: {e}", exc_info=True)
                 continue

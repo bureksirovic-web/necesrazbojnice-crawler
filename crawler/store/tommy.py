@@ -236,26 +236,46 @@ class TommyCrawler(BaseCrawler):
             logger.warning(f"No stores found for date {date}")
             return []
 
-        stores = []
+        # Parse every filename first (main thread); a bad filename is
+        # skipped exactly as before, without downloading its file.
+        prepared = []
         for filename, url in store_map.items():
-            # A store that fails after the retries is skipped, not the chain
             try:
                 store_type, store_id, address, zipcode, city = (
                     self.parse_store_from_filename(filename)
                 )
-
-                store = Store(
-                    chain="tommy",
-                    name=f"Tommy {store_type.title()} {address}",
-                    store_type=store_type,
-                    store_id=store_id,
-                    city=city,
-                    street_address=address,
-                    zipcode=zipcode,
-                    items=[],
+                prepared.append(
+                    (
+                        filename,
+                        url,
+                        Store(
+                            chain="tommy",
+                            name=f"Tommy {store_type.title()} {address}",
+                            store_type=store_type,
+                            store_id=store_id,
+                            city=city,
+                            street_address=address,
+                            zipcode=zipcode,
+                            items=[],
+                        ),
+                    )
                 )
+            except CrawlerBlocked:
+                raise
+            except Exception as e:
+                logger.error(f"Error processing {filename}: {e}", exc_info=True)
+                continue
 
-                csv_content = self.fetch_text(url)
+        stores = []
+        for (filename, _url, store), (_fetched_url, csv_content, error) in zip(
+            prepared,
+            self.fetch_ahead([url for _filename, url, _store in prepared]),
+            strict=True,
+        ):
+            # A store that fails after the retries is skipped, not the chain
+            try:
+                if error is not None:
+                    raise error
                 store.items = self.parse_csv(csv_content)
             except CrawlerBlocked:
                 raise
