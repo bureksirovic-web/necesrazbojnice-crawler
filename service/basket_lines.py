@@ -64,6 +64,7 @@ MAX_LINE_MATCHES = 48
 #: correctness, not machine speed.
 _BASKET_LINES_BUDGET_S = settings.v2_basket_lines_read_budget_ms / 1000.0
 _BASKET_LINES_STATEMENT_TIMEOUT_MS = "5000"
+_OTHER_CHAIN_EVIDENCE_STATEMENT_TIMEOUT_MS = "800"
 _BASKET_LINES_RETRY_AFTER_SECONDS = "2"
 #: At most 3 suggestions per ambiguous line (contract).
 MAX_SUGGESTIONS = 3
@@ -923,7 +924,7 @@ class RetailEligibility:
         default_factory=dict
     )
 
-    def _rescue_count_case(
+    def _is_rescue_candidate(
         self,
         cp_id: int,
         cp: dict[str, Any],
@@ -931,16 +932,15 @@ class RetailEligibility:
         chain: str | None,
         canonical: Any,
     ) -> bool:
-        """True when a wholesale-chain name-count rejection is an ordinary
-        retail multipack: the barcode is sold by >=3 other (non-wholesale)
-        chains and this price lies in [median/2, 2*median] of their median.
+        """Structural rescue shape only: a wholesale-chain name-count
+        rejection, before any cross-chain evidence is consulted.
 
-        Deliberately excludes every other wholesale route: stale rows,
-        a ``wholesale_case`` flag on the row, reviewed wholesale marks,
+        Excludes every other wholesale route: stale rows, a
+        ``wholesale_case`` flag on the row, reviewed wholesale marks,
         gastro/horeca and loyalty name markers, and counts derived from
         the feed quantity rather than from the name.
         """
-        if not self.other_chain_evidence or chain not in _WHOLESALE_CHAINS:
+        if chain not in _WHOLESALE_CHAINS:
             return False
         if (
             not canonical.wholesale_case
@@ -957,9 +957,48 @@ class RetailEligibility:
         if observed is None or not 0 <= (self.as_of - observed).days <= 7:
             return False
         name = cp.get("name")
-        if _WHOLESALE_NAME_RE.search(name or "") or has_loyalty_conditional_marker(
-            name
-        ):
+        return not (
+            _WHOLESALE_NAME_RE.search(name or "")
+            or has_loyalty_conditional_marker(name)
+        )
+
+    @staticmethod
+    def _payable_price(row: dict[str, Any]) -> Decimal | None:
+        """The price the basket will really charge for a row.
+
+        A conditional sale charges the regular price, not the
+        promotional effective price. An already-transformed quote
+        carries the regular price as its effective price and no
+        conditional marker, so both forms give the same answer.
+        """
+        if _is_conditional_sale(row.get("special_sale_type")):
+            if row.get("special_price") is None:
+                return None
+            raw_price = row.get("regular_price")
+        else:
+            raw_price = row.get("eff_price")
+        if raw_price is None:
+            return None
+        try:
+            price = Decimal(str(raw_price))
+        except (InvalidOperation, TypeError, ValueError):
+            return None
+        return price if price.is_finite() and price > 0 else None
+
+    def _rescue_count_case(
+        self,
+        cp_id: int,
+        cp: dict[str, Any],
+        row: dict[str, Any],
+        chain: str | None,
+        canonical: Any,
+    ) -> bool:
+        """True when a wholesale-chain name-count rejection is an ordinary
+        retail multipack: the barcode is sold by >=3 other (non-wholesale)
+        chains and the final payable price lies in [median/2, 2*median]
+        of their median.
+        """
+        if not self._is_rescue_candidate(cp_id, cp, row, chain, canonical):
             return False
         ean = self.ean_by_cp.get(cp_id) or cp.get("ean")
         evidence = self.other_chain_evidence.get(ean) if ean else None
@@ -968,14 +1007,8 @@ class RetailEligibility:
         chain_count, median = evidence
         if chain_count < 3 or median is None or median <= 0:
             return False
-        raw_price = row.get("eff_price")
-        if raw_price is None:
-            return False
-        try:
-            price = Decimal(str(raw_price))
-        except (InvalidOperation, TypeError, ValueError):
-            return False
-        if not price.is_finite() or price <= 0:
+        price = self._payable_price(row)
+        if price is None:
             return False
         return median / 2 <= price <= median * 2
 
@@ -1843,12 +1876,13 @@ async def _other_chain_evidence_for_eans(
     comes back, with the median as Decimal (even counts are the mean
     of the middle two, via ``percentile_cont(0.5)``). Wholesale chains
     never count as "other" chains; barcodes with fewer than 3 other
-    chains are omitted. Cost: a single fetch over ``public.products`` /
-    ``chain_products`` / ``cjena.current_store_prices`` for at most
-    MAX_LINES distinct barcodes, inside the existing per-request read
-    budget. Failure -> ``{}`` (rescue simply stays off, exactly as
-    before) with one warning, never fatal -- except cancellation and
-    the request's own budget timeout, which pass through.
+    chains are omitted. Cost: at most one fetch per request, only for
+    barcodes with a rescue candidate in the rows already read, with
+    its own 800 ms statement timeout inside the existing per-request
+    read budget. Failure -> ``{}`` (rescue simply stays off, exactly
+    as before) with one warning, never fatal -- except a cancelled
+    request, which passes through and lets the request's own budget
+    keep its timeout behaviour.
     """
     if not eans:
         return {}
@@ -1884,9 +1918,11 @@ async def _other_chain_evidence_for_eans(
             list(dict.fromkeys(eans)),
             today,
             sorted(_WHOLESALE_CHAINS),
-            set_config=[("statement_timeout", _BASKET_LINES_STATEMENT_TIMEOUT_MS)],
+            set_config=[
+                ("statement_timeout", _OTHER_CHAIN_EVIDENCE_STATEMENT_TIMEOUT_MS)
+            ],
         )
-    except (asyncio.CancelledError, TimeoutError, QueryCanceledError):
+    except asyncio.CancelledError:
         raise
     except Exception:
         logger.warning("cross-chain median probe failed", exc_info=True)
@@ -1901,30 +1937,29 @@ async def _other_chain_evidence_for_eans(
     return out
 
 
-async def _ean_line_prices(
+@dataclass
+class _EanLineFetch:
+    line: EanLine
+    store_ids: list[int]
+    today: dt.date
+    chain_by_store: dict[int, str]
+    product: dict[str, Any] | None
+    cp_rows: list[dict[str, Any]]
+    price_rows: list[dict[str, Any]]
+    packs: dict[int, OfferPack]
+
+
+async def _fetch_ean_line_data(
     line: EanLine,
     store_ids: list[int],
     today: dt.date,
     chain_by_store: dict[int, str],
-    other_chain_evidence: dict[str, tuple[int, Decimal]] | None = None,
-) -> tuple[dict[int, dict[str, Any]], bool, RetailEligibility]:
-    """Per-store price for one exact EAN line (bypasses the relevance guard).
-
-    Returns ({store_id: {"chosen": payload|None, "price": float|None}},
-    product_found, eligibility). Reuse the listing and pack metadata
-    so the caller can run the nearby fallback
-    (``_nearby_prices_for_missing``, cjena-crawler#275) without re-querying
-    the catalog. The chosen price row is the deterministic cheapest per
-    (store, ean) (``_cheapest_price_rows``, cjena-crawler#36), priced at
-    eff × qty.
-    """
+) -> _EanLineFetch:
+    """Read every row an exact EAN line needs, without deciding."""
     from service.routers import v2 as v2mod
 
-    out: dict[int, dict[str, Any]] = {
-        sid: {"chosen": None, "price": None} for sid in store_ids
-    }
     if not store_ids:
-        return out, False, RetailEligibility(today)
+        return _EanLineFetch(line, store_ids, today, chain_by_store, None, [], [], {})
     db = v2mod._v2db()
     prod_rows = await db.fetch(
         "SELECT id, ean, brand, name, quantity, unit FROM public.products "
@@ -1933,7 +1968,7 @@ async def _ean_line_prices(
         set_config=[("statement_timeout", _BASKET_LINES_STATEMENT_TIMEOUT_MS)],
     )
     if not prod_rows:
-        return out, False, RetailEligibility(today)
+        return _EanLineFetch(line, store_ids, today, chain_by_store, None, [], [], {})
     product = dict(prod_rows[0])
     cp_rows = await db.fetch(
         """
@@ -1946,26 +1981,48 @@ async def _ean_line_prices(
     )
     cp_rows = [dict(r) for r in cp_rows]
     if not cp_rows:
-        # Listing required for the nearby lookup (PR #362 finding 1): the
-        # fallback keys on chain_product listing ids (v2._nearby_prices_for_
-        # missing matches ``listing.id = ANY(...)``) and prices hang off
-        # listings via chain_product_id, so a catalog product with zero
-        # listings has zero offers anywhere — nearby included. product_found
-        # stays True (the EAN is known, never an unknown_ean); the empty id
-        # list flows into the fallback input and yields no nearby. Pinned by
-        # tests/test_basket_lines.py::test_ean_with_a_catalog_product_but_no_
-        # listings_stays_missing_without_nearby.
-        return out, True, RetailEligibility(today)
+        return _EanLineFetch(
+            line, store_ids, today, chain_by_store, product, [], [], {}
+        )
     price_rows = await v2mod._latest_prices(
         [r["id"] for r in cp_rows], today, store_ids
     )
+    packs = await v2mod._reviewed_packs(sorted(r["id"] for r in cp_rows))
+    return _EanLineFetch(
+        line, store_ids, today, chain_by_store, product, cp_rows, price_rows, packs
+    )
+
+
+def _ean_line_prices_from_data(
+    data: _EanLineFetch,
+    other_chain_evidence: dict[str, tuple[int, Decimal]] | None = None,
+) -> tuple[dict[int, dict[str, Any]], bool, RetailEligibility]:
+    """Decide one exact EAN line from rows already read."""
+    from service.routers import v2 as v2mod
+
+    line = data.line
+    store_ids = data.store_ids
+    today = data.today
+    chain_by_store = data.chain_by_store
+    out: dict[int, dict[str, Any]] = {
+        sid: {"chosen": None, "price": None} for sid in store_ids
+    }
+    if not store_ids or data.product is None:
+        return out, False, RetailEligibility(today)
+    product = data.product
+    cp_rows = data.cp_rows
+    price_rows = data.price_rows
+    if not cp_rows:
+        # A catalog product with zero listings has zero offers anywhere.
+        # product_found stays True (the EAN is known); the empty id list
+        # flows into the nearby fallback and yields no nearby offer.
+        return out, True, RetailEligibility(today)
     ean_by_cp = {r["id"]: product["ean"] for r in cp_rows}
     cp_by_row_id = {r["id"]: r for r in cp_rows}
-
     eligible = RetailEligibility(
         today,
         cp_by_row_id,
-        await v2mod._reviewed_packs(sorted(ean_by_cp)),
+        data.packs,
         chain_by_store=chain_by_store,
         ean_by_cp=ean_by_cp,
         other_chain_evidence=other_chain_evidence or {},
@@ -2051,6 +2108,61 @@ async def _ean_line_prices(
         ]
 
     return out, True, eligible
+
+
+async def _ean_line_prices(
+    line: EanLine,
+    store_ids: list[int],
+    today: dt.date,
+    chain_by_store: dict[int, str],
+    other_chain_evidence: dict[str, tuple[int, Decimal]] | None = None,
+) -> tuple[dict[int, dict[str, Any]], bool, RetailEligibility]:
+    """Per-store price for one exact EAN line (bypasses the relevance guard).
+
+    Returns ({store_id: {"chosen": payload|None, "price": float|None}},
+    product_found, eligibility). Reuse the listing and pack metadata
+    so the caller can run the nearby fallback without re-querying
+    the catalog. The chosen price row is the deterministic cheapest
+    per (store, ean), priced at the payable price × qty.
+    """
+    data = await _fetch_ean_line_data(line, store_ids, today, chain_by_store)
+    return _ean_line_prices_from_data(data, other_chain_evidence)
+
+
+def _rescue_candidate_eans(data: _EanLineFetch) -> list[str]:
+    """Distinct barcodes in already-read rows with a structural rescue
+    candidate, in first-seen order. No evidence is consulted here:
+    the cross-chain query runs only when this is non-empty."""
+    if data.product is None or not data.cp_rows:
+        return []
+    cp_by_id = {r["id"]: r for r in data.cp_rows}
+    eligible = RetailEligibility(
+        data.today,
+        cp_by_id,
+        data.packs,
+        chain_by_store=data.chain_by_store,
+        ean_by_cp={r["id"]: data.product["ean"] for r in data.cp_rows},
+    )
+    found: list[str] = []
+    for row in data.price_rows:
+        cp = cp_by_id.get(row["chain_product_id"])
+        if cp is None:
+            continue
+        chain = eligible.chain_by_store.get(row["store_id"])
+        canonical = _pack(
+            cp.get("name") or "",
+            cp.get("quantity"),
+            cp.get("unit"),
+            chain,
+            chain == "pivac" and is_missing_or_fallback_unit_price(row),
+        )
+        if eligible._is_rescue_candidate(
+            row["chain_product_id"], cp, row, chain, canonical
+        ):
+            ean = data.product.get("ean")
+            if ean and ean not in found:
+                found.append(ean)
+    return found
 
 
 async def _nearby_line_prices(
@@ -2221,18 +2333,6 @@ async def basket_lines_response(
 
             query_lines = [ql for ql in parsed if isinstance(ql, QueryLine)]
             ean_lines = [el for el in parsed if isinstance(el, EanLine)]
-            # Metro/Roto multipack rescue for barcode lines: ONE extra
-            # request-level query for all distinct EANs (see
-            # _other_chain_evidence_for_eans); no query per line, and
-            # none at all unless a wholesale-chain store is asked for
-            # (the rescue can only fire at such a store).
-            other_chain_evidence: dict[str, tuple[int, Decimal]] = {}
-            if ean_lines and any(
-                chain in _WHOLESALE_CHAINS for chain in chain_by_store.values()
-            ):
-                other_chain_evidence = await _other_chain_evidence_for_eans(
-                    list(dict.fromkeys(line.ean for line in ean_lines)), today
-                )
 
             # Repeated entries still get their own output line. Share their reads and
             # leave room in the pool for concurrent requests to other endpoints.
@@ -2250,12 +2350,8 @@ async def basket_lines_response(
 
             async def ean_result(line: EanLine):
                 async with slots:
-                    return await _ean_line_prices(
-                        line,
-                        store_ids,
-                        today,
-                        chain_by_store,
-                        other_chain_evidence=other_chain_evidence,
+                    return await _fetch_ean_line_data(
+                        line, store_ids, today, chain_by_store
                     )
 
             try:
@@ -2277,6 +2373,26 @@ async def basket_lines_response(
                         headers={"Retry-After": _BASKET_LINES_RETRY_AFTER_SECONDS},
                     ) from exc
                 raise
+
+            # Cross-chain evidence runs only after the normal reads,
+            # only for barcodes with a rescue candidate in those rows,
+            # and at most once per request (see
+            # _other_chain_evidence_for_eans). No candidate, no query.
+            candidate_eans: list[str] = []
+            ean_data_by_key = {key: task.result() for key, task in ean_tasks.items()}
+            for data in ean_data_by_key.values():
+                for ean in _rescue_candidate_eans(data):
+                    if ean not in candidate_eans:
+                        candidate_eans.append(ean)
+            other_chain_evidence: dict[str, tuple[int, Decimal]] = {}
+            if candidate_eans:
+                other_chain_evidence = await _other_chain_evidence_for_eans(
+                    candidate_eans, today
+                )
+            ean_results = {
+                key: _ean_line_prices_from_data(data, other_chain_evidence)
+                for key, data in ean_data_by_key.items()
+            }
 
             data_by_key: dict[tuple[Any, ...], dict[str, Any]] = {
                 key: data
@@ -2321,7 +2437,7 @@ async def basket_lines_response(
             # lines into a single suggestion.
             unresolved_line_indexes: set[int] = set()
             for line, key in zip(ean_lines, ean_keys):
-                result, found, eligibility = ean_tasks[key].result()
+                result, found, eligibility = ean_results[key]
                 ean_by_line[line.index] = result
                 if not found:
                     unknown_eans.append(line.ean)

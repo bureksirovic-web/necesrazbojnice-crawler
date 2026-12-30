@@ -44,9 +44,14 @@ to word lines or search.
 Rescue rule under test: only for EAN lines, only when ``decide`` would
 reject on the canonical name-count at a wholesale chain, keep the
 offer when the same barcode is sold by >=3 other (non-wholesale)
-chains and the candidate price is within [median/2, 2*median] of those
-chains' median price. Everything else (gastro/horeca, loyalty,
-stale, reviewed wholesale, row flag, feed-quantity cases) stays out.
+chains and the FINAL payable price -- the regular price for a
+conditional/loyalty sale, not the promotional ``eff_price`` -- is
+within [median/2, 2*median] of those chains' median price. Everything
+else (gastro/horeca, loyalty, stale, reviewed wholesale, row flag,
+feed-quantity cases) stays out. The median query runs only after
+the normal reads, only for barcodes with such a rejected offer, with
+an 800 ms statement timeout of its own; its cancellation/timeout
+drops the rescue (``{}``) instead of failing the basket.
 """
 
 from __future__ import annotations
@@ -58,6 +63,7 @@ from unittest.mock import AsyncMock
 
 import asyncpg
 import pytest
+from fastapi import HTTPException
 
 import service.basket_lines as bl
 import service.routers.v2 as v2mod
@@ -163,21 +169,44 @@ def test_evidence_query_generic_failure_returns_empty_and_warns_once(
 
 
 @pytest.mark.parametrize(
-    "exc",
-    [
-        TimeoutError("request budget"),
-        asyncio.CancelledError(),
-        asyncpg.QueryCanceledError(),
-    ],
+    "exc", [TimeoutError("probe timeout"), asyncpg.QueryCanceledError()]
 )
-def test_evidence_query_timeout_and_cancellation_pass_through(monkeypatch, exc):
+def test_evidence_query_timeout_returns_empty_and_warns_once(monkeypatch, caplog, exc):
     class FakeDb:
         async def fetch(self, *args, **kwargs):
             raise exc
 
     monkeypatch.setattr(v2mod, "_v2db", lambda: FakeDb())
-    with pytest.raises(type(exc)):
+    with caplog.at_level("WARNING", logger=bl.__name__):
+        assert (
+            asyncio.run(bl._other_chain_evidence_for_eans([JAMNICA_EAN], TODAY)) == {}
+        )
+    warnings = [r for r in caplog.records if r.levelname == "WARNING"]
+    assert len(warnings) == 1
+
+
+def test_evidence_query_cancellation_passes_through(monkeypatch):
+    class FakeDb:
+        async def fetch(self, *args, **kwargs):
+            raise asyncio.CancelledError()
+
+    monkeypatch.setattr(v2mod, "_v2db", lambda: FakeDb())
+    with pytest.raises(asyncio.CancelledError):
         asyncio.run(bl._other_chain_evidence_for_eans([JAMNICA_EAN], TODAY))
+
+
+def test_evidence_query_uses_own_800ms_statement_timeout(monkeypatch):
+    captured = {}
+
+    class FakeDb:
+        async def fetch(self, sql, *args, **kwargs):
+            captured["set_config"] = kwargs.get("set_config")
+            return []
+
+    monkeypatch.setattr(v2mod, "_v2db", lambda: FakeDb())
+    assert asyncio.run(bl._other_chain_evidence_for_eans([JAMNICA_EAN], TODAY)) == {}
+    assert bl._OTHER_CHAIN_EVIDENCE_STATEMENT_TIMEOUT_MS == "800"
+    assert captured["set_config"] == [("statement_timeout", "800")]
 
 
 # ---------------------------------------------------------------------------
@@ -336,6 +365,63 @@ def test_rescued_pack_reports_not_wholesale_case():
     assert wholesale_case is False
 
 
+def _conditional_row(regular, unit_price):
+    # Card price 5.00, median 5.00; the payable price is ``regular``.
+    return _row(
+        101,
+        7,
+        Decimal("5.00"),
+        regular_price=Decimal(regular),
+        special_price=Decimal("5.00"),
+        special_sale_type="kartica",
+        unit_price=Decimal(unit_price),
+    )
+
+
+def test_rescue_conditional_final_price_out_of_band_stays_out():
+    eligible = _metro_eligibility(
+        "1,5L JAMNICA VODA GAZ.PET 4/1",
+        JAMNICA_EAN,
+        {JAMNICA_EAN: (5, Decimal("5.00"))},
+    )
+    quote, reason = eligible.decide(_conditional_row("20.00", "3.33"))
+    assert quote is None
+    assert reason == "wholesale"
+    assert eligible.label(_conditional_row("20.00", "3.33")) == "wholesale"
+
+
+def test_rescue_conditional_final_price_in_band_stays_in_at_regular():
+    eligible = _metro_eligibility(
+        "1,5L JAMNICA VODA GAZ.PET 4/1",
+        JAMNICA_EAN,
+        {JAMNICA_EAN: (5, Decimal("5.00"))},
+    )
+    quote, reason = eligible.decide(_conditional_row("5.50", "0.92"))
+    assert reason is None
+    assert quote is not None
+    assert quote["eff_price"] == Decimal("5.50")
+    assert quote.get("_unit_price_unproven") is False
+
+
+def test_rescue_pack_uses_final_price_not_promotional_price():
+    eligible = _metro_eligibility(
+        "1,5L JAMNICA VODA GAZ.PET 4/1",
+        JAMNICA_EAN,
+        {JAMNICA_EAN: (5, Decimal("5.00"))},
+    )
+    cp = eligible.listings[101]
+    _family, size, wholesale = eligible.pack(
+        cp, _conditional_row("20.00", "3.33"), "metro"
+    )
+    assert size == Decimal(6)
+    assert wholesale is True
+    _family, size, wholesale = eligible.pack(
+        cp, _conditional_row("5.50", "0.92"), "metro"
+    )
+    assert size == Decimal(6)
+    assert wholesale is False
+
+
 # ---------------------------------------------------------------------------
 # _ean_line_prices integration (fake DB, no server)
 # ---------------------------------------------------------------------------
@@ -435,6 +521,140 @@ def test_ean_line_prices_without_evidence_stays_missing(monkeypatch):
     assert out[7]["chosen"] is None
     assert out[7]["price"] is None
     assert out[7]["ineligible"][0]["eligibility"] == "wholesale"
+
+
+_CASE_CP = {
+    **_METRO_CP,
+    "id": 102,
+    "code": "m2",
+    "name": "1,5L JAMNICA VODA GAZ.PET 12/1",
+}
+
+
+def test_ean_line_prices_case_listing_does_not_beat_multipack(monkeypatch):
+    _ean_fakes(
+        monkeypatch,
+        {
+            "id": 10,
+            "ean": JAMNICA_EAN,
+            "brand": None,
+            "name": None,
+            "quantity": None,
+            "unit": None,
+        },
+        [_METRO_CP, _CASE_CP],
+        {101: {7: Decimal("3.64")}, 102: {7: Decimal("36.40")}},  # case last
+    )
+    out, found, _elig = asyncio.run(
+        bl._ean_line_prices(
+            EanLine(index=0, ean=JAMNICA_EAN, qty=1),
+            [7],
+            TODAY,
+            {7: "metro"},
+            other_chain_evidence={JAMNICA_EAN: (22, Decimal("3.50"))},
+        )
+    )
+    assert found is True
+    assert out[7]["chosen"]["chain_product_id"] == 101
+    assert out[7]["chosen"]["price"] == 3.64
+    assert out[7]["chosen"]["pack"] == "6 l"
+    assert out[7]["chosen"]["unit_price"] == "0,61 \u20ac/l"
+    assert out[7]["chosen"]["wholesale_case"] is False
+    assert out[7]["price"] == 3.64
+    sibling = out[7]["ineligible"][0]
+    assert sibling["chain_product_id"] == 102
+    assert sibling["eligibility"] == "wholesale"
+    assert sibling["wholesale_case"] is True
+    assert sibling["min_price"] == 36.40
+
+
+def _ean_fakes_rows(monkeypatch, product, chain_products, rows_by_cp):
+    async def fake_latest(cp_ids, date, store_ids, include_unavailable=False):
+        return [
+            dict(row)
+            for cp_id in cp_ids
+            for row in rows_by_cp.get(cp_id, [])
+            if store_ids is None or row["store_id"] in store_ids
+        ]
+
+    monkeypatch.setattr(v2mod, "_v2db", lambda: _FakeDb(product, chain_products))
+    monkeypatch.setattr(v2mod, "_latest_prices", fake_latest)
+    monkeypatch.setattr(v2mod, "_reviewed_packs", AsyncMock(return_value={}))
+
+
+def _jamnica_product():
+    return {
+        "id": 10,
+        "ean": JAMNICA_EAN,
+        "brand": None,
+        "name": None,
+        "quantity": None,
+        "unit": None,
+    }
+
+
+def test_ean_line_prices_conditional_case_final_price_stays_out(monkeypatch):
+    _ean_fakes_rows(
+        monkeypatch,
+        _jamnica_product(),
+        [_CASE_CP],
+        {102: [_conditional_row("20.00", "3.33") | {"chain_product_id": 102}]},
+    )
+    out, found, _elig = asyncio.run(
+        bl._ean_line_prices(
+            EanLine(index=0, ean=JAMNICA_EAN, qty=1),
+            [7],
+            TODAY,
+            {7: "metro"},
+            other_chain_evidence={JAMNICA_EAN: (5, Decimal("5.00"))},
+        )
+    )
+    assert found is True
+    assert out[7]["chosen"] is None
+    assert out[7]["price"] is None
+    assert out[7]["ineligible"][0]["eligibility"] == "wholesale"
+
+
+def test_ean_line_prices_conditional_in_band_charged_at_regular(monkeypatch):
+    _ean_fakes_rows(
+        monkeypatch,
+        _jamnica_product(),
+        [_METRO_CP],
+        {101: [_conditional_row("5.50", "0.92")]},
+    )
+    out, found, _elig = asyncio.run(
+        bl._ean_line_prices(
+            EanLine(index=0, ean=JAMNICA_EAN, qty=1),
+            [7],
+            TODAY,
+            {7: "metro"},
+            other_chain_evidence={JAMNICA_EAN: (5, Decimal("5.00"))},
+        )
+    )
+    assert found is True
+    assert out[7]["chosen"]["price"] == 5.50
+    assert out[7]["chosen"]["unit_price"] == "0,92 \u20ac/l"
+    assert out[7]["chosen"]["pack"] == "6 l"
+    assert out[7]["chosen"]["wholesale_case"] is False
+    assert out[7]["price"] == 5.50
+
+
+def test_ean_line_prices_conditional_unproven_stays_out(monkeypatch):
+    row = _conditional_row("5.50", "0.92") | {"unit_price": None}
+    _ean_fakes_rows(monkeypatch, _jamnica_product(), [_METRO_CP], {101: [row]})
+    out, found, _elig = asyncio.run(
+        bl._ean_line_prices(
+            EanLine(index=0, ean=JAMNICA_EAN, qty=1),
+            [7],
+            TODAY,
+            {7: "metro"},
+            other_chain_evidence={JAMNICA_EAN: (5, Decimal("5.00"))},
+        )
+    )
+    assert found is True
+    assert out[7]["chosen"] is None
+    assert out[7]["ineligible"][0]["eligibility"] == "conditional"
+    assert out[7]["ineligible"][0]["wholesale_case"] is False
 
 
 # ---------------------------------------------------------------------------
@@ -619,6 +839,181 @@ def test_basket_lines_response_no_evidence_query_for_word_lines(monkeypatch):
     # Word lines have no barcode, so even a wholesale store in scope
     # must not trigger the cross-chain query.
     evidence.assert_not_awaited()
+
+
+def _metro_basket_setup(monkeypatch, *, median_handler, cp=None, row=None):
+    """Whole-request fakes for one Metro EAN line.
+
+    ``median_handler`` is awaited when the cross-chain query runs;
+    ``median_calls`` records every such call. ``row`` is the single
+    in-scope price row returned by the price read.
+    """
+    product = {
+        "id": 10,
+        "ean": JAMNICA_EAN,
+        "brand": None,
+        "name": None,
+        "quantity": None,
+        "unit": None,
+    }
+    cp = _METRO_CP if cp is None else cp
+    median_calls = []
+
+    class FakeDb:
+        async def fetch(self, sql, *args, **kwargs):
+            if "cjena.current_store_prices" in sql and "public.products" in sql:
+                median_calls.append(args)
+                return await median_handler()
+            if "chain_latest_price" in sql:
+                return []
+            if "FROM public.products" in sql and "ean = ANY" in sql:
+                return [product] if product["ean"] in args[0] else []
+            if "FROM public.chain_products" in sql:
+                return [cp]
+            return []
+
+        async def fetchrow(self, sql, *args, **kwargs):
+            return None
+
+    async def fake_latest(cp_ids, date, store_ids, include_unavailable=False):
+        if row is not None:
+            return [row]
+        return [_row(101, 7, Decimal("3.64"), price_date=dt.date.today())]
+
+    monkeypatch.setattr(v2mod, "_v2db", lambda: FakeDb())
+    monkeypatch.setattr(v2mod, "_latest_prices", fake_latest)
+    monkeypatch.setattr(v2mod, "_reviewed_packs", AsyncMock(return_value={}))
+    monkeypatch.setattr(
+        v2mod,
+        "_resolve_town",
+        AsyncMock(return_value={"id": 1, "slug": "town-a", "name": "Town A"}),
+    )
+    monkeypatch.setattr(
+        bl,
+        "_resolve_stores",
+        AsyncMock(
+            return_value=[
+                {
+                    "store_id": 7,
+                    "chain_id": 1,
+                    "chain_code": "metro",
+                    "store_code": "m1",
+                    "address": "Address 1",
+                    "lat": 45.8,
+                    "lon": 15.9,
+                    "city": "Town A",
+                }
+            ]
+        ),
+    )
+    return median_calls
+
+
+async def _median_row():
+    return [{"ean": JAMNICA_EAN, "chain_count": 3, "median": Decimal("3.50")}]
+
+
+@pytest.mark.parametrize(
+    "exc", [TimeoutError("probe timeout"), asyncpg.QueryCanceledError()]
+)
+def test_basket_lines_response_probe_timeout_answers_without_rescue(monkeypatch, exc):
+    async def median_handler():
+        raise exc
+
+    _metro_basket_setup(monkeypatch, median_handler=median_handler)
+    payload = asyncio.run(
+        bl.basket_lines_response("town-a", [{"ean": JAMNICA_EAN, "qty": 1}])
+    )
+    (store,) = payload["stores"]
+    assert store["lines"][0]["missing"] is True
+    assert store["lines"][0]["chosen"] is None
+
+
+def test_basket_lines_response_overall_budget_still_returns_503(monkeypatch):
+    async def median_handler():
+        await asyncio.sleep(2.0)
+        return []
+
+    _metro_basket_setup(monkeypatch, median_handler=median_handler)
+    monkeypatch.setattr(bl, "_BASKET_LINES_BUDGET_S", 0.2)
+    with pytest.raises(HTTPException) as caught:
+        asyncio.run(
+            bl.basket_lines_response("town-a", [{"ean": JAMNICA_EAN, "qty": 1}])
+        )
+    assert caught.value.status_code == 503
+
+
+def test_basket_lines_response_no_evidence_query_for_plain_name(monkeypatch):
+    cp = {**_METRO_CP, "name": "JAMNICA VODA GAZ.PET 1,5L"}
+    median_calls = _metro_basket_setup(monkeypatch, median_handler=_median_row, cp=cp)
+    payload = asyncio.run(
+        bl.basket_lines_response("town-a", [{"ean": JAMNICA_EAN, "qty": 1}])
+    )
+    # A wholesale store alone is not a candidate: no count in the name,
+    # so the cross-chain query must not run.
+    assert median_calls == []
+    (store,) = payload["stores"]
+    assert store["lines"][0]["missing"] is False
+
+
+def test_ean_line_prices_case_first_does_not_beat_multipack(monkeypatch):
+    _ean_fakes_rows(
+        monkeypatch,
+        _jamnica_product(),
+        [_CASE_CP, _METRO_CP],
+        {
+            102: [_row(102, 7, Decimal("36.40"))],
+            101: [_row(101, 7, Decimal("3.64"))],
+        },
+    )
+    out, found, _elig = asyncio.run(
+        bl._ean_line_prices(
+            EanLine(index=0, ean=JAMNICA_EAN, qty=1),
+            [7],
+            TODAY,
+            {7: "metro"},
+            other_chain_evidence={JAMNICA_EAN: (22, Decimal("3.50"))},
+        )
+    )
+    assert found is True
+    assert out[7]["chosen"]["chain_product_id"] == 101
+    assert out[7]["chosen"]["price"] == 3.64
+    assert out[7]["ineligible"][0]["chain_product_id"] == 102
+    assert out[7]["ineligible"][0]["eligibility"] == "wholesale"
+
+
+def test_ean_line_prices_conditional_unproven_rate_stays_out(monkeypatch):
+    row = _conditional_row("5.50", "9.99")
+    _ean_fakes_rows(monkeypatch, _jamnica_product(), [_METRO_CP], {101: [row]})
+    out, found, _elig = asyncio.run(
+        bl._ean_line_prices(
+            EanLine(index=0, ean=JAMNICA_EAN, qty=1),
+            [7],
+            TODAY,
+            {7: "metro"},
+            other_chain_evidence={JAMNICA_EAN: (5, Decimal("5.00"))},
+        )
+    )
+    assert found is True
+    assert out[7]["chosen"] is None
+    assert out[7]["ineligible"][0]["eligibility"] == "conditional"
+
+
+def test_basket_lines_response_conditional_final_out_of_band_is_missing(
+    monkeypatch,
+):
+    async def median_handler():
+        return [{"ean": JAMNICA_EAN, "chain_count": 5, "median": Decimal("5.00")}]
+
+    row = _conditional_row("20.00", "3.33") | {"price_date": dt.date.today()}
+    _metro_basket_setup(monkeypatch, median_handler=median_handler, row=row)
+    payload = asyncio.run(
+        bl.basket_lines_response("town-a", [{"ean": JAMNICA_EAN, "qty": 1}])
+    )
+    (store,) = payload["stores"]
+    assert store["lines"][0]["missing"] is True
+    assert store["lines"][0]["chosen"] is None
+    assert store["complete"] is False
 
 
 # ---------------------------------------------------------------------------
