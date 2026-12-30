@@ -1,5 +1,7 @@
 ## [Unreleased]
 
+- Search with a town: a shop far away is never shown as a shop in town when the nationwide search finds no further product (#772).
+
 - The discount check says "not enough history" when the 30 days before the
   sale were not all read, instead of calling the discount genuine; the history
   is read far enough back for a 60-day sale on a 14-day-old offer.

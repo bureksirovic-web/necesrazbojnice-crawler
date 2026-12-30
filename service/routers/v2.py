@@ -4869,18 +4869,24 @@ async def search_products(
                         national_chain_ids,
                     )
                     known = set(scope.stores)
-                    national_store_ids = [
+                    national_candidate_ids = [
                         r["store_id"] for r in store_rows if r["store_id"] not in known
                     ]
-                if national_store_ids:
+                else:
+                    national_candidate_ids = []
+                if national_candidate_ids:
                     national = await match_page(
-                        national_store_ids, max(limit - len(matched), 1), local_ids
+                        national_candidate_ids,
+                        max(limit - len(matched), 1),
+                        local_ids,
                     )
                     national_matches = [m for m in national if m[0] not in local_ids]
                     matched += national_matches
                     if national_matches:
                         try:
-                            details = await _search_store_details(national_store_ids)
+                            details = await _search_store_details(
+                                national_candidate_ids
+                            )
                         except QueryCanceledError:
                             # #544 S3a: without the source branches' metadata the
                             # national rows cannot be labelled honestly (an empty
@@ -4889,7 +4895,6 @@ async def search_products(
                             # (#1210 convention).
                             degraded = True
                             matched = [m for m in matched if m[0] in local_ids]
-                            national_store_ids = []
                         else:
                             national_locations = {
                                 sid: {
@@ -4901,6 +4906,13 @@ async def search_products(
                                 }
                                 for sid, d in details.items()
                             }
+                            # Shop ids join the price scope only with
+                            # their locations: no new match, a cancelled
+                            # probe, or a store without details leaves
+                            # national_store_ids empty (#772).
+                            national_store_ids = [
+                                sid for sid in national_candidate_ids if sid in details
+                            ]
                             national_product_ids = frozenset(
                                 pid for pid, _ in national_matches
                             )
