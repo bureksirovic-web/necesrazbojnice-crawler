@@ -920,9 +920,7 @@ class RetailEligibility:
     chain_by_id: dict[int, str] = field(default_factory=dict)
     chain_by_store: dict[int, str] = field(default_factory=dict)
     ean_by_cp: dict[int, str] = field(default_factory=dict)
-    other_chain_evidence: dict[str, tuple[int, Decimal]] = field(
-        default_factory=dict
-    )
+    other_chain_evidence: dict[str, tuple[int, Decimal]] = field(default_factory=dict)
 
     def _is_rescue_candidate(
         self,
