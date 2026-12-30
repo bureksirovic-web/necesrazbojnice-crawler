@@ -330,15 +330,56 @@ class LidlCrawler(BaseCrawler):
         Raises:
             ValueError: If no price lists are found or none can be parsed
         """
-        stores = []
+        # Parse every filename first (main thread), as get_store_prices
+        # did; an unparseable filename is skipped without a download.
+        prepared = []
         for url in self.get_index(date):
-            try:
-                store = self.get_store_prices(url)
-            except CrawlerBlocked as e:
-                logger.error(f"Stopping the Lidl crawl: {e}")
-                break
-            if store:
+            filename = unquote(url).rsplit("/", 1)[-1]
+            store = self.parse_store_from_filename(filename)
+            if not store:
+                logger.warning(f"Skipping CSV {filename} due to store parsing failure")
+                continue
+            prepared.append((url, store))
+
+        def fetch_csv(url: str) -> str:
+            return self.fetch_text(url, encodings=["utf-8-sig", "windows-1250"])
+
+        stores = []
+        try:
+            for (url, store), (_fetched_url, text, error) in zip(
+                prepared,
+                self.fetch_ahead([u for u, _s in prepared], fetch=fetch_csv),
+                strict=True,
+            ):
+                try:
+                    if error is not None:
+                        raise error
+                except CrawlerBlocked:
+                    raise
+                except Exception as e:
+                    logger.error(f"Failed to download {url}: {e}", exc_info=True)
+                    continue
+
+                filename = unquote(url).rsplit("/", 1)[-1]
+                headers = text.splitlines()[0] if text else ""
+                if "\t" in headers:
+                    delimiter = "\t"
+                elif ";" in headers:
+                    delimiter = ";"
+                elif "," in headers:
+                    delimiter = ","
+                else:
+                    logger.warning(f"Unknown delimiter in CSV: {filename}; ignoring")
+                    continue
+
+                try:
+                    store.items = self.parse_csv(text, delimiter=delimiter)
+                except Exception as e:
+                    logger.error(f"Failed to parse {url}: {e}", exc_info=True)
+                    continue
                 stores.append(store)
+        except CrawlerBlocked as e:
+            logger.error(f"Stopping the Lidl crawl: {e}")
 
         if not stores:
             raise ValueError(f"No valid price list found for {date}")
