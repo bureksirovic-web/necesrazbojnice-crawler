@@ -14,7 +14,7 @@ import math
 import os
 import re
 from dataclasses import dataclass, field, replace
-from decimal import Decimal, ROUND_HALF_UP
+from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 from functools import lru_cache
 from typing import Any
 
@@ -34,6 +34,7 @@ from service.product_facts import OfferPack, ProductFacts, facts_for
 from service.query_intent import resolve_query
 from service.pack_size import (
     QuantityFamily,
+    _WHOLESALE_CHAINS,
     _normalise_unit,
     _parse_quantity,
     canonicalise_pack,
@@ -893,15 +894,90 @@ def _pack(
     )
 
 
+# Canonical-pack sources in which the pack count comes from a count in
+# the listing NAME ("4/1", "2X55G") -- as opposed to a count derived
+# from the feed quantity (source "quantity") or other evidence. Only
+# these wholesale-chain rejections are eligible for the EAN rescue below.
+_RESCUE_COUNT_SOURCES = frozenset({"case-marker", "name", "name+quantity"})
+
+
 @dataclass(frozen=True)
 class RetailEligibility:
-    """#679. Check the latest observation, before ranking or closing a nearby gap."""
+    """#679. Check the latest observation, before ranking or closing a nearby gap.
+
+    ``other_chain_evidence`` / ``ean_by_cp`` are populated ONLY for
+    barcode (EAN) basket lines (see ``_ean_line_prices``):
+    ``other_chain_evidence[ean] = (distinct_other_chain_count, median)``
+    for that barcode's fresh prices at non-wholesale chains. Word lines
+    and search build this class without them, so the Metro/Roto
+    multipack rescue in ``decide`` never fires there.
+    """
 
     as_of: dt.date
     listings: dict[int, dict[str, Any]] = field(default_factory=dict)
     packs: dict[int, OfferPack] = field(default_factory=dict)
     chain_by_id: dict[int, str] = field(default_factory=dict)
     chain_by_store: dict[int, str] = field(default_factory=dict)
+    ean_by_cp: dict[int, str] = field(default_factory=dict)
+    other_chain_evidence: dict[str, tuple[int, Decimal]] = field(
+        default_factory=dict
+    )
+
+    def _rescue_count_case(
+        self,
+        cp_id: int,
+        cp: dict[str, Any],
+        row: dict[str, Any],
+        chain: str | None,
+        canonical: Any,
+    ) -> bool:
+        """True when a wholesale-chain name-count rejection is an ordinary
+        retail multipack: the barcode is sold by >=3 other (non-wholesale)
+        chains and this price lies in [median/2, 2*median] of their median.
+
+        Deliberately excludes every other wholesale route: stale rows,
+        a ``wholesale_case`` flag on the row, reviewed wholesale marks,
+        gastro/horeca and loyalty name markers, and counts derived from
+        the feed quantity rather than from the name.
+        """
+        if not self.other_chain_evidence or chain not in _WHOLESALE_CHAINS:
+            return False
+        if (
+            not canonical.wholesale_case
+            or canonical.pack_count <= 1
+            or canonical.source not in _RESCUE_COUNT_SOURCES
+        ):
+            return False
+        if row.get("wholesale_case"):
+            return False
+        reviewed = self.packs.get(cp_id)
+        if reviewed and reviewed.wholesale_case:
+            return False
+        observed = row.get("price_date")
+        if observed is None or not 0 <= (self.as_of - observed).days <= 7:
+            return False
+        name = cp.get("name")
+        if _WHOLESALE_NAME_RE.search(name or "") or has_loyalty_conditional_marker(
+            name
+        ):
+            return False
+        ean = self.ean_by_cp.get(cp_id) or cp.get("ean")
+        evidence = self.other_chain_evidence.get(ean) if ean else None
+        if not evidence:
+            return False
+        chain_count, median = evidence
+        if chain_count < 3 or median is None or median <= 0:
+            return False
+        raw_price = row.get("eff_price")
+        if raw_price is None:
+            return False
+        try:
+            price = Decimal(str(raw_price))
+        except (InvalidOperation, TypeError, ValueError):
+            return False
+        if not price.is_finite() or price <= 0:
+            return False
+        return median / 2 <= price <= median * 2
 
     @staticmethod
     def search_sql(offer: str, reviewed_wholesale: str = "NULL") -> str:
@@ -940,6 +1016,20 @@ class RetailEligibility:
         pack = _offer_pack(cp.get("name") or "", cp, row, chain)
         if reviewed and pack:
             return pack[0], pack[1], reviewed.wholesale_case
+        if pack and pack[2]:
+            # A rescued multipack is treated as retail, so the chosen
+            # payload's wholesale_case must not re-flag it.
+            canonical = _pack(
+                cp.get("name") or "",
+                cp.get("quantity"),
+                cp.get("unit"),
+                chain,
+                chain == "pivac" and is_missing_or_fallback_unit_price(row),
+            )
+            if self._rescue_count_case(
+                row["chain_product_id"], cp, row, chain, canonical
+            ):
+                return pack[0], pack[1], False
         return pack
 
     def __call__(self, row: dict[str, Any]) -> bool:
@@ -1004,7 +1094,9 @@ class RetailEligibility:
                 chain,
                 chain == "pivac" and is_missing_or_fallback_unit_price(row),
             )
-            if canonical.wholesale_case:
+            if canonical.wholesale_case and not self._rescue_count_case(
+                cp_id, cp, row, chain, canonical
+            ):
                 return None, "wholesale"
             size = canonical.size
         if not _is_conditional_sale(row.get("special_sale_type")):
@@ -1740,11 +1832,81 @@ def _evaluate_line_candidates(
     return best, list(suggestions.values()), ineligible_by_store
 
 
+async def _other_chain_evidence_for_eans(
+    eans: list[str], today: dt.date
+) -> dict[str, tuple[int, Decimal]]:
+    """ONE request-level query for every distinct EAN line (never per
+    line): fresh (<=7 days, available, positive) current prices of each
+    requested barcode at non-wholesale chains, bound parameters only.
+    PostgreSQL aggregates -- median per (barcode, chain), then count
+    and median of those per barcode -- so at most ONE row per barcode
+    comes back, with the median as Decimal (even counts are the mean
+    of the middle two, via ``percentile_cont(0.5)``). Wholesale chains
+    never count as "other" chains; barcodes with fewer than 3 other
+    chains are omitted. Cost: a single fetch over ``public.products`` /
+    ``chain_products`` / ``cjena.current_store_prices`` for at most
+    MAX_LINES distinct barcodes, inside the existing per-request read
+    budget. Failure -> ``{}`` (rescue simply stays off, exactly as
+    before) with one warning, never fatal -- except cancellation and
+    the request's own budget timeout, which pass through.
+    """
+    if not eans:
+        return {}
+    from service.routers import v2 as v2mod
+
+    try:
+        rows = await v2mod._v2db().fetch(
+            """
+            WITH per_chain AS (
+                SELECT p.ean,
+                       percentile_cont(0.5) WITHIN GROUP
+                           (ORDER BY csp.eff_price)::numeric(18, 6) AS chain_median
+                FROM public.products p
+                JOIN public.chain_products cp ON cp.product_id = p.id
+                JOIN public.chains c ON c.id = cp.chain_id
+                JOIN cjena.current_store_prices csp
+                  ON csp.chain_product_id = cp.id
+                WHERE p.ean = ANY($1::text[])
+                  AND c.code <> ALL($3::text[])
+                  AND csp.price_date BETWEEN $2::date - INTERVAL '7 days'
+                                         AND $2::date
+                  AND csp.eff_price > 0
+                  AND csp.available IS DISTINCT FROM FALSE
+                GROUP BY p.ean, c.code
+            )
+            SELECT ean, count(*)::integer AS chain_count,
+                   percentile_cont(0.5) WITHIN GROUP
+                       (ORDER BY chain_median)::numeric(18, 6) AS median
+            FROM per_chain
+            GROUP BY ean
+            HAVING count(*) >= 3
+            """,
+            list(dict.fromkeys(eans)),
+            today,
+            sorted(_WHOLESALE_CHAINS),
+            set_config=[("statement_timeout", _BASKET_LINES_STATEMENT_TIMEOUT_MS)],
+        )
+    except (asyncio.CancelledError, TimeoutError, QueryCanceledError):
+        raise
+    except Exception:
+        logger.warning("cross-chain median probe failed", exc_info=True)
+        return {}
+    out: dict[str, tuple[int, Decimal]] = {}
+    for row in rows:
+        d = dict(row)
+        median = d["median"]
+        if not isinstance(median, Decimal):
+            median = Decimal(str(median))
+        out[str(d["ean"])] = (int(d["chain_count"]), median)
+    return out
+
+
 async def _ean_line_prices(
     line: EanLine,
     store_ids: list[int],
     today: dt.date,
     chain_by_store: dict[int, str],
+    other_chain_evidence: dict[str, tuple[int, Decimal]] | None = None,
 ) -> tuple[dict[int, dict[str, Any]], bool, RetailEligibility]:
     """Per-store price for one exact EAN line (bypasses the relevance guard).
 
@@ -1805,6 +1967,8 @@ async def _ean_line_prices(
         cp_by_row_id,
         await v2mod._reviewed_packs(sorted(ean_by_cp)),
         chain_by_store=chain_by_store,
+        ean_by_cp=ean_by_cp,
+        other_chain_evidence=other_chain_evidence or {},
     )
     index = v2mod._cheapest_price_rows(price_rows, ean_by_cp, eligible)
     display = _display_name(product["id"], cp_rows) or product.get("name")
@@ -2057,6 +2221,18 @@ async def basket_lines_response(
 
             query_lines = [ql for ql in parsed if isinstance(ql, QueryLine)]
             ean_lines = [el for el in parsed if isinstance(el, EanLine)]
+            # Metro/Roto multipack rescue for barcode lines: ONE extra
+            # request-level query for all distinct EANs (see
+            # _other_chain_evidence_for_eans); no query per line, and
+            # none at all unless a wholesale-chain store is asked for
+            # (the rescue can only fire at such a store).
+            other_chain_evidence: dict[str, tuple[int, Decimal]] = {}
+            if ean_lines and any(
+                chain in _WHOLESALE_CHAINS for chain in chain_by_store.values()
+            ):
+                other_chain_evidence = await _other_chain_evidence_for_eans(
+                    list(dict.fromkeys(line.ean for line in ean_lines)), today
+                )
 
             # Repeated entries still get their own output line. Share their reads and
             # leave room in the pool for concurrent requests to other endpoints.
@@ -2075,7 +2251,11 @@ async def basket_lines_response(
             async def ean_result(line: EanLine):
                 async with slots:
                     return await _ean_line_prices(
-                        line, store_ids, today, chain_by_store
+                        line,
+                        store_ids,
+                        today,
+                        chain_by_store,
+                        other_chain_evidence=other_chain_evidence,
                     )
 
             try:
