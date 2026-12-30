@@ -339,7 +339,7 @@ class KauflandCrawler(BaseCrawler):
         stores = []
         store_ids = set()
         for title, url, store in prepared:
-            content, error = None, None
+            content, error = "", None
             try:
                 if first_urls[store.store_id] == url:
                     _fetched_url, content, error = next(ahead)
