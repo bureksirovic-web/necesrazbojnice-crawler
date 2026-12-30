@@ -709,3 +709,14 @@ def test_kaufland_second_file_of_a_store_only_when_the_first_failed():
         stores = crawler.get_all_products(DATE)
         assert (url + "#2" in seen) is first_fails
         assert sorted(s.store_id for s in stores) == ["6730", "6731", "6732"]
+
+
+def test_kaufland_same_file_listed_twice_does_not_shift_the_others():
+    crawler = _kaufland_crawler(4)
+    index = list(crawler.get_index(DATE).items())
+    title, url = index[0]
+    doubled = dict([index[0], (title + " ", url), *index[1:]])
+    crawler.get_index = lambda date: doubled
+    got = crawler.get_all_products(DATE)
+    want = _kaufland_crawler(4).get_all_products(DATE)
+    assert _snapshot(got) == _snapshot(want)

@@ -331,17 +331,19 @@ class KauflandCrawler(BaseCrawler):
 
         # Only the first file of a store is loaded ahead. A second one is
         # requested, as before, only if the first gave no products.
-        first_urls = {}
-        for _title, url, store in prepared:
-            first_urls.setdefault(store.store_id, url)
-        ahead = self.fetch_ahead(list(first_urls.values()), fetch=fetch_csv)
+        first: dict[str, int] = {}
+        for i, (_title, _url, store) in enumerate(prepared):
+            first.setdefault(store.store_id, i)
+        ahead = self.fetch_ahead(
+            [prepared[i][1] for i in first.values()], fetch=fetch_csv
+        )
 
         stores = []
         store_ids = set()
-        for title, url, store in prepared:
+        for i, (title, url, store) in enumerate(prepared):
             content, error = "", None
             try:
-                if first_urls[store.store_id] == url:
+                if first[store.store_id] == i:
                     _fetched_url, content, error = next(ahead)
                 # On 2026-11-19 most stores have a file in both name formats.
                 elif store.store_id in store_ids:
