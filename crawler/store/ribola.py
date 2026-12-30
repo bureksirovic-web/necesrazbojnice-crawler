@@ -7,7 +7,7 @@ from lxml import etree  # type: ignore
 
 from crawler.store.models import Product, Store
 
-from .base import BaseCrawler, CrawlerBlocked
+from .base import BaseCrawler
 
 logger = logging.getLogger(__name__)
 
@@ -320,8 +320,6 @@ class RibolaCrawler(BaseCrawler):
                         exc_info=True,
                     )
                     raise
-            except CrawlerBlocked:
-                raise
             except Exception as e:
                 logger.error(
                     f"Error processing Ribola store from {url}: {e}", exc_info=True

@@ -377,29 +377,32 @@ class BaseCrawler:
         towards the interval measured here.
         """
         host = urlsplit(url).netloc
-        with self._lock:
-            now = monotonic()
-            ready = now
+        waited = None
+        while True:
+            with self._lock:
+                now = monotonic()
+                ready = now
 
-            last = self._last_request.get(host)
-            if last is not None and self.REQUEST_DELAY > 0:
-                ready = max(ready, last + self.REQUEST_DELAY)
+                last = self._last_request.get(host)
+                if last is not None and self.REQUEST_DELAY > 0:
+                    ready = max(ready, last + self.REQUEST_DELAY)
 
-            cooldown = self._cooldown.get(host)
-            if cooldown is not None:
-                ready = max(ready, cooldown)
+                cooldown = self._cooldown.get(host)
+                if cooldown is not None:
+                    ready = max(ready, cooldown)
 
-            if ready <= now:
-                self._last_request[host] = now
-                return
-            wait = ready - now
+                # Look again after a sleep: another thread may have set a
+                # longer cooldown meanwhile. The same deadline is slept once.
+                if ready <= now or ready == waited:
+                    self._last_request[host] = now
+                    return
+                wait = ready - now
 
-        # Never sleep while holding the lock: other threads must be able
-        # to read/update the clocks while this one waits.
-        logger.debug(f"Pacing {host}: sleeping {wait:.2f}s")
-        sleep(wait)
-        with self._lock:
-            self._last_request[host] = monotonic()
+            # Never sleep while holding the lock: other threads must be able
+            # to read/update the clocks while this one waits.
+            logger.debug(f"Pacing {host}: sleeping {wait:.2f}s")
+            sleep(wait)
+            waited = ready
 
     def is_retryable(self, err: httpx.HTTPError) -> bool:
         """
@@ -470,17 +473,14 @@ class BaseCrawler:
             httpx.HTTPError: The last attempt failed, or the failure is not
                 worth retrying.
         """
-        with self._lock:
-            blocked = self.blocked
-        if blocked:
-            raise CrawlerBlocked(
-                f"{self.CHAIN}: refusing to request {url}, already blocked"
-            )
 
         total = self.MAX_RETRIES if attempts is None else attempts
 
         for attempt in range(1, total + 1):
+            self._refuse_if_blocked(url)
             self._throttle(url)
+            # Another thread may have been blocked during the wait.
+            self._refuse_if_blocked(url)
             with self._lock:
                 self.requests_made += 1
             try:
@@ -548,7 +548,10 @@ class BaseCrawler:
                 if retry_after is not None:
                     host = urlsplit(url).netloc
                     with self._lock:
-                        self._cooldown[host] = monotonic() + retry_after
+                        # The longer wait counts when two threads get a 429.
+                        self._cooldown[host] = max(
+                            self._cooldown.get(host, 0.0), monotonic() + retry_after
+                        )
                         self._parallel_degraded = True
                     logger.info(
                         f"{self.CHAIN}: holding off {host} for {retry_after:.0f}s"
@@ -577,6 +580,14 @@ class BaseCrawler:
             self._parallel_degraded = True
         return delay
 
+    def _refuse_if_blocked(self, url: str) -> None:
+        with self._lock:
+            blocked = self.blocked
+        if blocked:
+            raise CrawlerBlocked(
+                f"{self.CHAIN}: refusing to request {url}, already blocked"
+            )
+
     def _is_parallel_degraded(self) -> bool:
         with self._lock:
             return self._parallel_degraded
@@ -599,10 +610,12 @@ class BaseCrawler:
         takes the previous result. With ``REQUEST_DELAY > 0`` or
         ``FETCH_AHEAD <= 1`` no threads are used. Once any request of
         this reader has been retried, answered 429, or set a cooldown,
-        no further parallel starts are made. ``CrawlerBlocked`` is not
-        yielded: no new download starts and it is raised at that url's
-        place in the order. Leaving the generator early starts nothing
-        more and waits for the running downloads.
+        no further parallel starts are made. ``CrawlerBlocked`` is an
+        error like any other: it is yielded at its url's place and the
+        reader decides whether to stop. Once blocked no request is sent;
+        every later url gets a ``CrawlerBlocked`` too. Leaving the
+        generator early starts nothing more and waits for the running
+        downloads.
         """
         if fetch is None:
             fetch = self.fetch_text
@@ -610,12 +623,12 @@ class BaseCrawler:
 
         if self.REQUEST_DELAY > 0 or self.FETCH_AHEAD <= 1:
             for url in url_list:
+                result, error = None, None
                 try:
-                    yield (url, fetch(url), None)
-                except CrawlerBlocked:
-                    raise
+                    result = fetch(url)
                 except Exception as err:
-                    yield (url, None, err)
+                    error = err
+                yield (url, result, error)
             return
 
         class _Slot:
@@ -645,20 +658,9 @@ class BaseCrawler:
         next_start = 0
         next_yield = 0
 
-        def _blocked_seen() -> bool:
-            with self._lock:
-                if self.blocked:
-                    return True
-            return any(
-                slot.done.is_set() and isinstance(slot.error, CrawlerBlocked)
-                for slot in slots.values()
-            )
-
         def _fill() -> None:
             nonlocal next_start
             while next_start < len(url_list):
-                if _blocked_seen():
-                    return
                 limit = 1 if self._is_parallel_degraded() else self.FETCH_AHEAD
                 if next_start - next_yield >= limit:
                     return
@@ -680,16 +682,8 @@ class BaseCrawler:
             _fill()
             while next_yield < len(url_list):
                 # Taken out of the dict: a finished file must not stay in memory.
-                slot = slots.pop(next_yield, None)
-                if slot is None:  # nothing was started: the reader is blocked
-                    raise CrawlerBlocked(
-                        f"{self.CHAIN}: refusing to request "
-                        f"{url_list[next_yield]}, already blocked"
-                    )
+                slot = slots.pop(next_yield)
                 slot.done.wait()
-                if isinstance(slot.error, CrawlerBlocked):
-                    _join_all()
-                    raise slot.error
                 url = url_list[next_yield]
                 result, error = slot.result, slot.error
                 del slot

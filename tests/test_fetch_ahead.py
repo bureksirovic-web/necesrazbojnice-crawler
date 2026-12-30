@@ -7,6 +7,7 @@ plain local ``fetch`` callable). Concurrency is counted in the handler.
 
 import datetime
 import json
+import re
 import threading
 import time
 from json import loads as _loads  # noqa: F401  (kept for symmetry with readers)
@@ -243,9 +244,6 @@ def test_fetch_ahead_blocked_in_the_middle():
         _Crawler(), handler, FETCH_AHEAD=4, MAX_RETRIES=1, REQUEST_DELAY=0.0
     )
     urls = [f"https://example.test/{i}.csv" for i in range(6)]
-    requested: list[str] = []
-
-    # Record requests separately: wrap handler would need state, so rebuild.
     seen: list[str] = []
 
     def recording(request):
@@ -254,15 +252,14 @@ def test_fetch_ahead_blocked_in_the_middle():
 
     crawler.client = httpx.Client(transport=httpx.MockTransport(recording))
 
-    gen = crawler.fetch_ahead(urls)
-    assert next(gen)[0] == urls[0]
-    with pytest.raises(CrawlerBlocked):
-        next(gen)
+    got = list(crawler.fetch_ahead(urls))
+    assert [g[0] for g in got] == urls
+    assert got[0] == (urls[0], "ok", None)
+    assert isinstance(got[1][2], CrawlerBlocked)
     assert crawler.blocked is True
-    # No new download started once the block was seen: the window beyond
-    # the initial four never ran.
+    # Nothing beyond the first window was requested, and the reader is told.
     assert "/4.csv" not in seen and "/5.csv" not in seen
-    assert requested == []
+    assert all(isinstance(g[2], CrawlerBlocked) for g in got[4:])
 
 
 def test_fetch_ahead_non_blocked_error_is_yielded_and_skipped():
@@ -556,10 +553,10 @@ def test_reader_same_result_fetch_ahead_1_and_4(name, builder, expected_ids):
     four = builder(4).get_all_products(DATE)
 
     assert _snapshot(one) == _snapshot(four)
-    # Ribola's index order is a set, so compare ids as a set there and
-    # rely on the 1-vs-4 snapshot equality for order everywhere.
-    assert sorted(s.store_id for s in one) == sorted(expected_ids)
-    assert sorted(s.store_id for s in four) == sorted(expected_ids)
+    # The index of Ribola and NTL is a set, so their order is not fixed.
+    key = sorted if name in ("ribola", "ntl") else list
+    assert key(s.store_id for s in one) == key(expected_ids)
+    assert key(s.store_id for s in four) == key(expected_ids)
     assert all(len(s.items) == 1 for s in one + four)
 
 
@@ -575,3 +572,140 @@ def test_reader_failing_middle_shop_is_skipped(name, builder, expected_ids):
 
     stores_one = builder(1, fail_index=1).get_all_products(DATE)
     assert sorted(s.store_id for s in stores_one) == sorted(remaining)
+
+
+def test_blocked_during_backoff_sends_nothing_more():
+    """A request waiting for its retry is not sent once another was blocked."""
+    seen: list[str] = []
+    blocked, other_started = threading.Event(), threading.Event()
+
+    def handler(request):
+        seen.append(request.url.path)
+        if request.url.path == "/0.csv":
+            other_started.wait(5)
+            return httpx.Response(500)
+        other_started.set()
+        # Answered while the first request waits for its retry.
+        time.sleep(0.1)
+        blocked.set()
+        return httpx.Response(403)
+
+    crawler = _make(
+        _Crawler(),
+        handler,
+        FETCH_AHEAD=2,
+        MAX_RETRIES=3,
+        RETRY_BACKOFF_BASE=0.3,
+        RETRY_BACKOFF_MAX=0.3,
+    )
+    got = list(crawler.fetch_ahead(["https://example.test/0.csv", "https://b.test/1"]))
+    assert blocked.is_set()
+    assert all(isinstance(g[2], CrawlerBlocked) for g in got)
+    assert seen.count("/0.csv") == 1
+
+
+def test_shorter_retry_after_does_not_shorten_the_cooldown():
+    crawler = _make(_Crawler(), lambda r: httpx.Response(200))
+    for seconds in ("60", "1"):
+        response = httpx.Response(
+            429,
+            headers={"Retry-After": seconds},
+            request=httpx.Request("GET", "https://example.test/x"),
+        )
+        err = httpx.HTTPStatusError("429", request=response.request, response=response)
+        crawler._handle_request_error("https://example.test/x", err, 1, 3)
+    assert crawler._cooldown["example.test"] - time.monotonic() > 50
+
+
+def test_throttle_looks_again_when_the_cooldown_grew(monkeypatch):
+    clock = [100.0]
+    slept: list[float] = []
+    crawler = _Crawler()
+    crawler._cooldown["example.test"] = 110.0
+
+    def fake_sleep(seconds):
+        slept.append(seconds)
+        clock[0] += seconds
+        if len(slept) == 1:
+            crawler._cooldown["example.test"] = 130.0
+
+    monkeypatch.setattr("crawler.store.base.monotonic", lambda: clock[0])
+    monkeypatch.setattr("crawler.store.base.sleep", fake_sleep)
+    crawler._throttle("https://example.test/x")
+    assert slept == [10.0, 20.0]
+
+
+def test_finished_files_are_released():
+    import gc
+    import weakref
+
+    class Big:
+        pass
+
+    refs = []
+
+    def fetch(url):
+        big = Big()
+        refs.append(weakref.ref(big))
+        return big
+
+    crawler = _Crawler()
+    crawler.FETCH_AHEAD = 4
+    alive = 0
+    for _url, result, _error in crawler.fetch_ahead([str(i) for i in range(30)], fetch):
+        del result
+        gc.collect()
+        alive = max(alive, sum(1 for r in refs if r() is not None))
+    assert alive <= 5
+
+
+_SHOP_FILE = re.compile(r"/files/10\d|/csv\d|/store\d|/uploads/csv/|\.csv$")
+
+
+@pytest.mark.parametrize("ahead", [1, 4])
+@pytest.mark.parametrize(
+    "name,builder,expected_ids", _BUILDERS, ids=[b[0] for b in _BUILDERS]
+)
+def test_reader_blocked_at_second_shop(name, builder, expected_ids, ahead):
+    """Tommy gives up, Lidl stops, the others keep what they have."""
+    crawler = builder(ahead)
+    fetch_text, calls = crawler.fetch_text, []
+
+    def blocked_at_second(url, *args, **kwargs):
+        if url.startswith("http") and _SHOP_FILE.search(url):
+            calls.append(url)
+            if calls.index(url) >= 1:
+                # The first shop is answered before the block arrives.
+                time.sleep(0.05)
+                raise CrawlerBlocked("blocked")
+        return fetch_text(url, *args, **kwargs)
+
+    crawler.fetch_text = blocked_at_second
+    if name == "tommy":
+        with pytest.raises(CrawlerBlocked):
+            crawler.get_all_products(DATE)
+    else:
+        assert len(crawler.get_all_products(DATE)) == 1
+
+
+def test_kaufland_second_file_of_a_store_only_when_the_first_failed():
+    for first_fails in (False, True):
+        crawler = _kaufland_crawler(4)
+        index = crawler.get_index(DATE)
+        title, url = next(iter(index.items()))
+        fetch_text, seen = crawler.fetch_text, []
+
+        def fetch(u, *args, _first=url, _fails=first_fails, _seen=seen, **kwargs):
+            _seen.append(u)
+            if u == _first and _fails:
+                raise httpx.ConnectError("no")
+            return fetch_text(u.removesuffix("#2"), *args, **kwargs)
+
+        crawler.get_index = lambda date, i=index, t=title, u=url: {
+            **i,
+            t + " ": u + "#2",
+        }
+        crawler.fetch_text = fetch
+        stores = crawler.get_all_products(DATE)
+        assert (url + "#2" in seen) is first_fails
+        assert sorted(s.store_id for s in stores) == ["6730", "6731", "6732"]

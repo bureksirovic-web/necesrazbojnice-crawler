@@ -7,7 +7,7 @@ from json import loads
 from bs4 import BeautifulSoup
 from crawler.store.models import Product, Store
 
-from .base import BaseCrawler, CrawlerBlocked
+from .base import BaseCrawler
 
 logger = logging.getLogger(__name__)
 
@@ -329,18 +329,29 @@ class KauflandCrawler(BaseCrawler):
                 url, encodings=["utf-8-sig", "windows-1250", "utf-8"]
             )
 
+        # Only the first file of a store is loaded ahead. A second one is
+        # requested, as before, only if the first gave no products.
+        first_urls = {}
+        for _title, url, store in prepared:
+            first_urls.setdefault(store.store_id, url)
+        ahead = self.fetch_ahead(list(first_urls.values()), fetch=fetch_csv)
+
         stores = []
         store_ids = set()
-        for (title, url, store), (_fetched_url, content, error) in zip(
-            prepared,
-            self.fetch_ahead([u for _t, u, _s in prepared], fetch=fetch_csv),
-            strict=True,
-        ):
+        for title, url, store in prepared:
+            content, error = None, None
             try:
+                if first_urls[store.store_id] == url:
+                    _fetched_url, content, error = next(ahead)
                 # On 2026-11-19 most stores have a file in both name formats.
-                if store.store_id in store_ids:
+                elif store.store_id in store_ids:
                     logger.info(f"Skipping second price list for store: {title}")
                     continue
+                else:
+                    try:
+                        content = fetch_csv(url)
+                    except Exception as e:
+                        error = e
                 # As get_store_prices did: a failed download or parse
                 # yields no products, not an error for the chain.
                 try:
@@ -353,8 +364,6 @@ class KauflandCrawler(BaseCrawler):
                         exc_info=True,
                     )
                     products = []
-            except CrawlerBlocked:
-                raise
             except Exception as e:
                 logger.error(f"Error processing store from {url}: {e}", exc_info=True)
                 continue

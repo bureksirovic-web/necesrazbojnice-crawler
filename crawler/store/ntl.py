@@ -8,7 +8,7 @@ from bs4 import BeautifulSoup
 
 from crawler.store.models import Product, Store
 
-from .base import BaseCrawler, CrawlerBlocked
+from .base import BaseCrawler
 
 logger = logging.getLogger(__name__)
 
@@ -298,8 +298,6 @@ class NtlCrawler(BaseCrawler):
                     exc_info=False,
                 )
                 continue
-            except CrawlerBlocked:
-                raise
             except Exception as e:
                 logger.error(
                     f"Error processing NTL store from {url}: {e}", exc_info=True
@@ -321,8 +319,6 @@ class NtlCrawler(BaseCrawler):
                 if error is not None:
                     raise error
                 products = self.parse_csv(content, delimiter=";")
-            except CrawlerBlocked:
-                raise
             except Exception as e:
                 logger.error(
                     f"Failed to get NTL store prices from {url}: {e}",
