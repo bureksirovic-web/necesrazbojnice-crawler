@@ -1,6 +1,7 @@
 import datetime
 import math
 import re
+import threading
 import unicodedata
 from contextlib import contextmanager
 from csv import DictReader
@@ -72,6 +73,9 @@ class BaseCrawler:
 
     MAX_RETRIES = 6
     """Total attempts per request, not retries after the first; 3 recovers ~96%."""
+
+    FETCH_AHEAD = 4
+    """Maximum downloads started ahead of the caller in ``fetch_ahead``."""
 
     REQUEST_DELAY = 0.0
     """
@@ -209,6 +213,11 @@ class BaseCrawler:
         # Logged once per run for the same reason
         self._scientific_barcode_logged = False
 
+        # One lock guards _last_request, _cooldown, blocked,
+        # requests_made and the degraded-parallel flag. It is never held
+        # while sleeping; see _throttle / _with_retry.
+        self._lock = threading.Lock()
+        self._parallel_degraded = False
         self._last_request: dict[str, float] = {}
         self._cooldown: dict[str, float] = {}
 
@@ -368,23 +377,29 @@ class BaseCrawler:
         towards the interval measured here.
         """
         host = urlsplit(url).netloc
-        now = monotonic()
-        ready = now
-
-        last = self._last_request.get(host)
-        if last is not None and self.REQUEST_DELAY > 0:
-            ready = max(ready, last + self.REQUEST_DELAY)
-
-        cooldown = self._cooldown.get(host)
-        if cooldown is not None:
-            ready = max(ready, cooldown)
-
-        if ready > now:
-            logger.debug(f"Pacing {host}: sleeping {ready - now:.2f}s")
-            sleep(ready - now)
+        with self._lock:
             now = monotonic()
+            ready = now
 
-        self._last_request[host] = now
+            last = self._last_request.get(host)
+            if last is not None and self.REQUEST_DELAY > 0:
+                ready = max(ready, last + self.REQUEST_DELAY)
+
+            cooldown = self._cooldown.get(host)
+            if cooldown is not None:
+                ready = max(ready, cooldown)
+
+            if ready <= now:
+                self._last_request[host] = now
+                return
+            wait = ready - now
+
+        # Never sleep while holding the lock: other threads must be able
+        # to read/update the clocks while this one waits.
+        logger.debug(f"Pacing {host}: sleeping {wait:.2f}s")
+        sleep(wait)
+        with self._lock:
+            self._last_request[host] = monotonic()
 
     def is_retryable(self, err: httpx.HTTPError) -> bool:
         """
@@ -455,7 +470,9 @@ class BaseCrawler:
             httpx.HTTPError: The last attempt failed, or the failure is not
                 worth retrying.
         """
-        if self.blocked:
+        with self._lock:
+            blocked = self.blocked
+        if blocked:
             raise CrawlerBlocked(
                 f"{self.CHAIN}: refusing to request {url}, already blocked"
             )
@@ -464,7 +481,8 @@ class BaseCrawler:
 
         for attempt in range(1, total + 1):
             self._throttle(url)
-            self.requests_made += 1
+            with self._lock:
+                self.requests_made += 1
             try:
                 return send()
             except httpx.HTTPError as err:
@@ -496,23 +514,31 @@ class BaseCrawler:
             CrawlerBlocked: The status says we are banned.
         """
         retry_after = None
+        degraded = False
 
         if isinstance(err, httpx.HTTPStatusError):
             status = err.response.status_code
 
             if status in self.BLOCKED_STATUS:
                 server = err.response.headers.get("server", "unknown")
-                self.blocked = True
+                with self._lock:
+                    self.blocked = True
+                    self._parallel_degraded = True
                 raise CrawlerBlocked(
                     f"{self.CHAIN}: blocked with HTTP {status} by "
                     f"{urlsplit(url).netloc} (server: {server}) on {url}"
                 ) from err
 
             if status == 429:
+                # A 429 degrades parallel fetching for the rest of the run,
+                # whether or not this attempt is retried.
+                degraded = True
                 retry_after = self._retry_after(err.response)
 
                 if retry_after is not None and retry_after > self.RETRY_AFTER_MAX:
-                    self.blocked = True
+                    with self._lock:
+                        self.blocked = True
+                        self._parallel_degraded = True
                     raise CrawlerBlocked(
                         f"{self.CHAIN}: {urlsplit(url).netloc} asks us to wait "
                         f"{retry_after:.0f}s, over the "
@@ -521,10 +547,16 @@ class BaseCrawler:
 
                 if retry_after is not None:
                     host = urlsplit(url).netloc
-                    self._cooldown[host] = monotonic() + retry_after
+                    with self._lock:
+                        self._cooldown[host] = monotonic() + retry_after
+                        self._parallel_degraded = True
                     logger.info(
                         f"{self.CHAIN}: holding off {host} for {retry_after:.0f}s"
                     )
+
+        if degraded:
+            with self._lock:
+                self._parallel_degraded = True
 
         if not self.is_retryable(err):
             return None
@@ -540,7 +572,133 @@ class BaseCrawler:
         if retry_after is not None:
             delay = max(delay, retry_after)
 
+        # This request will be retried: no more parallel starts.
+        with self._lock:
+            self._parallel_degraded = True
         return delay
+
+    def _is_parallel_degraded(self) -> bool:
+        with self._lock:
+            return self._parallel_degraded
+
+    def fetch_ahead(
+        self,
+        urls: Iterable[str],
+        fetch: Callable[[str], Any] | None = None,
+    ) -> Generator[tuple[str, Any, Exception | None], None, None]:
+        """
+        Download ``urls`` ahead of the caller, yielding in input order.
+
+        Yields ``(url, result, error)`` for each url in the order given.
+        Exactly one of ``result`` / ``error`` is set: ``result`` is None
+        when ``error`` is an exception and vice versa. ``fetch`` defaults
+        to :meth:`fetch_text` and is called with one url.
+
+        At most ``FETCH_AHEAD`` downloads are running or finished-but-
+        not-yet-taken at any time; a new one starts only when the caller
+        takes the previous result. With ``REQUEST_DELAY > 0`` or
+        ``FETCH_AHEAD <= 1`` no threads are used. Once any request of
+        this reader has been retried, answered 429, or set a cooldown,
+        no further parallel starts are made. ``CrawlerBlocked`` is not
+        yielded: no new download starts and it is raised at that url's
+        place in the order. Leaving the generator early starts nothing
+        more and waits for the running downloads.
+        """
+        if fetch is None:
+            fetch = self.fetch_text
+        url_list = list(urls)
+
+        if self.REQUEST_DELAY > 0 or self.FETCH_AHEAD <= 1:
+            for url in url_list:
+                try:
+                    yield (url, fetch(url), None)
+                except CrawlerBlocked:
+                    raise
+                except Exception as err:
+                    yield (url, None, err)
+            return
+
+        class _Slot:
+            __slots__ = ("thread", "result", "error", "done")
+
+            def __init__(self) -> None:
+                self.thread: threading.Thread | None = None
+                self.result: Any = None
+                self.error: Exception | None = None
+                self.done = threading.Event()
+
+        def _run(url: str, slot: _Slot) -> None:
+            try:
+                slot.result = fetch(url)
+            except Exception as err:  # captured, re-raised/yielded in order
+                slot.error = err
+                # A fetch that bypasses _with_retry can still answer 429.
+                if isinstance(err, httpx.HTTPStatusError) and (
+                    err.response.status_code == 429
+                ):
+                    with self._lock:
+                        self._parallel_degraded = True
+            finally:
+                slot.done.set()
+
+        slots: dict[int, _Slot] = {}
+        next_start = 0
+        next_yield = 0
+
+        def _blocked_seen() -> bool:
+            with self._lock:
+                if self.blocked:
+                    return True
+            return any(
+                slot.done.is_set() and isinstance(slot.error, CrawlerBlocked)
+                for slot in slots.values()
+            )
+
+        def _fill() -> None:
+            nonlocal next_start
+            while next_start < len(url_list):
+                if _blocked_seen():
+                    return
+                limit = 1 if self._is_parallel_degraded() else self.FETCH_AHEAD
+                if next_start - next_yield >= limit:
+                    return
+                slot = _Slot()
+                thread = threading.Thread(
+                    target=_run, args=(url_list[next_start], slot), daemon=True
+                )
+                slot.thread = thread
+                slots[next_start] = slot
+                next_start += 1
+                thread.start()
+
+        def _join_all() -> None:
+            for slot in list(slots.values()):
+                if slot.thread is not None:
+                    slot.thread.join()
+
+        try:
+            _fill()
+            while next_yield < len(url_list):
+                # Taken out of the dict: a finished file must not stay in memory.
+                slot = slots.pop(next_yield, None)
+                if slot is None:  # nothing was started: the reader is blocked
+                    raise CrawlerBlocked(
+                        f"{self.CHAIN}: refusing to request "
+                        f"{url_list[next_yield]}, already blocked"
+                    )
+                slot.done.wait()
+                if isinstance(slot.error, CrawlerBlocked):
+                    _join_all()
+                    raise slot.error
+                url = url_list[next_yield]
+                result, error = slot.result, slot.error
+                del slot
+                next_yield += 1
+                yield (url, result, error)
+                del result, error
+                _fill()
+        finally:
+            _join_all()
 
     def fetch_text(
         self,

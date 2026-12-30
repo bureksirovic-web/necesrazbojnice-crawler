@@ -8,7 +8,7 @@ from bs4 import BeautifulSoup
 
 from crawler.store.models import Product, Store
 
-from .base import BaseCrawler
+from .base import BaseCrawler, CrawlerBlocked
 
 logger = logging.getLogger(__name__)
 
@@ -286,22 +286,49 @@ class NtlCrawler(BaseCrawler):
             logger.warning(f"No NTL CSV links found for date {date:%Y-%m-%d}")
             return []
 
-        stores = []
+        # Parse every filename first (main thread), as before; a bad
+        # filename is skipped without a download.
+        prepared = []
         for url in csv_links:
             try:
-                store = self.parse_store_info(url)
-                products = self.get_store_prices(url)
+                prepared.append((url, self.parse_store_info(url)))
             except ValueError as ve:
                 logger.error(
                     f"Skipping store due to parsing error from URL {url}: {ve}",
                     exc_info=False,
                 )
                 continue
+            except CrawlerBlocked:
+                raise
             except Exception as e:
                 logger.error(
                     f"Error processing NTL store from {url}: {e}", exc_info=True
                 )
                 continue
+
+        def fetch_csv(url: str) -> str:
+            return self.fetch_text(url, encodings=["windows-1250"])
+
+        stores = []
+        for (url, store), (_fetched_url, content, error) in zip(
+            prepared,
+            self.fetch_ahead([u for u, _s in prepared], fetch=fetch_csv),
+            strict=True,
+        ):
+            # As get_store_prices did: a failed download or parse yields
+            # no products, not an error for the chain.
+            try:
+                if error is not None:
+                    raise error
+                products = self.parse_csv(content, delimiter=";")
+            except CrawlerBlocked:
+                raise
+            except Exception as e:
+                logger.error(
+                    f"Failed to get NTL store prices from {url}: {e}",
+                    exc_info=True,
+                )
+                products = []
 
             if not products:
                 logger.warning(f"No products found for NTL store at {url}, skipping.")

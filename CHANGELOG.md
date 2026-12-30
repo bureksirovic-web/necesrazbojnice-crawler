@@ -1,5 +1,6 @@
 ## [Unreleased]
 
+- Tommy, Kaufland, Ribola, NTL and Lidl load up to four shop files at once; one at a time again after any retry or 429. Readers with a request delay are unchanged (#776).
 - Gavranović: one price file per shop and day is read, the newest one with rows (#771).
 - Price history with a town: a chain's line ends on the day of its last price list instead of running on to the end of the range (#770).
 

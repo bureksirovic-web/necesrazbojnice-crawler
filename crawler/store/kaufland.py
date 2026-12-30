@@ -7,7 +7,7 @@ from json import loads
 from bs4 import BeautifulSoup
 from crawler.store.models import Product, Store
 
-from .base import BaseCrawler
+from .base import BaseCrawler, CrawlerBlocked
 
 logger = logging.getLogger(__name__)
 
@@ -313,17 +313,48 @@ class KauflandCrawler(BaseCrawler):
             List of Store objects with their products.
         """
         csv_links = self.get_index(date)
-        stores = []
-        store_ids = set()
 
+        # Parse every title first (main thread), as before; a bad title
+        # is logged and skipped without a download.
+        prepared = []
         for title, url in csv_links.items():
             try:
-                store = self.parse_store_info(title)
+                prepared.append((title, url, self.parse_store_info(title)))
+            except Exception as e:
+                logger.error(f"Error processing store from {url}: {e}", exc_info=True)
+                continue
+
+        def fetch_csv(url: str) -> str:
+            return self.fetch_text(
+                url, encodings=["utf-8-sig", "windows-1250", "utf-8"]
+            )
+
+        stores = []
+        store_ids = set()
+        for (title, url, store), (_fetched_url, content, error) in zip(
+            prepared,
+            self.fetch_ahead([u for _t, u, _s in prepared], fetch=fetch_csv),
+            strict=True,
+        ):
+            try:
                 # On 2026-11-19 most stores have a file in both name formats.
                 if store.store_id in store_ids:
                     logger.info(f"Skipping second price list for store: {title}")
                     continue
-                products = self.get_store_prices(url)
+                # As get_store_prices did: a failed download or parse
+                # yields no products, not an error for the chain.
+                try:
+                    if error is not None:
+                        raise error
+                    products = self.parse_csv(content, delimiter="\t")
+                except Exception as e:
+                    logger.error(
+                        f"Failed to get store prices from {url}: {e}",
+                        exc_info=True,
+                    )
+                    products = []
+            except CrawlerBlocked:
+                raise
             except Exception as e:
                 logger.error(f"Error processing store from {url}: {e}", exc_info=True)
                 continue
