@@ -1920,19 +1920,19 @@ async def _other_chain_evidence_for_eans(
                 ("statement_timeout", _OTHER_CHAIN_EVIDENCE_STATEMENT_TIMEOUT_MS)
             ],
         )
+        out: dict[str, tuple[int, Decimal]] = {}
+        for row in rows:
+            d = dict(row)
+            median = d["median"]
+            if not isinstance(median, Decimal):
+                median = Decimal(str(median))
+            out[str(d["ean"])] = (int(d["chain_count"]), median)
+        return out
     except asyncio.CancelledError:
         raise
     except Exception:
         logger.warning("cross-chain median probe failed", exc_info=True)
         return {}
-    out: dict[str, tuple[int, Decimal]] = {}
-    for row in rows:
-        d = dict(row)
-        median = d["median"]
-        if not isinstance(median, Decimal):
-            median = Decimal(str(median))
-        out[str(d["ean"])] = (int(d["chain_count"]), median)
-    return out
 
 
 @dataclass

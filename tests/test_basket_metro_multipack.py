@@ -1253,3 +1253,19 @@ def test_sql_evidence_matches_old_python_on_real_postgres(monkeypatch):
             assert isinstance(median, Decimal)
     finally:
         deprovision(prov)
+
+
+def test_probe_answer_of_an_unexpected_shape_only_switches_the_rescue_off(monkeypatch):
+    import asyncio
+
+    from service import basket_lines
+    from service.routers import v2
+
+    class Odd:
+        async def fetch(self, *args, **kwargs):
+            return [{"ean": "3858890874525"}]
+
+    monkeypatch.setattr(v2, "_v2db", lambda: Odd())
+    today = basket_lines.dt.date(2026, 12, 30)
+    probe = basket_lines._other_chain_evidence_for_eans(["3858890874525"], today)
+    assert asyncio.run(probe) == {}
