@@ -9,9 +9,19 @@ adopted by 2026-11-24/25). Every accepted spelling must keep parsing; an
 unaccepted one must abandon the file instead of yielding zero stores.
 """
 
+import datetime
+from pathlib import Path
+
 import pytest
 
 from crawler.store.gavranovic import GavranovicCrawler
+
+# Trimmed from the live index of 2026-12-20: two new-format files dated
+# 20261220, one dated 20261211 (the first day of the new format) and one
+# old-format file dated 10122026 (the last day of the old format).
+FIXTURE = (
+    Path(__file__).resolve().parents[2] / "fixtures" / "gavranovic_index_20261220.html"
+)
 
 # The columns of the current format, with the anchor column between "Barkod"
 # and "Kategorija proizvoda", where the chain publishes it.
@@ -79,3 +89,44 @@ def test_unknown_anchor_column_abandons_the_file():
         GavranovicCrawler().parse_csv(
             csv_with_anchor("Sidrena cijena na 1.1.2030"), delimiter=";"
         )
+
+
+def test_new_format_filenames_are_found():
+    """On 2026-12-11 the chain moved to {OIB}_{Type}_{Address}_{CITY}_cjenik_robe_{seq}_{YYYYMMDD}_{HHMM}.csv.
+
+    The numeric store ID moved from after the address to before it, and the
+    publish time lost its seconds. Both formats coexist in the index, so both
+    must keep matching.
+    """
+    html = FIXTURE.read_text()
+    crawler = GavranovicCrawler()
+
+    results = crawler.get_csv_urls(html, datetime.date(2026, 12, 20))
+    assert len(results) == 2
+    url, name_part, store_id = results[0]
+    assert (
+        url
+        == f"{crawler.INDEX_URL}62423481209_Minimarket_1._Kozari_put_3._odvojak_22_ZAGREB_443_cjenik_robe_23103_20261220_0649.csv"
+    )
+    assert name_part == "Minimarket_1._Kozari_put_3._odvojak_22_ZAGREB"
+    assert store_id == "443"
+
+    # The first day of the new format.
+    results = crawler.get_csv_urls(html, datetime.date(2026, 12, 11))
+    assert len(results) == 1
+    assert results[0][2] == "443"
+
+    # The last day of the old format must still match.
+    results = crawler.get_csv_urls(html, datetime.date(2026, 12, 10))
+    assert len(results) == 1
+    assert results[0][1] == "Minimarket_1._Kozari_put_3._odvojak_22_ZAGREB"
+    assert results[0][2] == "443"
+
+
+def test_new_format_store_info_parses():
+    """The new-format name part has the same {Type}_{Address}_{CITY} shape."""
+    store = GavranovicCrawler().parse_store_info(
+        "Minimarket_1._Kozari_put_3._odvojak_22_ZAGREB", "443"
+    )
+    assert store.city == "Zagreb"
+    assert store.store_id == "443"
