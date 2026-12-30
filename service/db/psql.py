@@ -94,6 +94,12 @@ def _clip(value, width):
     return value[:width]
 
 
+# Offers of a chain last imported more than this many days before the asked
+# day are hidden: the chain may have stopped, so its old rows must not be
+# quoted as if still current. One value for v1 (here) and v2.
+STALE_HIDE_DAYS = 14
+
+
 class PostgresDatabase(Database):
     """PostgreSQL implementation of the database interface using asyncpg."""
 
@@ -506,15 +512,15 @@ class PostgresDatabase(Database):
                     chains.id AS chain_id,
                     chains.code AS chain_code,
                     products.ean,
-                    prices.price_date,
-                    prices.regular_price,
-                    prices.special_price,
-                    prices.best_price_30,
-                    prices.unit_price,
-                    prices.anchor_price,
-                    prices.available,
-                    prices.special_sale_type,
-                    prices.anchor_price_date,
+                    chains_dates.last_price_date AS price_date,
+                    csp.regular_price,
+                    csp.special_price,
+                    csp.best_price_30,
+                    csp.unit_price,
+                    csp.anchor_price,
+                    csp.available,
+                    csp.special_sale_type,
+                    csp.anchor_price_date,
                     stores.code AS store_code,
                     stores.type,
                     stores.address,
@@ -527,14 +533,15 @@ class PostgresDatabase(Database):
                 JOIN chains ON chains.id = chains_dates.chain_id
                 JOIN chain_products ON chain_products.chain_id = chains.id
                 JOIN products ON products.id = chain_products.product_id
-                JOIN prices ON prices.chain_product_id = chain_products.id
-                           AND prices.price_date = chains_dates.last_price_date
-                JOIN stores ON stores.id = prices.store_id
+                JOIN cjena.current_store_prices csp
+                  ON csp.chain_product_id = chain_products.id
+                JOIN stores ON stores.id = csp.store_id
                 WHERE products.id = ANY($1)
+                  AND chains_dates.last_price_date >= CURRENT_DATE - $2::int
             """
 
-            params = [product_ids]
-            param_idx = 2
+            params: list[Any] = [product_ids, STALE_HIDE_DAYS]
+            param_idx = 3
 
             if store_ids is not None:
                 query += f" AND stores.id = ANY(${param_idx})"
@@ -543,7 +550,7 @@ class PostgresDatabase(Database):
 
             if not include_unavailable:
                 # NULL means the chain doesn't publish availability
-                query += " AND prices.available IS DISTINCT FROM FALSE"
+                query += " AND csp.available IS DISTINCT FROM FALSE"
 
             rows = await conn.fetch(query, *params)
 

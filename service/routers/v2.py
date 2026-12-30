@@ -118,7 +118,7 @@ from service.compare_trip import (
     travel_km,
 )
 from service.config import settings
-from service.db.psql import MATCH_EXPR_SQL
+from service.db.psql import MATCH_EXPR_SQL, STALE_HIDE_DAYS
 from service.listing_queries import (
     ListingRules,
     fold_name,
@@ -1274,6 +1274,7 @@ def _chain_akcija(
     history_by_cp: dict[int, list[tuple[int | None, HistoryRow]]],
     *,
     history_unavailable: bool = False,
+    history_from: dt.date | None = None,
 ) -> dict[str, Any] | None:
     """Fake-discount verdict for one chain's displayed akcija price (#104).
 
@@ -1298,8 +1299,9 @@ def _chain_akcija(
         nothing about the claimed branch); rows with no store attribution
         are kept (prices.store_id is NOT NULL, so this only happens for
         synthetic rows; dropping them unproven would over-filter).
-    classify_akcija re-filters the history to the exact window before the
-    claim row's date, so the date scope is preserved either way.
+    classify_akcija narrows the history to the 30 days before the sale began.
+    `history_from` is the first day that was read: when those 30 days reach
+    back before it, no discount is called genuine.
 
     `history_unavailable`: the history read was cut off. "Not read" is not
     "none exists": the missing rows can only lower the reference, so the
@@ -1358,6 +1360,7 @@ def _chain_akcija(
         ),
         history,
         best_price_30=reference_best,
+        history_from=history_from,
     )
     if history_unavailable:
         result = dataclasses.replace(
@@ -1566,6 +1569,7 @@ def _aggregate_chains(
     search_store_id: int | None = None,
     packs_by_cp: dict[int, OfferPack] | None = None,
     history_unavailable: bool = False,
+    history_from: dt.date | None = None,
 ) -> dict[str, list[dict[str, Any]]]:
     """Group per-chain-product latest-price rows into per-chain response rows.
 
@@ -1853,7 +1857,10 @@ def _aggregate_chains(
             row.update(_offer_location(locations.get(representative["store_id"], {})))
         if history_by_cp is not None:
             row["akcija"] = _chain_akcija(
-                rows, history_by_cp, history_unavailable=history_unavailable
+                rows,
+                history_by_cp,
+                history_unavailable=history_unavailable,
+                history_from=history_from,
             )
             if scan_detail:
                 # The promotion verdict may refer to a different store.
@@ -1876,31 +1883,46 @@ _OFFER_FIELDS = (
     "special_sale_type",
     "best_price_30",
 )
+_OTHER_OFFER_FIELDS = tuple(f for f in _OFFER_FIELDS if f != "price_date")
 _OFFER_AS_OF_SQL = """
     CROSS JOIN LATERAL (
-        SELECT {current_fields}, p.eff_price, p.available
-        WHERE p.price_date <= {date}::date
+        SELECT least({date}::date, coalesce(x.latest_price, x.price_date)) AS price_date,
+               {current_fields}, x.eff_price, x.available
+        FROM (
+            SELECT p.*,
+                   (SELECT latest_price FROM cjena.chain_latest_price
+                     WHERE chain_id = p.chain_id) AS latest_price
+        ) x
+        WHERE x.price_date <= {date}::date
+          AND coalesce(x.latest_price, x.price_date) >= {date}::date - {stale_days}
         UNION ALL
-        SELECT {history_fields}, {eff} AS eff_price, h.available
+        SELECT least({date}::date, coalesce(h.valid_to - 1, {date}::date)) AS price_date,
+               {history_fields}, {eff} AS eff_price, h.available
         FROM LATERAL (
             SELECT candidate.*
-            FROM public.prices candidate
+            FROM cjena.price_spans candidate
             WHERE p.price_date > {date}::date
               AND candidate.chain_product_id = p.chain_product_id
               AND candidate.store_id = p.store_id
-              AND candidate.price_date <= {date}::date
-            ORDER BY candidate.price_date DESC
+              AND candidate.valid_from <= {date}::date
+              AND (candidate.valid_to IS NULL OR candidate.valid_to > {date}::date)
+            ORDER BY candidate.valid_from DESC
             LIMIT 1
         ) h
+        WHERE coalesce(
+                (SELECT latest_price FROM cjena.chain_latest_price
+                 WHERE chain_id = p.chain_id), p.price_date
+              ) >= {date}::date - {stale_days}
     ) offer
 """
 
 
 def _offer_as_of(date: str) -> str:
     return _OFFER_AS_OF_SQL.format(
-        current_fields=", ".join(f"p.{field}" for field in _OFFER_FIELDS),
-        history_fields=", ".join(f"h.{field}" for field in _OFFER_FIELDS),
+        current_fields=", ".join(f"x.{field}" for field in _OTHER_OFFER_FIELDS),
+        history_fields=", ".join(f"h.{field}" for field in _OTHER_OFFER_FIELDS),
         date=date,
+        stale_days=STALE_HIDE_DAYS,
         eff=_EFF.format(a="h"),
     )
 
@@ -1916,32 +1938,27 @@ _LATEST_PRICES_TEMPLATE = f"""
     ORDER BY p.chain_product_id, p.store_id
 """
 
-# Town comparisons already know the store IDs. Use the existing unique
-# (chain_product_id, store_id, price_date) index to stop at the newest row
-# for each pair instead of reading and sorting its price history.
-# Latest row per (listing, store) ON OR BEFORE the requested date:
-# `price_date <= {date}` filters out future-dated rows, `ORDER BY
-# price_date DESC LIMIT 1` picks the newest remaining one. The UNIQUE
-# (chain_product_id, store_id, price_date) constraint (service/db/psql.sql)
-# makes the ordering deterministic — at most one row per (listing, store,
-# day), so LIMIT 1 can never tie. Luna BLOCK on PR #249 asked for exactly
-# this verification; the semantics are pinned by
+# Latest row per (listing, store) ON OR BEFORE the requested date: the current
+# row, read ONCE through the (chain_product_id, store_id) index, and only when
+# it is newer than the date the cjena.price_spans row valid on the date. Most
+# pairs asked by the batched readers have no price at all, so a second lookup
+# per pair would double their work (measured: staples 3.2 s instead of 1.1 s).
+# Same rule and same 14-day gate as _OFFER_AS_OF_SQL, because it is that text.
+# Luna BLOCK on PR #249 asked for exactly this verification; the semantics are
+# pinned by
 # tests/test_search_work_247.py::test_latest_listing_store_lookup_picks_row_on_or_before_date.
-_LATEST_LISTING_STORE_SQL = """
-    SELECT candidate.*
-    FROM public.prices candidate
-    WHERE candidate.chain_product_id = {listing_id}
-      AND candidate.store_id = {store_id}
-      AND candidate.price_date <= {date}::date
-    ORDER BY candidate.price_date DESC
-    LIMIT 1
+_LATEST_LISTING_STORE_SQL = f"""
+    SELECT p.chain_product_id, p.store_id, offer.*
+    FROM cjena.current_store_prices p
+    {_offer_as_of("{date}")}
+    WHERE p.chain_product_id = {{listing_id}} AND p.store_id = {{store_id}}
 """
 
-# The /v2/staples batched offers (main #205/#235) keep the bounded
-# price-history probe from public.prices: they ask for the newest row per
-# (listing, store) as of the scope date and are NOT part of the #180 S2
-# projection migration. The projection-based current-offers readers above
-# (_LATEST_PRICES_TEMPLATE) are what PR #237 / #180 S2 switched over.
+# The /v2/staples batched offers (main #205/#235) use the bounded
+# current-prices/span probe (_LATEST_LISTING_STORE_SQL): the newest row
+# per (listing, store) as of the scope date. The projection-based
+# current-offers readers above (_LATEST_PRICES_TEMPLATE) use the same
+# current-prices + spans rule via _OFFER_AS_OF_SQL.
 _SCOPED_LATEST_PRICES_HISTORY_SQL = """
     SELECT p.chain_product_id, p.store_id, p.price_date, {eff} AS eff_price,
            p.regular_price, p.special_price, p.unit_price,
@@ -1983,12 +2000,12 @@ def _scoped_latest_prices_sql(
 # history days (the price held); a listing with raw rows but no spans yields
 # no history rows (honest empty history, never a guess). Same store scope
 # and availability rule as the displayed prices, so the history the verdict
-# is built on is the history the user can see. The caller fetches a window
-# twice HISTORY_WINDOW_DAYS wide: the claim row's own date can lag the
-# requested date (latest row per store is `<= date`), and classify_akcija
-# re-filters to the exact [claim_date - 30d, claim_date) window — the filter
-# is idempotent, so a wider fetch is safe and a lag beyond 30 days simply
-# yields no history reference (honest INSUFFICIENT_HISTORY).
+# is built on is the history the user can see. The caller reads
+# HISTORY_READ_DAYS back from the checked day: classify_akcija compares with
+# the HISTORY_WINDOW_DAYS days before the sale BEGAN, the sale may have run
+# for up to SALE_LENGTH_DAYS, and the offer itself may be STALE_HIDE_DAYS old.
+# It gets the first day read as history_from: a sale that began still earlier
+# is INSUFFICIENT_HISTORY, never genuine.
 #
 # store_id is selected (cjena-crawler #38, F07): the akcija claim is ONE
 # branch's sale, and the history the claim is judged against must be that
@@ -2004,6 +2021,8 @@ def _scoped_latest_prices_sql(
 # seen); OFFSET 0 keeps the planner from moving the outer conditions
 # inside. The $4 store filter and the window and availability conditions
 # therefore stay outside the inner query.
+SALE_LENGTH_DAYS = 60
+HISTORY_READ_DAYS = HISTORY_WINDOW_DAYS + SALE_LENGTH_DAYS + STALE_HIDE_DAYS
 _HISTORY_PRICES_SQL = """
     SELECT p.chain_product_id, p.store_id, p.price_date,
            {eff} AS eff_price
@@ -3870,6 +3889,7 @@ async def _build_products_response(
         locations = {**national_locations, **locations}
     history_by_cp: dict[int, list[tuple[int | None, HistoryRow]]] | None = None
     history_unavailable = False
+    history_from = date - dt.timedelta(days=HISTORY_READ_DAYS)
     if with_akcija:
         history_by_cp = {}
         try:
@@ -3885,7 +3905,7 @@ async def _build_products_response(
             hist_rows = await _v2db().fetch_in_savepoint(
                 _HISTORY_PRICES_SQL.format(eff=_EFF.format(a="p")),
                 [cp["id"] for cp in cp_rows],
-                date - dt.timedelta(days=2 * HISTORY_WINDOW_DAYS),
+                history_from,
                 date,
                 store_ids,
                 include_unavailable,
@@ -3942,6 +3962,7 @@ async def _build_products_response(
         packs_by_cp=packs_by_cp,
         ineligible_rows=ineligible,
         history_unavailable=history_unavailable,
+        history_from=history_from,
     )
 
 
@@ -4018,6 +4039,7 @@ def _assemble_products(
     packs_by_cp: dict[int, OfferPack] | None = None,
     ineligible_rows: list[tuple[dict[str, Any], str]] | None = None,
     history_unavailable: bool = False,
+    history_from: dt.date | None = None,
 ) -> list[dict[str, Any]]:
     listings_by_product: dict[int, list[dict[str, Any]]] = {}
     for cp in cp_rows:
@@ -4056,6 +4078,7 @@ def _assemble_products(
             search_store_id=search_store_id,
             packs_by_cp=packs_by_cp,
             history_unavailable=history_unavailable,
+            history_from=history_from,
         )
         chains_rows = [row for code in sorted(grouped) for row in grouped[code]]
         payload = _product_payload(product, chains_rows)
@@ -5148,8 +5171,8 @@ _STAPLE_PRICE_FIELDS = (
 
 
 # The planner cannot estimate the size of the batch's SQL-built store array.
-# Skip listings without history, then probe only the newest row per scoped
-# store, as in hydration. Apply eligibility after that probe, before tile LIMIT.
+# Skip listings without a current price, then look up one row per scoped store,
+# as in hydration. Apply eligibility after that lookup, before tile LIMIT.
 _STAPLE_LATEST_ROW_SQL = _LATEST_LISTING_STORE_SQL.format(
     listing_id="priced_listing.chain_product_id",
     store_id="store.id",
@@ -5157,7 +5180,7 @@ _STAPLE_LATEST_ROW_SQL = _LATEST_LISTING_STORE_SQL.format(
 )
 _STAPLE_PRICE_SCOPE_SQL = f"""
     FROM (
-        SELECT chain_product_id FROM public.prices
+        SELECT chain_product_id FROM cjena.current_store_prices
         WHERE chain_product_id = cp.id
         LIMIT 1
     ) priced_listing
@@ -6239,13 +6262,13 @@ ORDER BY c.code
 # chain's prices-only date. This probe answers, for the chains the summary
 # read reports WITHOUT a summary row, whether ANY of them carries prices —
 # i.e. whether the summary is incomplete. It is BOUNDED and never a grouped
-# scan of public.prices:
+# scan:
 #   * it runs only for the chain_ids the summary read flagged as missing
 #     (empty set -> the probe is skipped entirely);
-#   * EXISTS short-circuits on the first price row found;
-#   * chain_products is reached through UNIQUE (chain_id, code) and prices
-#     through UNIQUE (chain_product_id, store_id, price_date) — index probes,
-#     no sequential scan;
+#   * EXISTS short-circuits on the first current-price row found;
+#   * chain_products is reached through UNIQUE (chain_id, code) and
+#     current_store_prices through the index starting with
+#     chain_product_id — index probes, no sequential scan;
 #   * it runs under the same ~1 s transaction-local statement_timeout as the
 #     summary read; a canceled probe answers 503 + Retry-After: 60 like the
 #     summary read (no fallback query).
@@ -6254,13 +6277,10 @@ SELECT EXISTS(
     SELECT 1
     FROM public.chain_products cp
     CROSS JOIN LATERAL (
-        -- #683: ORDER BY matches UNIQUE (chain_product_id, store_id,
-        -- price_date) so each listing is ONE index descent. The plain join
-        -- let the planner skip-scan (price_date, chain_product_id) — 13
-        -- searches per listing, 0.96-1.3 s on prod for hocu_knjigu (80k
-        -- listings, no prices) against the 1 s timeout -> 503. Now ~0.25 s.
+        -- ORDER BY matches the (chain_product_id, store_id) index on
+        -- current_store_prices so each listing is ONE index descent.
         SELECT 1
-        FROM public.prices p
+        FROM cjena.current_store_prices p
         WHERE p.chain_product_id = cp.id
         ORDER BY p.chain_product_id, p.store_id
         LIMIT 1

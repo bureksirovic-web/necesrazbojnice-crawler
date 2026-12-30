@@ -220,7 +220,7 @@ class FakeDB:
         self.chain_rows = chain_rows
 
     async def fetch(self, sql, *args):
-        if "FROM public.prices" in sql and "anchor_price_date" in sql:
+        if "FROM cjena.current_store_prices" in sql and "anchor_price_date" in sql:
             return self.latest_rows
         if "p.price_date >= $2::date" in sql:  # history window: no history
             return []

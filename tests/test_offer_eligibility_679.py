@@ -72,7 +72,7 @@ def offers(request, monkeypatch):
     db.script[:0] = [
         ("FROM public.products", [product]),
         ("FROM public.chain_products", listings),
-        ("FROM public.prices", []),
+        ("FROM cjena.current_store_prices", []),
         # #753 (merged from main): the akcija own-history read now goes to
         # cjena.price_spans, not public.prices — script it as empty history
         # (insufficient-history), exactly as the public.prices marker did.
@@ -613,7 +613,7 @@ def test_missing_pack_view_keeps_name_and_sale_filters(monkeypatch):
 
 def test_staple_search_checks_retail_before_both_limits():
     sql = v2._staple_candidate_sql(0, "kava", [])
-    lexical, fuzzy = sql.split("UNION ALL")
+    lexical, fuzzy = " ".join(sql.split()).split("UNION ALL SELECT * FROM (")
     for mode in (lexical, fuzzy):
         before_limit, _ = mode.split("LIMIT $")
         assert "unnest(scope.store_ids)" in before_limit
@@ -621,7 +621,9 @@ def test_staple_search_checks_retail_before_both_limits():
         # pre-limit SQL scope too, not only in the Python filter — a reviewed
         # wholesale case otherwise consumes a candidate slot before LIMIT.
         assert (
-            v2.RetailEligibility.search_sql("p", v2._REVIEWED_WHOLESALE_SQL)
+            " ".join(
+                v2.RetailEligibility.search_sql("p", v2._REVIEWED_WHOLESALE_SQL).split()
+            )
             in before_limit
         )
         assert "offer_pack_active" in before_limit
@@ -778,7 +780,7 @@ def _detail_client(monkeypatch, rows, name_202, packs=None):
     db.script[:0] = [
         ("FROM public.products", [product]),
         ("FROM public.chain_products", listings),
-        ("FROM public.prices", []),
+        ("FROM cjena.current_store_prices", []),
         # #753 (merged from main): the akcija own-history read now goes to
         # cjena.price_spans, not public.prices — script it as empty history
         # (insufficient-history), exactly as the public.prices marker did.

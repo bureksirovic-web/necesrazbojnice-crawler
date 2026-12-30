@@ -14,7 +14,12 @@ from fastapi.testclient import TestClient
 
 from service.db.ro import ReadOnlyDatabase
 from service.ratelimit import SlidingWindowRateLimiter
-from tests._db_provision import deprovision, provision_scratch, require_local_postgres
+from tests._db_provision import (
+    deprovision,
+    provision_scratch,
+    reload_cjena_schema,
+    require_local_postgres,
+)
 
 # Both search modes can match the seeded product for the issue query.
 QUERY = "secer bijeli"
@@ -111,8 +116,17 @@ VALUES (
     (SELECT id FROM public.stores WHERE code = '{SEED_STORE}'),
     '{SEED_PRICE_DATE}', 1.99, TRUE)
     ON CONFLICT (chain_product_id, store_id, price_date) DO NOTHING;
-GRANT USAGE ON SCHEMA public TO {role};
-GRANT SELECT ON ALL TABLES IN SCHEMA public TO {role};
+INSERT INTO cjena.chain_latest_price (chain_id, latest_price)
+    SELECT id, CURRENT_DATE FROM public.chains WHERE code = '{SEED_CHAIN}'
+    ON CONFLICT (chain_id) DO UPDATE SET latest_price = EXCLUDED.latest_price;
+INSERT INTO cjena.price_spans
+    (chain_product_id, store_id, chain_id, valid_from, valid_to, regular_price, available)
+    SELECT cp.id, s.id, cp.chain_id, '{SEED_PRICE_DATE}', NULL, 1.99, TRUE
+    FROM public.chain_products cp
+    JOIN public.stores s ON s.code = '{SEED_STORE}'
+    WHERE cp.code = '{SEED_CP_CODE}';
+GRANT USAGE ON SCHEMA public, cjena TO {role};
+GRANT SELECT ON ALL TABLES IN SCHEMA public, cjena TO {role};
 """
     _superuser_sql(sql, provision.database)
 
@@ -123,6 +137,9 @@ def seeded_pg():
     require_local_postgres()
     provision = provision_scratch(with_schema=True)
     try:
+        # cjena_schema.sql (via the helper) creates cjena.chain_latest_price
+        # and cjena.price_spans and restores cjena.current_store_prices.
+        reload_cjena_schema(provision)
         _seed_822(provision)
         yield provision
     finally:

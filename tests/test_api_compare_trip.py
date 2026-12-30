@@ -76,7 +76,7 @@ class FakePool:
         if "FROM public.chain_products" in sql:
             pids = set(args[0])
             return [dict(r) for r in self.chain_products if r["product_id"] in pids]
-        if "FROM public.prices" in sql:
+        if "FROM cjena.current_store_prices" in sql:
             cps = set(args[0])
             store_ids = set(args[2]) if args[2] else None
             return [

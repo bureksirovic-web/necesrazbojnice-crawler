@@ -26,14 +26,15 @@ response has no store_source/radius_km/radius_widened keys and the
 recommendation is "none" with stores_considered 0); tests 3, 4 and 5 pass
 both before and after (they pin the no-widens guards). The live-DB tests
 run against real Postgres (seeded cjena_api_test by default; the storeless
-towns with geocoded neighbours live in the live cjena DB — run with
-TEST_DB=cjena CJENA_REQUIRE_V2_DB=1) and skip with a measured reason when
-the DB under test has no geocoded stores near a storeless town.
+towns with geocoded neighbours live in the live cjena DB) — the
+seeded test at the end recreates that geometry in its own scratch DB
+and skips only when no postgres is reachable.
 """
 
 from __future__ import annotations
 
 import datetime as dt
+from contextlib import asynccontextmanager, contextmanager
 from decimal import Decimal
 from typing import Any
 
@@ -41,12 +42,33 @@ import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
+from service.db.ro import ReadOnlyDatabase
+from service.ratelimit import SlidingWindowRateLimiter
+from tests._db_provision import (
+    _pg,
+    deprovision,
+    provision_scratch,
+    reload_cjena_schema,
+    require_local_postgres,
+)
+
 PLAN_URL = "/v2/basket/plan/"
 
 # Storeless towns (live cjena DB, verified 2026-12-07): gornji-bogicevci,
 # arapovac and apsevci have geocoded stores within 15 km; begluci has none
-# within 15 km but stores within 30 km — the widening case.
-STORELESS_TOWNS = ("gornji-bogicevci", "arapovac", "apsevci", "begluci")
+# within 15 km but stores within 30 km — the widening case. The seeded
+# scratch DB below recreates exactly that geometry: one priced store per
+# town, offset in latitude by 0.05 deg (~5.5 km) for the first three and
+# 0.20 deg (~22 km) for begluci, towns spaced far apart so no other
+# town's store falls inside a ring.
+# slug -> (lat, lon, store lat offset, expected radius_km)
+STORELESS_TOWNS = {
+    "gornji-bogicevci": (45.25944, 17.23611, 0.05, 15.0),
+    "arapovac": (46.0, 18.0, 0.05, 15.0),
+    "apsevci": (44.0, 16.0, 0.05, 15.0),
+    "begluci": (43.0, 19.0, 0.20, 30.0),
+}
+SEED_EAN = "1300000000001"
 
 
 class FakePool:
@@ -104,7 +126,7 @@ class FakePool:
         if "FROM public.chain_products" in sql:
             pids = set(args[0])
             return [dict(r) for r in self.chain_products if r["product_id"] in pids]
-        if "FROM public.prices" in sql:
+        if "FROM cjena.current_store_prices" in sql:
             cps = set(args[0])
             store_ids = args[2] if len(args) > 2 else None
             rows = [
@@ -397,85 +419,94 @@ def test_widened_set_is_capped_at_80_nearest(api):
 
 
 # ---------------------------------------------------------------------------
-# 7. Live-DB proof: storeless towns (gornji-bogicevci and others) get a
-#    real plan. Runs against whatever DB the suite points at (cjena_api_test
-#    by default; the live cjena DB via TEST_DB=cjena). Skips with a measured
-#    reason when the DB under test has no geocoded stores near a storeless
-#    town (cjena_api_test's slice has no earth_point rows at all).
+# 7. Seeded-DB proof: storeless towns (gornji-bogicevci and others) get a
+#    real plan against a self-provisioned scratch DB (CJENA_CI_DSN / local
+#    postgres) seeded with the geometry above — no cjena_api_test slice
+#    needed. Skips only when no postgres is reachable at all.
 # ---------------------------------------------------------------------------
 
 
-@pytest.mark.parametrize("slug", STORELESS_TOWNS)
-def test_live_storeless_town_gets_plan(client, dbq, slug):
-    town_rows = dbq("SELECT lat, lon FROM cjena.towns WHERE slug = $1", slug)
-    if not town_rows:
-        pytest.skip(f"{slug} not in the test DB")
-    lat, lon = town_rows[0]["lat"], town_rows[0]["lon"]
-    if lat is None or lon is None:
-        pytest.skip(f"{slug} has no coordinates in the test DB")
-    mapping = dbq(
-        "SELECT COUNT(*) AS n FROM cjena.store_town WHERE town_slug = $1", slug
+def _seed_plan_radius(provision) -> None:
+    reload_cjena_schema(provision)
+    town_values = ", ".join(
+        f"('{slug}', '{slug}', {lat}, {lon})"
+        for slug, (lat, lon, _off, _r) in STORELESS_TOWNS.items()
     )
-    if mapping[0]["n"] != 0:
-        pytest.skip(f"{slug} has its own stores in the test DB (not a widening case)")
-
-    def _nearby_count(radius_m: float) -> int:
-        rows = dbq(
-            """
-            SELECT COUNT(*) AS n
-            FROM public.stores s
-            WHERE s.earth_point IS NOT NULL
-              AND s.earth_point && earth_box(ll_to_earth($2, $3), $1)
-              AND earth_distance(s.earth_point, ll_to_earth($2, $3)) <= $1
-            """,
-            radius_m,
-            lat,
-            lon,
-        )
-        return int(rows[0]["n"])
-
-    n15 = _nearby_count(15000.0)
-    if n15 == 0:
-        if _nearby_count(30000.0) == 0:
-            pytest.skip(
-                f"{slug}: no geocoded stores within 30 km in the test DB "
-                "(cjena_api_test's slice has no earth_point rows)"
-            )
-        expected_radius = 30.0
-    else:
-        expected_radius = 15.0
-
-    # Pick an EAN carried by a store within the expected radius, priced on
-    # or before today (same availability rule as _LATEST_PRICES_SQL).
-    ean_rows = dbq(
-        """
-        SELECT p.ean
-        FROM public.prices pr
-        JOIN public.chain_products cp ON cp.id = pr.chain_product_id
-        JOIN public.products p ON p.id = cp.product_id
-        WHERE pr.store_id = ANY(
-              SELECT s.id
-              FROM public.stores s
-              WHERE s.earth_point IS NOT NULL
-                AND s.earth_point && earth_box(ll_to_earth($2, $3), $1)
-                AND earth_distance(s.earth_point, ll_to_earth($2, $3)) <= $1
-            )
-          AND pr.price_date <= CURRENT_DATE
-          AND pr.price_date >= CURRENT_DATE - 7  -- #679: older offers are never ranked
-          AND pr.available IS DISTINCT FROM FALSE
-        GROUP BY p.ean
-        ORDER BY COUNT(DISTINCT pr.store_id) DESC
-        LIMIT 1
+    store_values = ", ".join(
+        f"('seed130', 'S-{slug}', {lat + off}, {lon})"
+        for slug, (lat, lon, off, _r) in STORELESS_TOWNS.items()
+    )
+    _pg(
+        f"""
+        INSERT INTO cjena.towns (slug, name, lat, lon)
+        VALUES {town_values};
+        INSERT INTO public.chains (code) VALUES ('seed130');
+        INSERT INTO public.products (ean, name) VALUES ('{SEED_EAN}', 'Seed 130');
+        INSERT INTO public.chain_products (chain_id, product_id, code, name)
+        VALUES ((SELECT id FROM public.chains WHERE code = 'seed130'),
+                (SELECT id FROM public.products WHERE ean = '{SEED_EAN}'),
+                'CP-130', 'Seed 130');
+        INSERT INTO public.stores (chain_id, code, address, lat, lon)
+        SELECT (SELECT id FROM public.chains WHERE code = v.chain_code), v.code,
+               'Seed street', v.lat, v.lon
+        FROM (VALUES {store_values}) AS v(chain_code, code, lat, lon);
+        INSERT INTO public.prices (chain_product_id, store_id, price_date, regular_price, available)
+        SELECT (SELECT id FROM public.chain_products WHERE code = 'CP-130'),
+               s.id, '2026-01-01', 1.00, TRUE
+        FROM public.stores s WHERE s.chain_id = (SELECT id FROM public.chains WHERE code = 'seed130');
+        INSERT INTO cjena.chain_latest_price (chain_id, latest_price)
+        SELECT id, CURRENT_DATE FROM public.chains WHERE code = 'seed130';
+        GRANT USAGE ON SCHEMA public, cjena TO {provision.role};
+        GRANT SELECT ON ALL TABLES IN SCHEMA public, cjena TO {provision.role};
         """,
-        expected_radius * 1000.0,
-        lat,
-        lon,
+        database=provision.database,
     )
-    if not ean_rows:
-        pytest.skip(f"{slug}: no priced EAN within {expected_radius} km in the test DB")
-    ean = ean_rows[0]["ean"]
 
-    r = client.post(PLAN_URL, json={"town": slug, "items": [{"ean": ean, "qty": 1}]})
+
+@pytest.fixture(scope="module")
+def seeded_plan_pg():
+    require_local_postgres()
+    provision = provision_scratch(with_schema=True)
+    try:
+        _seed_plan_radius(provision)
+        yield provision
+    finally:
+        deprovision(provision)
+
+
+@contextmanager
+def _plan_client(provision, monkeypatch):
+    import service.routers.v2 as v2mod
+
+    db = ReadOnlyDatabase(provision.dsn, min_size=1, max_size=1)
+    monkeypatch.setattr(v2mod, "_v2db", lambda: db)
+    monkeypatch.setattr(v2mod, "_limiter", SlidingWindowRateLimiter(1_000_000))
+
+    @asynccontextmanager
+    async def lifespan(_app: FastAPI):
+        await db.connect()
+        try:
+            yield
+        finally:
+            await db.close()
+
+    app = FastAPI(lifespan=lifespan)
+    app.include_router(v2mod.router, prefix="/v2")
+    with TestClient(app) as client:
+        yield client
+
+
+@pytest.mark.parametrize(
+    "slug,expected_radius",
+    [(slug, spec[3]) for slug, spec in STORELESS_TOWNS.items()],
+)
+def test_live_storeless_town_gets_plan(
+    seeded_plan_pg, monkeypatch, slug, expected_radius
+):
+    with _plan_client(seeded_plan_pg, monkeypatch) as client:
+        r = client.post(
+            PLAN_URL, json={"town": slug, "items": [{"ean": SEED_EAN, "qty": 1}]}
+        )
     assert r.status_code == 200, r.text
     body = r.json()
     # GOAL F2: the storeless town gets a real plan, not an empty page.

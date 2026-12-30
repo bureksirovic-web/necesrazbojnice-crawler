@@ -94,7 +94,7 @@ class FakePool:
         if "FROM public.chain_products" in sql:
             pids = set(args[0])
             return [dict(r) for r in self.chain_products if r["product_id"] in pids]
-        if "FROM public.prices" in sql:
+        if "FROM cjena.current_store_prices" in sql:
             cps = set(args[0])
             return [dict(r) for r in self.prices if r["chain_product_id"] in cps]
         return []
@@ -542,8 +542,12 @@ def test_price_extraction_is_coalesce_path(api):
     assert body["single"]["total"] == 2.50
     price_sql = [q for q in pool.queries if "FROM cjena.current_store_prices" in q]
     assert price_sql, "endpoint must look prices up via the shared _latest_prices path"
-    assert "p.eff_price" in price_sql[0]
-    assert "LEAST(" in price_sql[0]
+    # The current-store arm takes eff_price from the inner row (x) as stored;
+    # it must not recompute it from regular/special with a second COALESCE.
+    assert "x.eff_price" in price_sql[0]
+    assert "COALESCE(x.regular_price" not in price_sql[0]
+    assert "COALESCE(x.special_price" not in price_sql[0]
+    assert "LEAST(" in price_sql[0]  # the history arm still uses _EFF on h
 
 
 # ---------------------------------------------------------------------------

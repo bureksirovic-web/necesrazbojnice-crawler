@@ -1,13 +1,14 @@
 ## [Unreleased]
 
+- The discount check says "not enough history" when the 30 days before the
+  sale were not all read, instead of calling the discount genuine; the history
+  is read far enough back for a 60-day sale on a 14-day-old offer.
+- Prices are answered from the current prices and the history of changes, no longer from the raw daily table; offers of a chain without an import for more than 14 days are not shown.
 - Facts refresh and sample-article clean-up read the price history
   (`cjena.price_spans`) in place of the raw table `public.prices`, which is
   going away (#753). The clean-up no longer calls an article a test article
   because old raw rows say it was never available.
 - The discount check compares a sale with the 30 days before it began, not with its own days; a published low equal to the sale price is no proof.
-- The discount check reads the price history from the compact table in one pass per listing, so it stays under the 2-second limit with cold data; days on which a shop published nothing count with the price that was still valid (#753, #683).
-- ci: dated exception for CVE-2026-137940 (Pillow ImageMath, no fixed release yet); expires 2027-01-31 or as soon as ImageMath is used.
-- tests: the catalogue-query and quarantine fixtures follow the run date; the fixed December dates left the seven-day window on 2026-12-23.
 - #756 (PR #762 review round 2): rewriting an existing date ZIP duplicated the root `archive-info.txt` (the kept old entry plus the fresh append), and callers that pass no `replaced` (the daily publisher, the evidence scratch-import scripts) kept every old chain entry while omitting the fresh `ChainWriter` output on a second run for the same date; `create_archive` now drops the old root `archive-info.txt` from the kept entries and rebuilds the whole archive from the current directory when `replaced` is omitted (an explicit set keeps the incremental semantics). Tests: `tests/crawler/store/test_dm_fallback.py::test_repeated_single_chain_crawl_keeps_one_archive_info` and `::test_repeated_full_archive_call_archives_fresh_chain_csvs` (red at the pre-fix head), plus the `ZeroStoreDm.resolved/error` pin from the review follow-up. Prove: `uv run pytest tests/crawler/store/test_dm_fallback.py tests/crawler/test_daily.py -q` -> 58 passed; `uv run pytest tests/crawler/store/ -q` -> 734 passed, 8 skipped; ruff + ty clean. Rollback: `git revert`.
 - #756 (PR #762 review round 1): on a persistent output directory, rewriting an existing date ZIP added every file of the day directory again, so a zero-store chain's stale CSVs entered the ZIP a second time on top of their kept entries (two `dm/prices.csv` entries, which `ops/backfill_provenance.py` then consumes twice); `create_archive` now, when the ZIP already exists, adds only the `replaced` chains' directories plus one fresh `archive-info.txt`, leaving the no-existing-ZIP (daily/default) path unchanged. Tests: `tests/crawler/store/test_dm_fallback.py::test_mixed_run_zero_store_dm_adds_no_duplicate_zip_entries`. Prove: `uv run pytest tests/crawler/store/test_dm_fallback.py tests/crawler/test_daily.py -q` -> 56 passed; `uv run pytest tests/crawler/store/ -q` -> 732 passed, 8 skipped; ruff + ty clean. Rollback: `git revert`.
 - #756 (PR #756): a direct crawl whose chain attempt yielded zero stores no longer counts as replaced — the chain is added to the replaced set only when `crawl()` got `n_stores > 0`, and a date whose replaced set is empty (no stores from any chain) is skipped entirely, so an existing ZIP of that date stays byte for byte untouched (same guard semantics as the daily runner's `should_replace`; the daily path itself is unaffected). Tests: `tests/crawler/store/test_dm_fallback.py::test_zero_store_chain_leaves_existing_zip_untouched`. Prove: `uv run pytest tests/crawler/store/test_dm_fallback.py -q` -> 14 passed; ruff + ty clean. Rollback: `git revert`.
@@ -20,32 +21,6 @@
 - `AGENTS.md` (new): a one-page contract for coding workers (owned files only, tests that can fail, no guessed shopper facts, exact identity, the three contracts, evidence from commands). Docs only.
 - #736 (PR #736, plodine-nodata-1220 r1): cafe (KAFIC) price lists are not imported. From the 2026-12-18 file-name change the daily ZIP carries KAFIC files whose ids collide with supermarket ids (`K128` parsed as store 128 = Prelog, so `select_files` could drop or replace the supermarket's current catalogue with the cafe list). The KAFIC file name is now recognised before any store-id parsing and the file is skipped with one INFO line naming it; `parse_kafic_store` and the KAFIC-id-to-store-id path are removed. Tests: `tests/crawler/store/test_plodine.py` (KAFIC names skipped; supermarket 128 + KAFIC K128 listing yields exactly one group, store 128, holding the supermarket file; 2026-12-18 supermarket file-name tests unchanged; round 2: requested-date/newest-edition selection pinned with distinct sentinel editions — a 12-20 request keeps only the 12-20 file, a 12-19 request only the 12-19 file, and a same-day 0335/0915 pair parses the newer edition's price, unit price, special price and availability). Prove: `.venv/bin/python -B -m pytest -p no:cacheprovider -q tests/crawler/store/test_plodine.py` -> 8 passed; `tests/crawler/store/` -> 709 passed, 8 skipped; ruff + ty clean. Rollback: `git revert`.
 - #736 (PR #736, plodine-nodata-1220 r3): same-minute editions of a store are ordered by the numeric ROBA sequence, not ZIP order — the new-format timestamp has minute resolution only, and the stable minute-only sort left same-minute editions in ZIP order, so an older edition written later could be shown as current (reviewer nano-gate, store 152 `_ROBA_584`/`_ROBA_585` both `_20261220_0335`). `StoreFile` now carries the sequence parsed from `_ROBA_<n>_`, and `select_files` sorts by `(published, sequence)` descending; legacy files (no ROBA marker) carry no sequence and sort below any sequenced file of the same minute, and a full tie (same minute and sequence) keeps ZIP order with a WARNING naming the files. Regression `test_same_minute_higher_roba_sequence_wins`: a same-minute 584/585 pair with the lower sequence written first asserts the selected filename and the higher edition's distinct product id, price, unit price, special price and availability. Prove: `.venv/bin/python -B -m pytest -p no:cacheprovider -q tests/crawler/store/test_plodine.py` -> 9 passed; `tests/crawler/store/` -> 710 passed, 8 skipped; ruff + ty clean. Rollback: `git revert`.
-- `/v2/products/{ean}/` no longer answers 500 when the 2 s statement timeout cancels the
-  history-prices read (`_HISTORY_PRICES_SQL` under `with_akcija` in `_build_products_response`):
-  that read only feeds the akcija / 30-day-low annotations, so a `QueryCanceledError` there
-  degrades: same price rows and published 30-day low, no history figures and **no discount
-  verdict** (`insufficient-history`). "Not read" is not "none exists": the published figure
-  alone could call a discount genuine that the branch's own history contradicts. One WARNING `history_read_timeout` (≤5 EANs, no SQL).
-  A cancellation on the current-price read still fails (never a guessed price); a genuine
-  non-cancellation DB error still 500s. Prod evidence: 2026-12-20 18:16–18:19 v0.1.10,
-  5/5 probes for two widely sold EANs → 500 (#683 comment). Prove:
-  `uv run pytest tests/test_history_timeout_degrades.py -q` → 12 passed; existing
-  product-detail tests and ruff green. Rollback: `git revert`. (Fixes #720. Refs #683.)
-- #735 (PR #723 review, nano r1): the history-read timeout fallback now runs in a
-  SAVEPOINT (`ReadOnlyDatabase.fetch_in_savepoint`, one helper, used at the
-  `_build_products_response` history read). Under `SCAN_ALIAS=1` the product-detail
-  request pins one connection inside a repeatable-read transaction
-  (`ReadOnlyDatabase.snapshot()`); a statement cancelled ON that pinned connection
-  aborted the whole transaction, so the reads after the degrade (`_chain_id_to_code`,
-  `_reviewed_packs`) answered `InFailedSQLTransactionError` and the request 500ed
-  instead of degrading. The savepoint rollback keeps the pinned transaction usable;
-  with `SCAN_ALIAS=0` it is an ordinary transaction with the same rows and
-  cancellation semantics. Regression
-  `tests/test_history_timeout_degrades.py::test_scan_alias_pinned_history_timeout_degrades`
-  (cancellation injected on the pinned connection itself; red at the pre-fix head
-  with 500 `InFailedSQLTransactionError`, green after). Prove:
-  `uv run pytest tests/test_history_timeout_degrades.py -q` → 5 passed. Rollback:
-  `git revert`. (Refs #720, #683.)
 - RC6-T9 (bureksirovic-web/necesrazbojnice-crawler#292): enrichment store rows for links (18) and cakovec (11) with known addresses only, plus `scripts/enrich_stores_from_crawl.py` (idempotent, from each chain's crawl `stores.csv`) and `tests/test_enrich_stores_rc6.py`; code-only stores (babycenter, bauhaus) left for a later geocoding pass, never guessed.
 - cr#625 production writer credential stays a systemd credential (incident #713, PR #626): `ops/systemd/cjena-facts.service` again uses `LoadCredentialEncrypted=importer-db-password.cred:/etc/cjena/importer-db-password.cred` instead of a plaintext `facts.env`; `refresh --prod` and `merge --prod` build the writer URI from `$CREDENTIALS_DIRECTORY/importer-db-password.cred` (`merge.production_dsn`), ignore `CJENA_DSN`/`DB_DSN`, refuse any DSN carrying a password, and fail closed with `missing systemd credential importer-db-password.cred` when it is absent. The release seed runs `merge --prod` in a transient unit with the same credential, so the password is never decrypted into a shell variable, file, argv or env file. Tests: `test_secret_never_written_or_logged`, `test_missing_credential_fails_closed`, `test_repo_never_persists_credentials`. Prove: `uv run pytest tests/test_facts_qwen.py tests/test_facts_refresh.py tests/test_facts_merge.py -q`. Rollback: `git revert`.
 - cr#625 staging artifact binding (Luna #626 r10 finding 2, PR #626): `artifact_paths()` let an explicitly supplied `--qwen-dir` for the staging database skip the `.database` marker check whenever the marker was absent, so staging could load unbound `leaf.tsv`/`pack.tsv`/overrides from an arbitrary directory. An explicit staging dir must now carry a matching `.database` marker; only the implicit default grocery dir (which shares IDs with the legacy snapshot) keeps the shortcut. Regressions `TestArtifactPathsStagingMarker` (explicit-without-marker rejected, explicit-matching accepted, explicit-mismatched rejected). Prove: `uv run pytest tests/test_facts_merge.py -q` -> 16 passed; ruff + ty clean. Rollback: `git revert`.
@@ -80,8 +55,42 @@
   Fixture: trimmed live capture `tests/fixtures/bipa/beli_manastir_20261220.csv` (2026-12-20).
   Prove: `tests/test_bipa_nodata_1220.py` (16 passed; 5 fail without the round-3 fix).
   Rollback: `git revert`.
-- #683 part 2 (PR #717): the akcija own-history read in `_build_products_response` catches `QueryCanceledError` and degrades to the honest `insufficient-history` verdict instead of a 500 when the 2 s statement_timeout fires on a cold cache (prod 2026-12-17 Dukat 3850102230044; same degradation the search handlers use, cjena-hr#1210); part 1 is the index-led read + shape/plan/equivalence tests in `tests/test_history_prices_query_683.py` (0.1.10/PR #717), part 3 (post-restart warm-up probe) is deferred to #719. Prove: `CJENA_V2_TEST_DSN=<scratch> pytest tests/test_history_prices_query_683.py tests/test_v2_akcija_wiring.py` -> 14 passed. Rollback: `git revert`.
 - #465: zadar branch rows (Ljekarna Centar 019, Ljekarna Donat 027, Ljekarna Jadran 035, Ljekarna Varoš 051, Ljekarna Preko 060, Ljekarna Bokanjac 078, Ljekarna Dr. E. Andrović 094, Brodska ljekarna 1/2 011/021 — `enrichment/stores.csv` ids 10718–10726, codes as published); fresh full staging run 2026-12-20 measured `n_stores=9 n_products(distinct sifra)=7350 n_prices(rows kept)=26345` (`evidence/zadar-465/counts.txt`, per-branch Stavaka match in `evidence/zadar-465/per-branch.tsv`), `EXPECTED["zadar"]` re-verified; all nine lat/lon blank — no exact Nominatim hit, #93 never invented (`evidence/zadar-465/unresolved.txt`); rollback: `git revert`.
+
+## [0.1.13] - 2026-12-29
+
+Released from a branch of 0.1.10; the entries below are the whole difference.
+
+- The discount check reads the price history from the compact table in one pass per listing, so it stays under the 2-second limit with cold data; days on which a shop published nothing count with the price that was still valid (#753, #683).
+- ci: dated exception for CVE-2026-137940 (Pillow ImageMath, no fixed release yet); expires 2027-01-31 or as soon as ImageMath is used.
+- tests: the catalogue-query and quarantine fixtures follow the run date; the fixed December dates left the seven-day window on 2026-12-23.
+- `/v2/products/{ean}/` no longer answers 500 when the 2 s statement timeout cancels the
+  history-prices read (`_HISTORY_PRICES_SQL` under `with_akcija` in `_build_products_response`):
+  that read only feeds the akcija / 30-day-low annotations, so a `QueryCanceledError` there
+  degrades: same price rows and published 30-day low, no history figures and **no discount
+  verdict** (`insufficient-history`). "Not read" is not "none exists": the published figure
+  alone could call a discount genuine that the branch's own history contradicts. One WARNING `history_read_timeout` (≤5 EANs, no SQL).
+  A cancellation on the current-price read still fails (never a guessed price); a genuine
+  non-cancellation DB error still 500s. Prod evidence: 2026-12-20 18:16–18:19 v0.1.10,
+  5/5 probes for two widely sold EANs → 500 (#683 comment). Prove:
+  `uv run pytest tests/test_history_timeout_degrades.py -q` → 12 passed; existing
+  product-detail tests and ruff green. Rollback: `git revert`. (Fixes #720. Refs #683.)
+- #735 (PR #723 review, nano r1): the history-read timeout fallback now runs in a
+  SAVEPOINT (`ReadOnlyDatabase.fetch_in_savepoint`, one helper, used at the
+  `_build_products_response` history read). Under `SCAN_ALIAS=1` the product-detail
+  request pins one connection inside a repeatable-read transaction
+  (`ReadOnlyDatabase.snapshot()`); a statement cancelled ON that pinned connection
+  aborted the whole transaction, so the reads after the degrade (`_chain_id_to_code`,
+  `_reviewed_packs`) answered `InFailedSQLTransactionError` and the request 500ed
+  instead of degrading. The savepoint rollback keeps the pinned transaction usable;
+  with `SCAN_ALIAS=0` it is an ordinary transaction with the same rows and
+  cancellation semantics. Regression
+  `tests/test_history_timeout_degrades.py::test_scan_alias_pinned_history_timeout_degrades`
+  (cancellation injected on the pinned connection itself; red at the pre-fix head
+  with 500 `InFailedSQLTransactionError`, green after). Prove:
+  `uv run pytest tests/test_history_timeout_degrades.py -q` → 5 passed. Rollback:
+  `git revert`. (Refs #720, #683.)
+- #683 part 2 (PR #717): the akcija own-history read in `_build_products_response` catches `QueryCanceledError` and degrades to the honest `insufficient-history` verdict instead of a 500 when the 2 s statement_timeout fires on a cold cache (prod 2026-12-17 Dukat 3850102230044; same degradation the search handlers use, cjena-hr#1210); part 1 is the index-led read + shape/plan/equivalence tests in `tests/test_history_prices_query_683.py` (0.1.10/PR #717), part 3 (post-restart warm-up probe) is deferred to #719. Prove: `CJENA_V2_TEST_DSN=<scratch> pytest tests/test_history_prices_query_683.py tests/test_v2_akcija_wiring.py` -> 14 passed. Rollback: `git revert`.
 
 ## [0.1.10] - 2026-12-17
 

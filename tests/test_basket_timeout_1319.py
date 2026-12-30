@@ -81,9 +81,14 @@ def test_staple_eligibility_checks_latest_scoped_row_before_each_limit():
     lexical, fuzzy = " ".join(batch.split()).split("UNION ALL SELECT * FROM (")
     for mode in (lexical, fuzzy):
         assert "unnest(scope.store_ids) AS store(id)" in mode
-        assert "candidate.store_id = store.id" in mode
-        assert "candidate.price_date <= scope.price_date::date" in mode
-        latest = mode.index("ORDER BY candidate.price_date DESC LIMIT 1")
+        # The current row is read once per scoped store; only when it is newer
+        # than the asked day the history row valid on that day is read.
+        assert mode.count("FROM cjena.current_store_prices p ") == 1
+        assert "AND p.store_id = store.id" in mode
+        assert "WHERE x.price_date <= scope.price_date::date" in mode
+        assert "WHERE p.price_date > scope.price_date::date" in mode
+        assert "candidate.valid_from <= scope.price_date::date" in mode
+        latest = mode.index("ORDER BY candidate.valid_from DESC LIMIT 1")
         limit = mode.index("LIMIT $")
         assert latest < mode.index("p.available IS DISTINCT FROM FALSE") < limit
         assert latest < mode.index("p.price_date >= scope.price_date::date - 7") < limit
@@ -116,6 +121,18 @@ VALUES
     (804, 12, DATE '2026-12-10', 0.02, TRUE),
     (805, 11, DATE '2026-12-10', 0.03, TRUE),
     (806, 21, DATE '2026-12-10', 4.01, NULL);
+-- History for the past-day probes, as price_spans in the new import.
+INSERT INTO cjena.price_spans (chain_product_id, store_id, chain_id, valid_from, valid_to, regular_price, available)
+VALUES
+    (801, 11, 31, DATE '2026-12-10', DATE '2026-12-11', 2.01, TRUE),
+    (801, 11, 31, DATE '2026-12-11', DATE '2026-12-12', 2.02, FALSE),
+    (801, 11, 31, DATE '2026-12-12', NULL, 2.03, TRUE),
+    (802, 11, 31, DATE '2026-12-10', DATE '2026-12-11', 3.01, TRUE),
+    (802, 11, 31, DATE '2026-12-11', NULL, 3.02, FALSE),
+    (803, 21, 32, DATE '2026-12-10', NULL, 0.01, TRUE),
+    (804, 12, 31, DATE '2026-12-10', NULL, 0.02, TRUE),
+    (805, 11, 31, DATE '2026-12-10', NULL, 0.03, TRUE),
+    (806, 21, 32, DATE '2026-12-10', NULL, 4.01, NULL);
 -- Even a historical quote must not resurrect a missing projection pair.
 DELETE FROM cjena.current_store_prices WHERE chain_product_id = 805;
 """

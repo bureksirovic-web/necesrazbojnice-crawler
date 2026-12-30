@@ -71,6 +71,7 @@ class FakeDB:
         self.history_rows = history_rows
         self.chain_rows = chain_rows
         self.seen_sql: list[str] = []
+        self.history_from = None
 
     async def fetch(self, sql, *args, set_config=()):
         # cjena-hr#619: the router passes set_config= for queries that raise
@@ -78,12 +79,14 @@ class FakeDB:
         # plumbing and returns canned rows, so it accepts and ignores the
         # override rather than modeling it.
         self.seen_sql.append(sql)
-        if "FROM public.prices" in sql and "anchor_price_date" in sql:
+        if "FROM cjena.current_store_prices" in sql and "anchor_price_date" in sql:
             return self.latest_rows
         if "p.price_date >= $2::date" in sql:
             # history window query: args are (cp_ids, from_date, to_date, ...)
-            assert args[1] == args[2] - dt.timedelta(days=60), (
-                "history window must be 2x HISTORY_WINDOW_DAYS wide"
+            # 30 days window + 60 days sale + 14 days offer age.
+            self.history_from = args[1]
+            assert args[1] == args[2] - dt.timedelta(days=30 + 60 + 14), (
+                "history window must be 30+60+14 days wide"
             )
             return self.history_rows
         if "GROUP BY cp.product_id" in sql:  # search trigram query
@@ -421,3 +424,74 @@ def test_history_timeout_degrades_verdict_not_500(client_factory):
     assert akcija["verdict"] == "insufficient-history"
     assert akcija["history_days"] == 0
     assert akcija["reference"] is None
+
+
+def test_router_passes_history_query_from_day_to_classify(client_factory, monkeypatch):
+    # (f) The day the history query reads from is the history_from given
+    # to classify_akcija.
+    import service.routers.v2 as v2
+
+    calls = []
+    original = v2.classify_akcija
+
+    def recording(*args, **kwargs):
+        calls.append(kwargs)
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(v2, "classify_akcija", recording)
+    db = FakeDB(
+        product=PRODUCT,
+        cp_rows=CP_ROWS,
+        latest_rows=[
+            _latest_row(
+                regular=Decimal("4.99"), special=Decimal("2.99"), best30=Decimal("3.99")
+            )
+        ],
+        history_rows=[_history_row(5, "4.99"), _history_row(4, "4.99")],
+        chain_rows=CHAIN_ROWS,
+    )
+    _detail(client_factory(db))
+    assert calls
+    assert db.history_from == CLAIM_DATE - dt.timedelta(days=30 + 60 + 14)
+    assert calls[0]["history_from"] == db.history_from
+
+
+def test_offer_6_days_old_with_29_day_sale_has_complete_window(client_factory):
+    # (g) Asked day is CLAIM_DATE; the claim row is 6 days older, the sale
+    # began 29 days before the claim. The 30+60+14 read still covers the
+    # 30 days before the sale start.
+    claim_date = CLAIM_DATE - dt.timedelta(days=6)
+    sale_start = claim_date - dt.timedelta(days=29)
+    window_start = sale_start - dt.timedelta(days=30)
+    history_rows = [
+        {
+            "chain_product_id": 100,
+            "price_date": window_start + dt.timedelta(days=offset),
+            "eff_price": Decimal("2.39"),
+        }
+        for offset in range(30)
+    ] + [
+        {
+            "chain_product_id": 100,
+            "price_date": sale_start + dt.timedelta(days=offset),
+            "eff_price": Decimal("1.95"),
+        }
+        for offset in range(29)
+    ]
+    db = FakeDB(
+        product=PRODUCT,
+        cp_rows=CP_ROWS,
+        latest_rows=[
+            _latest_row(
+                price_date=claim_date,
+                regular=Decimal("2.39"),
+                special=Decimal("1.95"),
+            )
+        ],
+        history_rows=history_rows,
+        chain_rows=CHAIN_ROWS,
+    )
+    akcija = _detail(client_factory(db))["chains"][0]["akcija"]
+    assert akcija["verdict"] == "genuine"
+    assert akcija["history_days"] == 30
+    assert akcija["history_min"] == 2.39

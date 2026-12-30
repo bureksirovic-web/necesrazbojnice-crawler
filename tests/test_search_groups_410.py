@@ -1063,7 +1063,7 @@ def _basket_db(data: dict[str, Any]):
                 return cp_rows
             if "SELECT id, code FROM public.chains" in sql:
                 return [{"id": chain_id_of[c], "code": c} for c in chain_codes]
-            if "FROM public.prices" in sql and "anchor_price_date" in sql:
+            if "FROM cjena.current_store_prices" in sql and "anchor_price_date" in sql:
                 return price_rows
             return []
 

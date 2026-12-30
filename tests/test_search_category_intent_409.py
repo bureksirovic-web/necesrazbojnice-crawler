@@ -116,6 +116,15 @@ def category_db():
             FROM fixture f JOIN chains c ON c.code = f.chain
             JOIN chain_products cp ON cp.code = f.id::text AND cp.chain_id = c.id
             JOIN stores s ON s.chain_id = c.id;
+            -- The pinned day is in the past, so its answers come from the
+            -- history of changes: the row of 2026-12-11 until the next one.
+            INSERT INTO cjena.price_spans(
+                chain_product_id, store_id, chain_id, valid_from, valid_to, regular_price)
+            SELECT p.chain_product_id, p.store_id, cp.chain_id, p.price_date,
+                   lead(p.price_date) OVER (
+                       PARTITION BY p.chain_product_id, p.store_id ORDER BY p.price_date),
+                   p.regular_price
+            FROM prices p JOIN chain_products cp ON cp.id = p.chain_product_id;
             GRANT USAGE ON SCHEMA public, cjena TO {role};
             GRANT SELECT ON ALL TABLES IN SCHEMA public, cjena TO {role};
             """.format(role=provision.role, price_date=_PRICE_DATE.isoformat()),
